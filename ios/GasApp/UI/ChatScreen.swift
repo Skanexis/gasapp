@@ -25,6 +25,8 @@ struct MessageRow: Identifiable, Equatable {
     var replyTo: String?
     /// Реакции: своя и собеседника.
     var reactions: [ReactionCell] = []
+    /// Своё фото, которое ещё уходит: показывается сразу, до сети.
+    var localImage: Data?
 }
 
 /// Реакция под сообщением.
@@ -62,6 +64,16 @@ struct ChatScreen: View {
         self.chatId = chatId
         self.peerUsername = peerUsername
         self.title = title
+        // С того, что было на экране в прошлый раз (`ChatCache`): чат
+        // открывается сразу с перепиской, а не с пустого места.
+        let cached = MainActor.assumeIsolated { ChatCache.shared.entry(chatId: chatId, peer: peerUsername) }
+        if let cached {
+            _messages = State(initialValue: cached.rows)
+            _pinnedId = State(initialValue: cached.pinnedId)
+            _mode = State(initialValue: cached.mode)
+            _blocked = State(initialValue: cached.blocked)
+            _resolvedChatId = State(initialValue: cached.chatId)
+        }
     }
 
     @State private var inbox = Inbox.shared
@@ -82,17 +94,20 @@ struct ChatScreen: View {
     @State private var lastPrefetch = Date.distantPast
     @State private var showSafety = false
     @State private var showProfile = false
+    @State private var showMedia = false
     @State private var showReport = false
     /// Ссылка из кнопки бота — ждёт решения человека.
     @State private var pendingLink: String?
     @State private var confirmDecline = false
     @State private var toast: String?
     @State private var receiptSentFor: String?
-    /// Описания вложений уже прочитанных сообщений. За каждым — поход в
-    /// базу, а переписка перечитывается на любое событие; вложения
-    /// сообщения не меняются. 🔐 В описании — ключ файла: живёт, пока
-    /// открыт экран, вместе с самой перепиской.
-    @State private var knownAttachments: [String: [Data]] = [:]
+    /// Внизу ли переписка: новое сообщение прокручивает к себе, только
+    /// если человек и так внизу, — иначе кнопка «вниз» со счётчиком, а
+    /// читаемое место не уезжает.
+    @State private var atBottom = true
+    @State private var unseen = 0
+    /// Подсветка сообщения, к которому перешли по цитате или закрепу.
+    @State private var flashed: String?
     @State private var photo: PhotosPickerItem?
     @State private var sendingPhoto = false
     /// Выбор файла.
@@ -119,22 +134,29 @@ struct ChatScreen: View {
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(spacing: 6) {
-                        ForEach(messages) { message in
+                    LazyVStack(spacing: 0) {
+                        ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
                             // Начало дня посчитано при чтении переписки:
                             // календарь в отрисовке — работа на каждый кадр.
                             if message.startsDay {
                                 DaySeparator(date: Self.date(of: message))
                             }
+                            let joinsPrevious = index > 0 && Self.grouped(messages[index - 1], message)
+                            let joinsNext = index + 1 < messages.count && Self.grouped(message, messages[index + 1])
                             MessageBubble(message: message,
                                           quote: message.replyTo.flatMap { id in messages.first { $0.id == id } },
-                                          onReaction: { react(message, $0) })
+                                          peerName: title,
+                                          joinsPrevious: joinsPrevious,
+                                          joinsNext: joinsNext,
+                                          onReaction: { react(message, $0) },
+                                          onQuote: { if let id = message.replyTo { jump(to: id) } })
                                 .id(message.id)
                                 .overlay {
-                                    if searching, hits.indices.contains(hitIndex), hits[hitIndex] == message.id {
+                                    if flashed == message.id || (searching && hits.indices.contains(hitIndex) && hits[hitIndex] == message.id) {
                                         RoundedRectangle(cornerRadius: 18).stroke(GasAppColor.accent, lineWidth: 2)
                                             .padding(-3)
                                             .allowsHitTesting(false)
+                                            .transition(.opacity)
                                     }
                                 }
                                 .modifier(SwipeToReply(enabled: mode == .open && !message.id.hasPrefix("local-")) {
@@ -142,6 +164,9 @@ struct ChatScreen: View {
                                 })
                                 .contextMenu { messageMenu(message) }
                                 .onTapGesture { if message.status == .failed { retry(message) } }
+                                // Сообщения одного человека подряд — плотнее,
+                                // между собеседниками — воздух (как в Telegram).
+                                .padding(.bottom, joinsNext ? 2 : 8)
                                 // Новое въезжает снизу; записанное в базе своё
                                 // сменяет строку «отправляется» растворением, на
                                 // том же месте, без прыжка.
@@ -150,15 +175,53 @@ struct ChatScreen: View {
                                     : .move(edge: .bottom).combined(with: .opacity))
                             if !message.buttons.isEmpty {
                                 MessageButtons(rows: message.buttons) { row, column in press(message, row: row, column: column) }
+                                    .padding(.bottom, 8)
                             }
                         }
+                        // Низ переписки: виден — человек внизу.
+                        Color.clear.frame(height: 1)
+                            .id(Self.bottomId)
+                            .onAppear {
+                                atBottom = true
+                                unseen = 0
+                            }
+                            .onDisappear { atBottom = false }
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
                 }
                 // Переписка открывается на последнем сообщении, а не сверху.
                 .defaultScrollAnchor(.bottom)
                 .scrollDismissesKeyboard(.interactively)
+                .overlay(alignment: .bottomTrailing) {
+                    if !atBottom && !messages.isEmpty {
+                        Button {
+                            unseen = 0
+                            withAnimation(.snappy(duration: 0.3)) { proxy.scrollTo(Self.bottomId, anchor: .bottom) }
+                        } label: {
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 16, weight: .bold))
+                                .foregroundStyle(GasAppColor.textPrimary)
+                                .frame(width: 42, height: 42)
+                                .background(Circle().fill(GasAppColor.bgRaised))
+                                .overlay(Circle().stroke(GasAppColor.line, lineWidth: 1))
+                                .overlay(alignment: .top) {
+                                    if unseen > 0 {
+                                        Text("\(unseen)")
+                                            .font(GasFont.text(11, .bold)).monospacedDigit()
+                                            .foregroundStyle(GasAppColor.accentOn)
+                                            .padding(.horizontal, 6).padding(.vertical, 2)
+                                            .background(Capsule().fill(GasAppColor.accent))
+                                            .offset(y: -10)
+                                    }
+                                }
+                        }
+                        .padding(.trailing, 12).padding(.bottom, 12)
+                        .transition(.scale(scale: 0.6).combined(with: .opacity))
+                        .accessibilityLabel(L10n.t("К последним сообщениям", "Jump to latest", "Vai agli ultimi"))
+                    }
+                }
+                .animation(.snappy(duration: 0.2), value: atBottom)
                 .onChange(of: scrollTarget) { _, target in
                     guard let target else { return }
                     withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(target, anchor: .center) }
@@ -173,14 +236,17 @@ struct ChatScreen: View {
                     hitIndex = last
                     withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(found[last], anchor: .center) }
                 }
-                .onChange(of: messages.count) { before, _ in
+                .onChange(of: messages.last?.id) { before, _ in
                     guard let last = messages.last else { return }
                     // Открытие чата — сразу на месте, без проезда по всей
-                    // переписке; новое сообщение — плавно.
-                    if before == 0 {
-                        proxy.scrollTo(last.id, anchor: .bottom)
+                    // переписке. Новое: своё или человек внизу — плавно к
+                    // нему; читает выше — не дёргать, а считать на кнопке.
+                    if before == nil {
+                        proxy.scrollTo(Self.bottomId, anchor: .bottom)
+                    } else if last.outgoing || atBottom {
+                        withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo(Self.bottomId, anchor: .bottom) }
                     } else {
-                        withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo(last.id, anchor: .bottom) }
+                        unseen += 1
                     }
                 }
             }
@@ -259,43 +325,82 @@ struct ChatScreen: View {
                 .accessibilityHint(L10n.t("Открыть профиль", "Open profile", "Apri il profilo"))
             }
             ToolbarItem(placement: .topBarTrailing) {
+                // Меню чата: у каждого пункта значок, пункты — группами
+                // (найти · безопасность · опасное), как в Telegram.
                 Menu {
-                    Button {
-                        searching = true
-                        searchFocused = true
-                    } label: { Label(L10n.t("Поиск в чате", "Search in chat", "Cerca nella chat"), systemImage: "magnifyingglass") }
-                    if contact != nil {
-                        Button(L10n.t("Код безопасности", "Safety number", "Numero di sicurezza")) { showSafety = true }
+                    Section {
+                        Button { showProfile = true } label: {
+                            Label(L10n.t("Профиль", "Profile", "Profilo"), systemImage: "person.crop.circle")
+                        }
+                        Button {
+                            searching = true
+                            searchFocused = true
+                        } label: { Label(L10n.t("Поиск в чате", "Search in chat", "Cerca nella chat"), systemImage: "magnifyingglass") }
+                        Button { showMedia = true } label: {
+                            Label(L10n.t("Медиа и файлы", "Media and files", "Media e file"), systemImage: "photo.on.rectangle.angled")
+                        }
                     }
-                    if !resolvedChatId.isEmpty {
-                        // Исчезающие сообщения: ядро стирает их у обоих по сроку.
-                        Menu(L10n.t("Исчезающие сообщения", "Disappearing messages", "Messaggi effimeri")) {
-                            // «Как в настройках» — чат следует общему таймеру;
-                            // остальное — своё для этого чата, оно сильнее.
-                            Button { followDefaultTimer() } label: {
-                                if timer?.followsDefault == true {
-                                    Label(L10n.t("Как в настройках", "As in Settings", "Come nelle impostazioni"), systemImage: "checkmark")
-                                } else {
-                                    Text(L10n.t("Как в настройках", "As in Settings", "Come nelle impostazioni"))
-                                }
+                    Section {
+                        if contact != nil {
+                            Button { showSafety = true } label: {
+                                Label(L10n.t("Код безопасности", "Safety number", "Numero di sicurezza"),
+                                      systemImage: contact?.verified == true ? "checkmark.shield.fill" : "checkmark.shield")
                             }
-                            ForEach(TimerChoice.all, id: \.seconds) { choice in
-                                Button { setTimer(choice.seconds) } label: {
-                                    if timer?.followsDefault == false && timer?.seconds == choice.seconds {
-                                        Label(choice.title, systemImage: "checkmark")
+                        }
+                        if !resolvedChatId.isEmpty {
+                            // Исчезающие сообщения: ядро стирает их у обоих по сроку.
+                            Menu {
+                                // «Как в настройках» — чат следует общему таймеру;
+                                // остальное — своё для этого чата, оно сильнее.
+                                Button { followDefaultTimer() } label: {
+                                    if timer?.followsDefault == true {
+                                        Label(L10n.t("Как в настройках", "As in Settings", "Come nelle impostazioni"), systemImage: "checkmark")
                                     } else {
-                                        Text(choice.title)
+                                        Text(L10n.t("Как в настройках", "As in Settings", "Come nelle impostazioni"))
                                     }
                                 }
+                                ForEach(TimerChoice.all, id: \.seconds) { choice in
+                                    Button { setTimer(choice.seconds) } label: {
+                                        if timer?.followsDefault == false && timer?.seconds == choice.seconds {
+                                            Label(choice.title, systemImage: "checkmark")
+                                        } else {
+                                            Text(choice.title)
+                                        }
+                                    }
+                                }
+                            } label: {
+                                Label {
+                                    Text(L10n.t("Исчезающие сообщения", "Disappearing messages", "Messaggi effimeri"))
+                                    // Текущий срок — второй строкой, без захода в подменю.
+                                    Text(timerSummary)
+                                } icon: { Image(systemName: "timer") }
                             }
                         }
                     }
                     if !resolvedChatId.isEmpty {
-                        Button(L10n.t("Пожаловаться", "Report", "Segnala"), role: .destructive) { startReport() }
-                        Button(blocked ? L10n.t("Разблокировать", "Unblock", "Sblocca") : L10n.t("Заблокировать", "Block", "Blocca"),
-                               role: blocked ? nil : .destructive) { toggleBlock() }
+                        Section {
+                            Button(role: .destructive) { startReport() } label: {
+                                Label(L10n.t("Пожаловаться", "Report", "Segnala"), systemImage: "flag")
+                            }
+                            if blocked {
+                                Button { toggleBlock() } label: {
+                                    Label(L10n.t("Разблокировать", "Unblock", "Sblocca"), systemImage: "hand.raised.slash")
+                                }
+                            } else {
+                                Button(role: .destructive) { toggleBlock() } label: {
+                                    Label(L10n.t("Заблокировать", "Block", "Blocca"), systemImage: "hand.raised")
+                                }
+                            }
+                        }
                     }
-                } label: { Image(systemName: "ellipsis.circle") }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundStyle(GasAppColor.textPrimary)
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(L10n.t("Меню чата", "Chat menu", "Menu della chat"))
             }
         }
         // Ссылка из кнопки — только https (ядро отвергает иные схемы, данные
@@ -324,6 +429,7 @@ struct ChatScreen: View {
             Text(pendingLink ?? "")
         }
         .sheet(isPresented: $showProfile) { profileSheet }
+        .navigationDestination(isPresented: $showMedia) { ChatMediaScreen(messages: messages) }
         .sheet(isPresented: $showReport) {
             ReportSheet(username: peerUsername.isEmpty ? title : peerUsername,
                         theirMessages: messages.filter { !$0.outgoing && !$0.text.isEmpty }.suffix(5).map { $0 }) { report in
@@ -434,11 +540,49 @@ struct ChatScreen: View {
         Date(timeIntervalSince1970: TimeInterval(message.timestamp) / 1000)
     }
 
+    /// Срок исчезающих — подписью в меню чата.
+    private var timerSummary: String {
+        guard let timer else { return "" }
+        let title = TimerChoice.title(timer.seconds)
+        return timer.followsDefault
+            ? L10n.t("Как в настройках · \(title.lowercased())", "As in Settings · \(title.lowercased())",
+                     "Come nelle impostazioni · \(title.lowercased())")
+            : title
+    }
+
+    /// Якорь низа переписки.
+    static let bottomId = "chat-bottom"
+
+    /// Два сообщения подряд — одна «пачка»: тот же человек, тот же день,
+    /// не дальше трёх минут, без кнопок бота между ними.
+    static func grouped(_ first: MessageRow, _ second: MessageRow) -> Bool {
+        first.outgoing == second.outgoing && !second.startsDay && first.buttons.isEmpty
+            && first.reactions.isEmpty
+            && (second.timestamp - first.timestamp) < 3 * 60_000
+    }
+
+    /// Перейти к сообщению (цитата, закреп) и коротко подсветить его.
+    private func jump(to id: String) {
+        guard messages.contains(where: { $0.id == id }) else {
+            toast = L10n.t("Сообщение уже удалено", "The message was deleted", "Il messaggio è stato eliminato")
+            return
+        }
+        UISelectionFeedbackGenerator().selectionChanged()
+        scrollTarget = id
+        withAnimation(.easeOut(duration: 0.2)) { flashed = id }
+        Task {
+            try? await Task.sleep(for: .milliseconds(1200))
+            if flashed == id { withAnimation(.easeOut(duration: 0.4)) { flashed = nil } }
+        }
+    }
+
     // MARK: - Действия с сообщением
 
     @ViewBuilder
     private func messageMenu(_ message: MessageRow) -> some View {
-        if mode == .open && !message.id.hasPrefix("local-") && message.status != .failed {
+        let live = mode == .open && !message.id.hasPrefix("local-") && message.status != .failed
+        if live {
+            // Реакции — первым рядом, как в Telegram.
             ControlGroup {
                 ForEach(QuickReactions.all.prefix(4), id: \.self) { emoji in
                     Button(emoji) { react(message, emoji) }
@@ -450,48 +594,61 @@ struct ChatScreen: View {
                     Button(emoji) { react(message, emoji) }
                 }
             } label: { Label(L10n.t("Ещё реакции", "More reactions", "Altre reazioni"), systemImage: "face.smiling") }
-            Button {
-                withAnimation(.snappy(duration: 0.2)) { replying = message }
-            } label: { Label(L10n.t("Ответить", "Reply", "Rispondi"), systemImage: "arrowshape.turn.up.left") }
-            Button { pin(pinnedId == message.id ? nil : message.id) } label: {
-                Label(pinnedId == message.id ? L10n.t("Открепить", "Unpin", "Sblocca") : L10n.t("Закрепить", "Pin", "Fissa"),
-                      systemImage: pinnedId == message.id ? "pin.slash" : "pin")
+        }
+        if message.status == .failed {
+            Section {
+                Button { retry(message) } label: {
+                    Label(L10n.t("Отправить ещё раз", "Send again", "Invia di nuovo"), systemImage: "arrow.clockwise")
+                }
+                Button(role: .destructive) { discard(message) } label: {
+                    Label(L10n.t("Убрать", "Remove", "Rimuovi"), systemImage: "trash")
+                }
             }
-            if !message.text.isEmpty || !message.attachments.isEmpty {
+        }
+        Section {
+            if live {
+                Button {
+                    withAnimation(.snappy(duration: 0.2)) { replying = message }
+                } label: { Label(L10n.t("Ответить", "Reply", "Rispondi"), systemImage: "arrowshape.turn.up.left") }
+            }
+            if !message.text.isEmpty {
+                Button {
+                    // 🔐 Только локально и с истечением: буфер обмена видят
+                    // другие приложения.
+                    UIPasteboard.general.setItems([["public.utf8-plain-text": message.text]],
+                                                  options: [.localOnly: true,
+                                                            .expirationDate: Date().addingTimeInterval(60)])
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                } label: { Label(L10n.t("Копировать", "Copy", "Copia"), systemImage: "doc.on.doc") }
+            }
+            if live && (!message.text.isEmpty || !message.attachments.isEmpty) {
                 Button { forwarding = message } label: {
                     Label(L10n.t("Переслать", "Forward", "Inoltra"), systemImage: "arrowshape.turn.up.right")
+                }
+            }
+            if live {
+                Button { pin(pinnedId == message.id ? nil : message.id) } label: {
+                    Label(pinnedId == message.id ? L10n.t("Открепить", "Unpin", "Sblocca") : L10n.t("Закрепить", "Pin", "Fissa"),
+                          systemImage: pinnedId == message.id ? "pin.slash" : "pin")
+                }
+            }
+            if live && message.outgoing && !message.text.isEmpty {
+                Button {
+                    editing = message
+                    editText = message.text
+                } label: { Label(L10n.t("Изменить", "Edit", "Modifica"), systemImage: "pencil") }
+            }
+        }
+        if live && message.outgoing {
+            Section {
+                Button(role: .destructive) { deleteForEveryone(message) } label: {
+                    Label(L10n.t("Удалить у всех", "Delete for everyone", "Elimina per tutti"), systemImage: "trash")
                 }
             }
         }
         if message.outgoing {
             // Статус словами — то, что значки говорят знаками.
-            Text(MessageBubble.statusText(message.status))
-        }
-        if message.status == .failed {
-            Button { retry(message) } label: {
-                Label(L10n.t("Отправить ещё раз", "Send again", "Invia di nuovo"), systemImage: "arrow.clockwise")
-            }
-            Button(role: .destructive) { discard(message) } label: {
-                Label(L10n.t("Убрать", "Remove", "Rimuovi"), systemImage: "trash")
-            }
-        }
-        if !message.text.isEmpty {
-            Button {
-                // 🔐 Только локально и с истечением: буфер обмена видят
-                // другие приложения.
-                UIPasteboard.general.setItems([["public.utf8-plain-text": message.text]],
-                                              options: [.localOnly: true,
-                                                        .expirationDate: Date().addingTimeInterval(60)])
-            } label: { Label(L10n.t("Копировать", "Copy", "Copia"), systemImage: "doc.on.doc") }
-        }
-        if message.outgoing && mode == .open && !message.id.hasPrefix("local-") {
-            Button {
-                editing = message
-                editText = message.text
-            } label: { Label(L10n.t("Изменить", "Edit", "Modifica"), systemImage: "pencil") }
-            Button(role: .destructive) { deleteForEveryone(message) } label: {
-                Label(L10n.t("Удалить у всех", "Delete for everyone", "Elimina per tutti"), systemImage: "trash")
-            }
+            Section { Text(MessageBubble.statusText(message.status)) }
         }
     }
 
@@ -581,19 +738,37 @@ struct ChatScreen: View {
     /// собеседнику (и тому, кто перехватит телефон собеседника) то, чего
     /// не видит на самом снимке.
     private func sendPhoto(_ item: PhotosPickerItem) {
-        guard let messenger = try? CoreStore.shared.current(), let device = CoreStore.shared.deviceId else { return }
-        let peer = peerUsername
-        sendingPhoto = true
         photo = nil
         toast = nil
         Task {
-            defer { sendingPhoto = false }
+            // Перекодирование — не на главном потоке: большой снимок
+            // иначе подвешивал ленту.
             guard let raw = try? await item.loadTransferable(type: Data.self),
-                  let clean = Self.strippedJPEG(raw)
+                  let clean = (try? await Background.run({ Self.strippedJPEG(raw) })) ?? nil
             else {
                 toast = L10n.t("Фото не открылось", "Could not open the photo", "Impossibile aprire la foto")
                 return
             }
+            sendPhotoData(clean)
+        }
+    }
+
+    /// Фото — в переписке сразу, с кольцом загрузки, как в Telegram; в
+    /// сеть — следом. Не ушло — крест и повтор по нажатию.
+    private func sendPhotoData(_ clean: Data) {
+        guard let messenger = try? CoreStore.shared.current(), let device = CoreStore.shared.deviceId else { return }
+        let peer = peerUsername
+        let now = CoreStore.nowMillis
+        let startsDay = messages.last.map {
+            !Calendar.current.isDate(Self.date(of: $0), inSameDayAs: Date(timeIntervalSince1970: TimeInterval(now) / 1000))
+        } ?? true
+        let local = MessageRow(id: "local-\(UUID().uuidString)", text: "", timestamp: now, outgoing: true,
+                               status: .pending, time: formatBubbleTime(now), startsDay: startsDay,
+                               localImage: clean)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { messages.append(local) }
+        inFlight.append(local)
+        Task {
             let file = FfiAttachmentFile(kind: .image, bytes: clean, name: "photo.jpg", description: nil,
                                          durationMillis: nil, waveform: nil)
             do {
@@ -601,10 +776,18 @@ struct ChatScreen: View {
                     try messenger.sendAttachment(peerUsername: peer, deviceId: device, file: file, body: "",
                                                  nowMillis: CoreStore.nowMillis)
                 }
+                inFlight.removeAll { $0.id == local.id }
+                messages.removeAll { $0.id == local.id }
                 inbox.touch()
                 await refresh()
             } catch {
-                toast = L10n.t("Фото не отправлено", "Photo not sent", "Foto non inviata")
+                inFlight.removeAll { $0.id == local.id }
+                if let index = messages.firstIndex(where: { $0.id == local.id }) {
+                    messages[index].status = .failed
+                }
+                toast = L10n.t("Фото не отправлено — нет связи. Нажмите на него, чтобы повторить",
+                               "Photo not sent — no connection. Tap it to retry",
+                               "Foto non inviata: nessuna connessione. Toccala per riprovare")
             }
         }
     }
@@ -708,7 +891,7 @@ struct ChatScreen: View {
     }
 
     /// Снимок без метаданных и не больше 2560 точек по длинной стороне.
-    static func strippedJPEG(_ data: Data) -> Data? {
+    nonisolated static func strippedJPEG(_ data: Data) -> Data? {
         guard let image = UIImage(data: data) else { return nil }
         let longest = max(image.size.width, image.size.height)
         let scale = longest > 2560 ? 2560 / longest : 1
@@ -727,16 +910,15 @@ struct ChatScreen: View {
         guard let messenger = try? CoreStore.shared.current() else { return }
         let peer = peerUsername
         let known = resolvedChatId
-        let remembered = knownAttachments
 
         struct Snapshot: Sendable {
             var chatId: String
             var contact: FfiContact?
             var rows: [MessageRow]
             var lastIncoming: String?
-            var attachments: [String: [Data]]
             var request: FfiChatRequest
             var blocked: Bool
+            var pinned: String?
         }
 
         guard let snap = try? await Background.run({ () -> Snapshot in
@@ -746,59 +928,37 @@ struct ChatScreen: View {
                 chat.isEmpty ? (contact.username == peer && !contact.replaced) : contact.chatId == chat
             }
             if chat.isEmpty, let id = found?.chatId { chat = id }
-            let list = chat.isEmpty ? [] : try messenger.messages(chatId: chat, limit: 500)
+            // Переписка одним вызовом — с вложениями и кнопками (`chatPage`).
+            // Прежде здесь было по два обращения к базе на сообщение, и
+            // открытие длинного чата ждало сотни их.
+            let page = chat.isEmpty ? [] : try messenger.chatPage(chatId: chat, limit: 500)
             let request = chat.isEmpty ? FfiChatRequest.settled : (try? messenger.chatRequest(chatId: chat)) ?? .settled
             let blocked = chat.isEmpty ? false : (try? messenger.isChatBlocked(chatId: chat)) ?? false
-            // Описания вложений — из локальной базы; сами файлы качаются,
-            // только когда сообщение на экране (AttachmentView).
-            var attachments: [String: [Data]] = [:]
+            let pinned = chat.isEmpty ? nil : (try? messenger.pinnedMessage(chatId: chat)) ?? nil
             var rows: [MessageRow] = []
-            rows.reserveCapacity(list.count)
+            rows.reserveCapacity(page.count)
             let calendar = Calendar.current
             var previousDay: Date?
-            for message in list {
-                let id = message.messageId
-                // Уже читали — второй раз в базу не идём (и пустой ответ
-                // тоже помним: у большинства сообщений вложений нет).
-                let descriptors: [Data]
-                if let seen = remembered[id] {
-                    descriptors = seen
-                } else if let read = try? messenger.attachmentsOf(messageId: id) {
-                    descriptors = read
-                    attachments[id] = read
-                } else {
-                    descriptors = []
-                }
-                // Кнопки бывают только под сообщением собеседника (бота).
-                // Читаются каждый раз: бот вправе их сменить.
-                var buttons: [[ButtonCell]] = []
-                if !message.outgoing, let found = try? messenger.messageButtons(messageIdText: id), !found.isEmpty {
-                    buttons = found.map { $0.map { ButtonCell(label: $0.label, isLink: $0.isLink) } }
-                }
+            for item in page {
+                let message = item.message
                 // Время и начало дня — здесь, в фоне, один раз на сообщение.
                 let date = Date(timeIntervalSince1970: TimeInterval(message.timestamp) / 1000)
                 let startsDay = previousDay.map { !calendar.isDate(date, inSameDayAs: $0) } ?? true
                 previousDay = date
-                rows.append(MessageRow(id: id, text: message.text, timestamp: message.timestamp,
+                rows.append(MessageRow(id: message.messageId, text: message.text, timestamp: message.timestamp,
                                        outgoing: message.outgoing, status: message.status,
-                                       attachments: descriptors, buttons: buttons,
-                                       time: formatChatTime(message.timestamp), startsDay: startsDay,
+                                       attachments: item.attachments,
+                                       buttons: item.buttons.map { $0.map { ButtonCell(label: $0.label, isLink: $0.isLink) } },
+                                       time: formatBubbleTime(message.timestamp), startsDay: startsDay,
                                        replyTo: message.replyTo,
                                        reactions: message.reactions.map { ReactionCell(emoji: $0.emoji, mine: $0.mine) }))
             }
             return Snapshot(chatId: chat, contact: found, rows: rows,
-                            lastIncoming: list.last(where: { !$0.outgoing })?.messageId,
-                            attachments: attachments, request: request, blocked: blocked)
+                            lastIncoming: page.last(where: { !$0.message.outgoing })?.message.messageId,
+                            request: request, blocked: blocked, pinned: pinned)
         }) else { return }
 
-        if !snap.attachments.isEmpty {
-            knownAttachments.merge(snap.attachments) { _, fresh in fresh }
-        }
-        if !snap.chatId.isEmpty {
-            let chat = snap.chatId
-            let pinned = try? await Background.run { try messenger.pinnedMessage(chatId: chat) }
-            if pinnedId != pinned { pinnedId = pinned }
-        }
+        if pinnedId != snap.pinned { pinnedId = snap.pinned }
         // Присваивается только изменившееся: каждое присваивание —
         // перерисовка экрана, а перечитывание чаще всего ничего не меняет.
         if resolvedChatId != snap.chatId { resolvedChatId = snap.chatId }
@@ -835,6 +995,9 @@ struct ChatScreen: View {
             blocked: snap.blocked
         )
         if mode != decided { mode = decided }
+        // Следующее открытие — сразу с этим видом (`ChatCache`).
+        ChatCache.shared.store(.init(rows: messages, pinnedId: pinnedId, mode: mode, blocked: blocked,
+                                     chatId: resolvedChatId), peer: peerUsername)
 
         // Отметка «прочитано» — до последнего входящего, и только после
         // принятия запроса: незнакомец не должен узнать, что прочли.
@@ -890,7 +1053,14 @@ struct ChatScreen: View {
     /// Не ушедшее — ещё раз: повтор — новая отправка того же текста, а
     /// неудачное убирается из базы (`discardFailedMessage`), без дублей.
     private func retry(_ message: MessageRow) {
-        guard message.status == .failed, !message.text.isEmpty else { return }
+        guard message.status == .failed else { return }
+        if let image = message.localImage {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            discard(message)
+            sendPhotoData(image)
+            return
+        }
+        guard !message.text.isEmpty else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         discard(message)
         send(text: message.text)
@@ -926,7 +1096,7 @@ struct ChatScreen: View {
         let reply = replying?.id
         if replying != nil { withAnimation(.snappy(duration: 0.2)) { replying = nil } }
         let local = MessageRow(id: "local-\(UUID().uuidString)", text: text, timestamp: now,
-                               outgoing: true, status: .pending, time: formatChatTime(now), startsDay: startsDay,
+                               outgoing: true, status: .pending, time: formatBubbleTime(now), startsDay: startsDay,
                                replyTo: reply)
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { messages.append(local) }
@@ -947,6 +1117,7 @@ struct ChatScreen: View {
                 // Копии своим устройствам и сверка журнала — уже после
                 // галочки: сообщение их не ждёт.
                 Background.detach { _ = try? messenger.runPostSend(nowMillis: CoreStore.nowMillis) }
+                // Следующее сообщение — одним запросом вместо двух.
                 prefetch(force: true)
             } catch {
                 inFlight.removeAll { $0.id == local.id }
@@ -1110,7 +1281,7 @@ struct ChatScreen: View {
         .background(GasAppColor.bgRaised)
         .overlay(alignment: .bottom) { Rectangle().fill(GasAppColor.line).frame(height: 1) }
         .contentShape(Rectangle())
-        .onTapGesture { scrollTarget = message.id }
+        .onTapGesture { jump(to: message.id) }
     }
 
     /// Закрепить у обоих (`nil` — открепить): на экране сразу.
@@ -1298,94 +1469,205 @@ struct ChatScreen: View {
     }
 }
 
+/// Время в пузыре: только часы и минуты — день стоит плашкой над
+/// сообщениями. Прежде старые сообщения подписывались датой («27 нояб.»),
+/// и под каждым была одна и та же дата вместо времени.
+func formatBubbleTime(_ millis: Int64) -> String {
+    Date(timeIntervalSince1970: TimeInterval(millis) / 1000).formatted(date: .omitted, time: .shortened)
+}
+
+/// Колонка пузыря: ширина — по самому широкому содержимому (не больше
+/// предложенной), и эту ширину получают все части. Цитата тянется до
+/// ширины ответа, но сама пузырь не раздувает: прежде она занимала все
+/// 320 точек, и короткий ответ «Test» стоял в огромном пустом пузыре.
+struct BubbleColumn: Layout {
+    /// Сколько часть может требовать для себя: длинная цитата к короткому
+    /// ответу берёт не больше этого и обрезается многоточием.
+    struct WidthCap: LayoutValueKey {
+        static let defaultValue: CGFloat = .infinity
+    }
+
+    var spacing: CGFloat = 4
+
+    private func width(_ proposal: ProposedViewSize, _ subviews: Subviews) -> CGFloat {
+        let limit = proposal.width ?? .infinity
+        let widest = subviews.map { min($0.sizeThatFits(.unspecified).width, $0[WidthCap.self]) }.max() ?? 0
+        return min(widest, limit)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = width(proposal, subviews)
+        let heights = subviews.map { $0.sizeThatFits(ProposedViewSize(width: width, height: nil)).height }
+        let gaps = CGFloat(max(subviews.count - 1, 0)) * spacing
+        return CGSize(width: width, height: heights.reduce(0, +) + gaps)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let width = bounds.width
+        var y = bounds.minY
+        for subview in subviews {
+            let proposed = ProposedViewSize(width: width, height: nil)
+            let height = subview.sizeThatFits(proposed).height
+            subview.place(at: CGPoint(x: bounds.minX, y: y), anchor: .topLeading, proposal: proposed)
+            y += height + spacing
+        }
+    }
+}
+
 struct MessageBubble: View {
     let message: MessageRow
     /// Сообщение, на которое этот ответ (если оно в загруженной переписке).
     var quote: MessageRow?
+    /// Имя собеседника — для подписи цитаты.
+    var peerName = ""
+    /// Сообщение того же человека прямо выше / ниже — одна «пачка»:
+    /// углы со стороны говорящего мельче, хвостик только у последнего.
+    var joinsPrevious = false
+    var joinsNext = false
     /// Нажали на реакцию под сообщением.
     var onReaction: (String) -> Void = { _ in }
+    /// Нажали на цитату — перейти к исходному.
+    var onQuote: () -> Void = {}
 
     /// Время пузыря: посчитанное при чтении переписки, иначе — здесь.
     private var time: String {
-        message.time.isEmpty ? formatChatTime(message.timestamp) : message.time
+        message.time.isEmpty ? formatBubbleTime(message.timestamp) : message.time
+    }
+
+    private var textColor: Color {
+        message.outgoing ? GasAppColor.bubbleOutgoingText : GasAppColor.textPrimary
+    }
+
+    private var metaColor: Color {
+        message.outgoing ? GasAppColor.bubbleOutgoingMeta : GasAppColor.textTertiary
     }
 
     var body: some View {
-        HStack {
-            if message.outgoing { Spacer(minLength: 56) }
-            VStack(alignment: .trailing, spacing: 3) {
-                if message.replyTo != nil {
-                    QuoteView(quote: quote, onOutgoing: message.outgoing)
-                }
-                ForEach(Array(message.attachments.enumerated()), id: \.offset) { _, descriptor in
-                    AttachmentView(descriptor: descriptor)
-                }
-                if !message.text.isEmpty {
-                    // Пузырь — по тексту, а не во всю ширину: прежде
-                    // .frame(maxWidth: .infinity) растягивал даже «ок».
-                    // Ссылки — нажимаются: GasApp (контакт, канал) — в
-                    // приложении, остальные — в браузере (`AppModel.route`).
-                    Text(LinkText.attributed(message.text,
-                                             link: message.outgoing ? GasAppColor.bubbleOutgoingText : GasAppColor.accent))
-                        .font(GasFont.text(16))
-                        .foregroundStyle(message.outgoing ? GasAppColor.bubbleOutgoingText : GasAppColor.textPrimary)
-                        .multilineTextAlignment(.leading)
-                }
-                HStack(spacing: 4) {
-                    Text(time)
-                    if message.outgoing {
-                        // Смена статуса — пружинкой: видно, что галочка
-                        // появилась, а не была всегда.
-                        statusIcon
-                            .font(.system(size: 11, weight: .bold))
-                            .id(message.status)
-                            .transition(.scale(scale: 0.4).combined(with: .opacity))
-                    }
-                }
-                .animation(.spring(response: 0.32, dampingFraction: 0.62), value: message.status)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(message.outgoing
-                    ? "\(time), \(Self.statusText(message.status))"
-                    : time)
-                .font(GasFont.text(11))
-                .foregroundStyle(message.outgoing ? GasAppColor.bubbleOutgoingMeta : GasAppColor.textTertiary)
+        HStack(spacing: 0) {
+            if message.outgoing { Spacer(minLength: 52) }
+            bubble
+            if !message.outgoing { Spacer(minLength: 52) }
+        }
+    }
+
+    private var bubble: some View {
+        BubbleColumn(spacing: 4) {
+            if message.replyTo != nil {
+                QuoteView(quote: quote, peerName: peerName, onOutgoing: message.outgoing)
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: onQuote)
+                    // Последним: значение читает колонка у прямого потомка.
+                    .layoutValue(key: BubbleColumn.WidthCap.self, value: 220)
             }
-            .padding(.horizontal, 12)
-            .padding(.top, 8)
-            .padding(.bottom, 6)
-            .background(
-                // Хвостик — угол 6 со стороны говорящего (DESIGN.md).
-                UnevenRoundedRectangle(
-                    topLeadingRadius: 16,
-                    bottomLeadingRadius: message.outgoing ? 16 : 6,
-                    bottomTrailingRadius: message.outgoing ? 6 : 16,
-                    topTrailingRadius: 16,
-                    style: .continuous
-                )
-                .fill(message.outgoing ? GasAppColor.bubbleOutgoing : GasAppColor.bgCard)
-            )
-            .frame(maxWidth: 320, alignment: message.outgoing ? .trailing : .leading)
+            ForEach(Array(message.attachments.enumerated()), id: \.offset) { _, descriptor in
+                AttachmentView(descriptor: descriptor)
+            }
+            if let data = message.localImage, let image = UIImage(data: data) {
+                LocalPhoto(image: image, sending: message.status == .pending)
+            }
+            if message.text.isEmpty {
+                // Только вложение: время — строкой под ним, справа.
+                HStack { Spacer(minLength: 0); meta }
+            } else {
+                textWithMeta
+            }
+        }
+        .padding(.horizontal, 11)
+        .padding(.top, 7)
+        .padding(.bottom, 6)
+        .background(bubbleShape.fill(message.outgoing ? GasAppColor.bubbleOutgoing : GasAppColor.bgCard))
+        .contentShape(.contextMenuPreview, bubbleShape)
+        // Пузырь — не шире 340 точек; на узком экране его держит отступ 52.
+        .frame(maxWidth: Self.maxWidth, alignment: message.outgoing ? .trailing : .leading)
+        .overlay(alignment: .bottomTrailing) {
+            if message.status == .failed {
+                Text(L10n.t("Не отправлено · нажмите, чтобы повторить", "Not sent · tap to retry", "Non inviato · tocca per riprovare"))
+                    .font(GasFont.text(11, .semibold)).foregroundStyle(GasAppColor.error)
+                    .fixedSize()
+                    .offset(y: 18)
+            }
+        }
+        .padding(.bottom, message.status == .failed ? 18 : 0)
+        // Реакции — плашкой под краем пузыря, как в Telegram.
+        .overlay(alignment: message.outgoing ? .bottomLeading : .bottomTrailing) {
+            if !message.reactions.isEmpty {
+                ReactionChips(reactions: message.reactions, onTap: onReaction)
+                    .offset(y: 16)
+                    .transition(.scale(scale: 0.5).combined(with: .opacity))
+            }
+        }
+        .padding(.bottom, message.reactions.isEmpty ? 0 : 18)
+    }
+
+    static let maxWidth: CGFloat = 340
+
+    /// Углы: со стороны говорящего внутри «пачки» — мелкие, у последнего
+    /// в пачке — хвостик (DESIGN.md: угол 6 со стороны говорящего).
+    private var bubbleShape: UnevenRoundedRectangle {
+        let big: CGFloat = 17
+        let small: CGFloat = 6
+        let sideTop = joinsPrevious ? small : big
+        let sideBottom = small
+        return UnevenRoundedRectangle(
+            topLeadingRadius: message.outgoing ? big : sideTop,
+            bottomLeadingRadius: message.outgoing ? big : sideBottom,
+            bottomTrailingRadius: message.outgoing ? sideBottom : big,
+            topTrailingRadius: message.outgoing ? sideTop : big,
+            style: .continuous
+        )
+    }
+
+    /// Текст и время в одной строке, как в Telegram: к тексту дописан
+    /// невидимый «заполнитель» шириной со время и галочки, а настоящие
+    /// время и галочки лежат поверх, в правом нижнем углу. Короткое
+    /// сообщение — одна строка; длинное — время в конце последней строки,
+    /// если там есть место, иначе строкой ниже.
+    private var textWithMeta: some View {
+        // Ссылки — нажимаются: GasApp (контакт, канал) — в приложении,
+        // остальные — в браузере (`AppModel.route`).
+        (Text(LinkText.attributed(message.text,
+                                  link: message.outgoing ? GasAppColor.bubbleOutgoingText : GasAppColor.accent))
+            .font(GasFont.text(16))
+            .foregroundStyle(textColor)
+         + Text(metaPlaceholder)
+            .font(GasFont.text(11))
+            .foregroundStyle(Color.clear))
+            .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
             .overlay(alignment: .bottomTrailing) {
-                if message.status == .failed {
-                    Text(L10n.t("Не отправлено · нажмите, чтобы повторить", "Not sent · tap to retry", "Non inviato · tocca per riprovare"))
-                        .font(GasFont.text(11, .semibold)).foregroundStyle(GasAppColor.error)
-                        .fixedSize()
-                        .offset(y: 18)
-                }
+                meta.offset(y: 3)
             }
-            .padding(.bottom, message.status == .failed ? 18 : 0)
-            // Реакции — плашкой под краем пузыря, как в Telegram.
-            .overlay(alignment: message.outgoing ? .bottomLeading : .bottomTrailing) {
-                if !message.reactions.isEmpty {
-                    ReactionChips(reactions: message.reactions, onTap: onReaction)
-                        .offset(y: 16)
-                        .transition(.scale(scale: 0.5).combined(with: .opacity))
-                }
+    }
+
+    /// Невидимое место под время: неразрывные пробелы, чтобы оно не
+    /// переносилось по частям.
+    private var metaPlaceholder: String {
+        let gap = "\u{2002}\u{2002}"
+        let clock = time.replacingOccurrences(of: " ", with: "\u{00A0}")
+        let ticks = message.outgoing ? "\u{2003}\u{2003}" : ""
+        return gap + clock + ticks
+    }
+
+    private var meta: some View {
+        HStack(spacing: 3) {
+            Text(time)
+            if message.outgoing {
+                // Смена статуса — пружинкой: видно, что галочка
+                // появилась, а не была всегда.
+                statusIcon
+                    .font(.system(size: 11, weight: .bold))
+                    .id(message.status)
+                    .transition(.scale(scale: 0.4).combined(with: .opacity))
             }
-            .padding(.bottom, message.reactions.isEmpty ? 0 : 18)
-            if !message.outgoing { Spacer(minLength: 56) }
         }
+        .animation(.spring(response: 0.32, dampingFraction: 0.62), value: message.status)
+        .font(GasFont.text(11))
+        .foregroundStyle(metaColor)
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(message.outgoing
+            ? "\(time), \(Self.statusText(message.status))"
+            : time)
     }
 
     /// Статус значком: часы — уходит; одна галочка — на сервере; две —
@@ -1417,7 +1699,7 @@ struct MessageBubble: View {
     }
 }
 
-/// Поле ввода переписки: фото, текст, кнопка отправки.
+// Поле ввода переписки: фото, текст, кнопка отправки.
 ///
 /// Отдельный вид ради отклика: набираемый текст читает только он.
 /// Пока поле было частью экрана переписки, каждая буква перерисовывала
@@ -1870,33 +2152,80 @@ struct ReportSheet: View {
 }
 
 
-/// Цитата в пузыре ответа.
-struct QuoteView: View {
-    let quote: MessageRow?
-    let onOutgoing: Bool
+//// Своё фото, пока оно уходит: сам снимок и кольцо загрузки поверх.
+struct LocalPhoto: View {
+    let image: UIImage
+    let sending: Bool
 
     var body: some View {
-        HStack(spacing: 8) {
-            RoundedRectangle(cornerRadius: 2).fill(GasAppColor.accent).frame(width: 3)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(quote.map { $0.outgoing ? L10n.t("Вы", "You", "Tu") : L10n.t("Собеседник", "Them", "Contatto") }
-                     ?? L10n.t("Ответ", "Reply", "Risposta"))
-                    .font(GasFont.text(12, .bold)).foregroundStyle(GasAppColor.accent)
-                Text(quote.map { $0.text.isEmpty ? L10n.t("📎 Вложение", "📎 Attachment", "📎 Allegato") : $0.text }
-                     ?? L10n.t("Сообщение недоступно", "Message unavailable", "Messaggio non disponibile"))
-                    .font(GasFont.text(13))
-                    .foregroundStyle(onOutgoing ? GasAppColor.bubbleOutgoingText.opacity(0.8) : GasAppColor.textSecondary)
-                    .lineLimit(2)
+        Image(uiImage: image)
+            .resizable()
+            .scaledToFit()
+            .frame(maxWidth: 260, maxHeight: 320)
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .overlay {
+                if sending {
+                    ProgressView()
+                        .tint(.white)
+                        .padding(12)
+                        .background(Circle().fill(.black.opacity(0.45)))
+                }
             }
-            Spacer(minLength: 0)
-        }
-        .padding(.vertical, 5).padding(.horizontal, 8)
-        .background(RoundedRectangle(cornerRadius: 8).fill((onOutgoing ? Color.black : GasAppColor.accent).opacity(0.1)))
-        .fixedSize(horizontal: false, vertical: true)
+            .accessibilityLabel(L10n.t("Фото", "Photo", "Foto"))
     }
 }
 
-/// Реакции под пузырём: одинаковые — одной плашкой с числом; своя —
+/// Цитата в пузыре ответа: кто написал и начало текста. Ширина — по
+/// пузырю ([BubbleColumn]); нажатие ведёт к исходному сообщению.
+struct QuoteView: View {
+    let quote: MessageRow?
+    var peerName = ""
+    let onOutgoing: Bool
+
+    private var author: String {
+        guard let quote else { return L10n.t("Ответ", "Reply", "Risposta") }
+        if quote.outgoing { return L10n.t("Вы", "You", "Tu") }
+        return peerName.isEmpty ? L10n.t("Собеседник", "Them", "Contatto") : peerName
+    }
+
+    private var snippet: String {
+        guard let quote else {
+            return L10n.t("Сообщение недоступно", "Message unavailable", "Messaggio non disponibile")
+        }
+        if !quote.text.isEmpty { return quote.text }
+        return quote.attachments.isEmpty ? "…" : L10n.t("📎 Вложение", "📎 Attachment", "📎 Allegato")
+    }
+
+    var body: some View {
+        HStack(spacing: 7) {
+            RoundedRectangle(cornerRadius: 1.5)
+                .fill(onOutgoing ? GasAppColor.bubbleOutgoingText.opacity(0.9) : GasAppColor.accent)
+                .frame(width: 3)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(author)
+                    .font(GasFont.text(13, .bold))
+                    .foregroundStyle(onOutgoing ? GasAppColor.bubbleOutgoingText : GasAppColor.accent)
+                    .lineLimit(1)
+                Text(snippet)
+                    .font(GasFont.text(13))
+                    .foregroundStyle(onOutgoing ? GasAppColor.bubbleOutgoingText.opacity(0.8) : GasAppColor.textSecondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, 4).padding(.leading, 0).padding(.trailing, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill((onOutgoing ? Color.white : GasAppColor.accent).opacity(onOutgoing ? 0.12 : 0.1))
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .combine)
+        .accessibilityHint(L10n.t("Показать исходное сообщение", "Show the original message", "Mostra il messaggio originale"))
+    }
+}
+
+// Реакции под пузырём: одинаковые — одной плашкой с числом; своя —
 /// с золотой рамкой, нажатие снимает или ставит такую же.
 struct ReactionChips: View {
     let reactions: [ReactionCell]

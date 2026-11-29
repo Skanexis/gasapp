@@ -3797,6 +3797,39 @@ impl Storage {
         Ok(attachments)
     }
 
+    /// Описания вложений всех сообщений чата — одним запросом, в порядке
+    /// вложений внутри сообщения. Строки без описания (до схемы 4) не
+    /// отдаются.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Storage`] — чтение не удалось.
+    pub fn attachment_descriptors_in_chat(
+        &self,
+        chat_id: &ChatId,
+    ) -> Result<Vec<(MessageId, Vec<u8>)>> {
+        let connection = self.connection.lock().map_err(|_| GasAppError::Storage)?;
+        let mut statement = connection
+            .prepare_cached(
+                "SELECT a.message_id, a.descriptor FROM attachments a
+                   JOIN messages m ON m.message_id = a.message_id
+                  WHERE m.chat_id = ? AND a.descriptor IS NOT NULL
+                  ORDER BY a.id ASC",
+            )
+            .map_err(storage_error)?;
+        let rows = statement
+            .query_map(params![chat_id.as_bytes()], |row| {
+                Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?))
+            })
+            .map_err(storage_error)?;
+        let mut found = Vec::new();
+        for row in rows {
+            let (id, descriptor) = row.map_err(storage_error)?;
+            found.push((MessageId::from_uuid(uuid_from_slice(&id)?), descriptor));
+        }
+        Ok(found)
+    }
+
     /// Готово ли хранилище к работе.
     #[must_use]
     pub fn is_initialized(&self) -> bool {

@@ -23,6 +23,36 @@ pub struct FfiMessageButton {
     pub is_link: bool,
 }
 
+/// Сообщение переписки для экрана: само сообщение, описания вложений и
+/// кнопки бота (`chat_page`).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiChatItem {
+    /// Сообщение.
+    pub message: crate::messenger::FfiMessage,
+    /// Описания вложений — те же байты, что у `attachments_of`.
+    pub attachments: Vec<Vec<u8>>,
+    /// Ряды кнопок; пусто — кнопок нет (у своих сообщений — всегда).
+    pub buttons: Vec<Vec<FfiMessageButton>>,
+}
+
+fn button_rows(keyboard: gasapp_protocol::keyboard::Keyboard) -> Vec<Vec<FfiMessageButton>> {
+    keyboard
+        .rows
+        .into_iter()
+        .map(|row| {
+            row.into_iter()
+                .map(|button| FfiMessageButton {
+                    label: button.label,
+                    is_link: matches!(
+                        button.action,
+                        gasapp_protocol::keyboard::ButtonAction::Url(_)
+                    ),
+                })
+                .collect()
+        })
+        .collect()
+}
+
 fn message_id(raw: &str) -> Result<MessageId, FfiError> {
     uuid::Uuid::parse_str(raw)
         .map(MessageId::from_uuid)
@@ -31,6 +61,36 @@ fn message_id(raw: &str) -> Result<MessageId, FfiError> {
 
 #[uniffi::export]
 impl Messenger {
+    /// Переписка для экрана одним вызовом: сообщения от старых к новым
+    /// вместе с вложениями и кнопками. Прежде экран звал `attachments_of`
+    /// и `message_buttons` на каждое сообщение — сотни обращений к базе
+    /// при каждом обновлении. Без сети.
+    ///
+    /// # Errors
+    ///
+    /// [`FfiError::InvalidArgument`] — идентификатор чата не разбирается;
+    /// [`FfiError::Core`] — чтение хранилища не удалось.
+    pub fn chat_page(&self, chat_id: String, limit: u32) -> Result<Vec<FfiChatItem>, FfiError> {
+        let parsed = uuid::Uuid::parse_str(&chat_id).map_err(|_| FfiError::InvalidArgument)?;
+        let client = self.reader()?;
+        let items = guard(|| client.chat_page(&gasapp_types::ChatId::from_uuid(parsed), limit))?;
+        items
+            .into_iter()
+            .map(|item| {
+                let attachments = item
+                    .attachments
+                    .iter()
+                    .map(|descriptor| descriptor.to_bytes().map_err(FfiError::from))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(FfiChatItem {
+                    message: item.message.into(),
+                    attachments,
+                    buttons: item.keyboard.map(button_rows).unwrap_or_default(),
+                })
+            })
+            .collect()
+    }
+
     /// Ряды кнопок под сообщением; пусто — кнопок нет. Без сети.
     ///
     /// # Errors

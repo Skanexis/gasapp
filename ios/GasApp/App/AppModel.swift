@@ -126,8 +126,10 @@ final class AppModel {
     func lock() {
         // Приём останавливается вместе с базой: без неё ему нечем работать.
         Inbox.shared.stop()
-        // 🔐 Расшифрованные вложения — только до блокировки.
+        // 🔐 Расшифрованные вложения и показанные переписки — только до
+        // блокировки.
         AttachmentCache.shared.clear()
+        ChatCache.shared.clear()
         // 🔐 Голосовое: запись стирается, проигрыватель замолкает — запертое
         // приложение не пишет и не играет (аудит 2026-11-28).
         VoiceRecorder.shared.discard()
@@ -139,6 +141,7 @@ final class AppModel {
     /// 🔐 Всё стёрто (удаление аккаунта, стирание после неверных PIN).
     func didWipe() {
         AttachmentCache.shared.clear()
+        ChatCache.shared.clear()
         VoiceRecorder.shared.discard()
         VoicePlayer.shared.stop()
         Inbox.shared.stop()

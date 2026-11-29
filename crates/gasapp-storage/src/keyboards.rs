@@ -138,6 +138,34 @@ impl Storage {
         .transpose()
     }
 
+    /// Клавиатуры сообщений чата — одним запросом на всю переписку
+    /// (экран чата прежде спрашивал каждое сообщение отдельно, и каждый
+    /// такой вызов ещё и чистил таблицу). Только сообщения, которые есть.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Storage`] — сбой базы либо испорченная строка.
+    pub fn keyboards_in_chat(&self, chat_id: &ChatId) -> Result<Vec<(MessageId, Vec<u8>)>> {
+        let connection = self.connection.lock().map_err(|_| GasAppError::Storage)?;
+        let mut statement = connection
+            .prepare_cached(
+                "SELECT k.message_id, k.keyboard FROM message_keyboards k
+                   JOIN messages m ON m.message_id = k.message_id
+                  WHERE m.chat_id = ?",
+            )
+            .map_err(storage_error)?;
+        let rows = statement
+            .query_map(params![chat_id.as_bytes().as_slice()], |row| {
+                Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?))
+            })
+            .map_err(storage_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(storage_error)?;
+        rows.into_iter()
+            .map(|(message, keyboard)| Ok((message_from(&message)?, keyboard)))
+            .collect()
+    }
+
     /// Ставит нажатие в очередь. Сверх предела нажатия отбрасываются:
     /// очередь, которую никто не забирает, не должна расти без конца.
     ///
@@ -244,6 +272,49 @@ mod tests {
             .put_message_keyboard(&message, &chat, false, b"keys")
             .unwrap();
         assert_eq!(storage.message_keyboard(&message).unwrap(), None);
+    }
+
+    #[test]
+    fn keyboards_of_a_chat_come_in_one_read() {
+        use crate::{MessageStatus, StoredMessage};
+        use gasapp_types::{AccountId, Ciphertext};
+
+        let (storage, _dir) = open_temp();
+        let chat = ChatId::generate();
+        let other = ChatId::generate();
+        let store = |chat_id: ChatId| {
+            let id = MessageId::generate();
+            storage
+                .save_message(&StoredMessage {
+                    id,
+                    chat_id,
+                    sender_id: AccountId::generate(),
+                    content: Ciphertext::new(b"text".to_vec()),
+                    timestamp: Timestamp::from_millis(1),
+                    status: MessageStatus::Delivered,
+                    message_type: 0,
+                    expires_at: None,
+                })
+                .unwrap();
+            id
+        };
+        let here = store(chat);
+        let there = store(other);
+        storage
+            .put_message_keyboard(&here, &chat, false, b"keys")
+            .unwrap();
+        storage
+            .put_message_keyboard(&there, &other, false, b"other")
+            .unwrap();
+        // Сообщения нет — клавиатура не отдаётся.
+        storage
+            .put_message_keyboard(&MessageId::generate(), &chat, false, b"orphan")
+            .unwrap();
+
+        assert_eq!(
+            storage.keyboards_in_chat(&chat).unwrap(),
+            vec![(here, b"keys".to_vec())]
+        );
     }
 
     #[test]

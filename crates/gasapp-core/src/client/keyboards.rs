@@ -22,7 +22,22 @@ use gasapp_storage::keyboards::StoredCallback;
 use gasapp_types::{ChatId, GasAppError, MessageId, Result, Timestamp};
 use rand_core::{CryptoRng, RngCore};
 
-use super::Client;
+use std::collections::HashMap;
+
+use gasapp_media::descriptor::AttachmentDescriptor;
+
+use super::{ChatMessage, Client};
+
+/// Сообщение переписки со всем, что нужно экрану ([`Client::chat_page`]).
+#[derive(Debug, Clone)]
+pub struct ChatItem {
+    /// Само сообщение.
+    pub message: ChatMessage,
+    /// Описания вложений (адрес и ключ файла — под сквозным шифрованием).
+    pub attachments: Vec<AttachmentDescriptor>,
+    /// Кнопки бота под сообщением собеседника.
+    pub keyboard: Option<Keyboard>,
+}
 
 /// Нажатие кнопки под нашим сообщением.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,6 +108,43 @@ impl<T: Transport> Client<T> {
                 &encoded
             },
         )
+    }
+
+    /// Переписка для экрана: сообщения ([`Client::messages`]) вместе с
+    /// описаниями вложений и кнопками — тремя чтениями на чат, а не по
+    /// два на каждое сообщение. Без сети.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Storage`] — чтение не удалось.
+    pub fn chat_page(&self, chat_id: &ChatId, limit: u32) -> Result<Vec<ChatItem>> {
+        let messages = self.messages(chat_id, limit)?;
+        let mut files: HashMap<MessageId, Vec<AttachmentDescriptor>> = HashMap::new();
+        for (id, encoded) in self.storage.attachment_descriptors_in_chat(chat_id)? {
+            if let Ok(descriptor) = AttachmentDescriptor::from_bytes(&encoded) {
+                files.entry(id).or_default().push(descriptor);
+            }
+        }
+        let mut keyboards: HashMap<MessageId, Keyboard> = self
+            .storage
+            .keyboards_in_chat(chat_id)?
+            .into_iter()
+            .filter_map(|(id, encoded)| Keyboard::from_bytes(&encoded).ok().map(|kb| (id, kb)))
+            .filter(|(_, keyboard)| !keyboard.rows.is_empty())
+            .collect();
+        Ok(messages
+            .into_iter()
+            .map(|message| ChatItem {
+                attachments: files.remove(&message.message_id).unwrap_or_default(),
+                // Кнопки показываются только под сообщением собеседника.
+                keyboard: if message.outgoing {
+                    None
+                } else {
+                    keyboards.remove(&message.message_id)
+                },
+                message,
+            })
+            .collect())
     }
 
     /// Кнопки под сообщением — для показа. Без сети.

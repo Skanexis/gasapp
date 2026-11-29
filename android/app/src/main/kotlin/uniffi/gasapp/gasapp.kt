@@ -1160,6 +1160,8 @@ internal open class UniffiVTableCallbackInterfaceHttpTransport(
 
 
 
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -1318,6 +1320,8 @@ fun uniffi_gasapp_checksum_method_messenger_channel_subscribers(
 fun uniffi_gasapp_checksum_method_messenger_channels(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_chat_disappearing_timer(
+): Short
+fun uniffi_gasapp_checksum_method_messenger_chat_page(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_chat_photos(
 ): Short
@@ -1722,6 +1726,8 @@ fun uniffi_gasapp_fn_method_messenger_channel_subscribers(`ptr`: Pointer,`channe
 fun uniffi_gasapp_fn_method_messenger_channels(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_gasapp_fn_method_messenger_chat_disappearing_timer(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_gasapp_fn_method_messenger_chat_page(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,`limit`: Int,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_gasapp_fn_method_messenger_chat_photos(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
@@ -2419,6 +2425,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_method_messenger_chat_disappearing_timer() != 21102.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_gasapp_checksum_method_messenger_chat_page() != 22197.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_method_messenger_chat_photos() != 5245.toShort()) {
@@ -3981,6 +3990,19 @@ public interface MessengerInterface {
      * [`FfiError::InvalidArgument`] — чат не разобран.
      */
     fun `chatDisappearingTimer`(`chatId`: kotlin.String): FfiChatTimer
+    
+    /**
+     * Переписка для экрана одним вызовом: сообщения от старых к новым
+     * вместе с вложениями и кнопками. Прежде экран звал `attachments_of`
+     * и `message_buttons` на каждое сообщение — сотни обращений к базе
+     * при каждом обновлении. Без сети.
+     *
+     * # Errors
+     *
+     * [`FfiError::InvalidArgument`] — идентификатор чата не разбирается;
+     * [`FfiError::Core`] — чтение хранилища не удалось.
+     */
+    fun `chatPage`(`chatId`: kotlin.String, `limit`: kotlin.UInt): List<FfiChatItem>
     
     /**
      * Фото собеседников по чатам. Без сети.
@@ -6388,6 +6410,30 @@ open class Messenger: Disposable, AutoCloseable, MessengerInterface
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.INSTANCE.uniffi_gasapp_fn_method_messenger_chat_disappearing_timer(
         it, FfiConverterString.lower(`chatId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Переписка для экрана одним вызовом: сообщения от старых к новым
+     * вместе с вложениями и кнопками. Прежде экран звал `attachments_of`
+     * и `message_buttons` на каждое сообщение — сотни обращений к базе
+     * при каждом обновлении. Без сети.
+     *
+     * # Errors
+     *
+     * [`FfiError::InvalidArgument`] — идентификатор чата не разбирается;
+     * [`FfiError::Core`] — чтение хранилища не удалось.
+     */
+    @Throws(FfiException::class)override fun `chatPage`(`chatId`: kotlin.String, `limit`: kotlin.UInt): List<FfiChatItem> {
+            return FfiConverterSequenceTypeFfiChatItem.lift(
+    callWithPointer {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_method_messenger_chat_page(
+        it, FfiConverterString.lower(`chatId`),FfiConverterUInt.lower(`limit`),_status)
 }
     }
     )
@@ -10682,6 +10728,55 @@ public object FfiConverterTypeFfiChannelReaction: FfiConverterRustBuffer<FfiChan
 
 
 /**
+ * Сообщение переписки для экрана: само сообщение, описания вложений и
+ * кнопки бота (`chat_page`).
+ */
+data class FfiChatItem (
+    /**
+     * Сообщение.
+     */
+    var `message`: FfiMessage, 
+    /**
+     * Описания вложений — те же байты, что у `attachments_of`.
+     */
+    var `attachments`: List<kotlin.ByteArray>, 
+    /**
+     * Ряды кнопок; пусто — кнопок нет (у своих сообщений — всегда).
+     */
+    var `buttons`: List<List<FfiMessageButton>>
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiChatItem: FfiConverterRustBuffer<FfiChatItem> {
+    override fun read(buf: ByteBuffer): FfiChatItem {
+        return FfiChatItem(
+            FfiConverterTypeFfiMessage.read(buf),
+            FfiConverterSequenceByteArray.read(buf),
+            FfiConverterSequenceSequenceTypeFfiMessageButton.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiChatItem) = (
+            FfiConverterTypeFfiMessage.allocationSize(value.`message`) +
+            FfiConverterSequenceByteArray.allocationSize(value.`attachments`) +
+            FfiConverterSequenceSequenceTypeFfiMessageButton.allocationSize(value.`buttons`)
+    )
+
+    override fun write(value: FfiChatItem, buf: ByteBuffer) {
+            FfiConverterTypeFfiMessage.write(value.`message`, buf)
+            FfiConverterSequenceByteArray.write(value.`attachments`, buf)
+            FfiConverterSequenceSequenceTypeFfiMessageButton.write(value.`buttons`, buf)
+    }
+}
+
+
+
+/**
  * Фото собеседника в чате.
  */
 data class FfiChatPhoto (
@@ -13595,6 +13690,34 @@ public object FfiConverterSequenceTypeFfiChannelReaction: FfiConverterRustBuffer
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeFfiChannelReaction.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeFfiChatItem: FfiConverterRustBuffer<List<FfiChatItem>> {
+    override fun read(buf: ByteBuffer): List<FfiChatItem> {
+        val len = buf.getInt()
+        return List<FfiChatItem>(len) {
+            FfiConverterTypeFfiChatItem.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<FfiChatItem>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeFfiChatItem.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<FfiChatItem>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeFfiChatItem.write(it, buf)
         }
     }
 }

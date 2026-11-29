@@ -1037,36 +1037,31 @@ class ChatActivity : AppCompatActivity() {
         runCatching {
             val messenger = Core.messenger()
 
-            val raw = messenger.messages(chatId, limit)
-            raw.map { message ->
+            // Переписка одним вызовом — с вложениями и кнопками
+            // (`chatPage`): прежде на каждое новое сообщение было ещё два
+            // обращения к базе.
+            val page = messenger.chatPage(chatId, limit)
+            page.map { entry ->
+                val message = entry.message
                 val id = message.messageId
 
-                val attached = attachmentCache[id] ?: runCatching { messenger.attachmentsOf(id) }
-                    .getOrNull()
+                val attached = attachmentCache[id]
                     // Первое вложение: одно на сообщение — то, что сейчас
                     // отправляет приложение. Формат протокола допускает
                     // несколько, и когда интерфейс научится их показывать,
                     // менять придётся здесь, а не в ядре.
-                    ?.let { descriptors -> Attached(descriptors.firstOrNull()?.let(::previewOf)) }
-                    // Запоминается только удавшееся чтение.
-                    ?.also { attachmentCache[id] = it }
+                    ?: Attached(entry.attachments.firstOrNull()?.let(::previewOf))
+                        .also { attachmentCache[id] = it }
 
-                // Кнопки бывают только под сообщениями собеседника (бота).
-                val buttons = when {
-                    message.outgoing -> emptyList()
-                    else -> buttonCache[id] ?: runCatching { messenger.messageButtons(id) }
-                        .getOrNull()
-                        ?.map { row -> row.map { MessageButton(it.label, it.isLink) } }
-                        ?.also { buttonCache[id] = it }
-                        ?: emptyList()
-                }
+                // Кнопки ядро отдаёт только под сообщениями собеседника.
+                val buttons = entry.buttons.map { row -> row.map { MessageButton(it.label, it.isLink) } }
 
-                message.toItem(attached?.preview, buttons)
+                message.toItem(attached.preview, buttons)
             }.let { items ->
                 // Цитата — текст сообщения, на которое ответ, из этой же
                 // переписки; нет его здесь — «сообщение недоступно».
                 val texts = items.associate { it.messageId to it.text }
-                val replies = raw.associate { it.messageId to it.replyTo }
+                val replies = page.associate { it.message.messageId to it.message.replyTo }
                 items.map { item ->
                     val target = replies[item.messageId] ?: return@map item
                     item.copy(isReply = true, quote = texts[target])

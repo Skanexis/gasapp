@@ -87,7 +87,7 @@ use gasapp_types::{
     canonical_username, AccountId, ChatId, DeviceId, GasAppError, MessageId, Plaintext,
     PublicKeyBytes, Result, Timestamp,
 };
-pub use keyboards::ButtonCallback;
+pub use keyboards::{ButtonCallback, ChatItem};
 pub use kt::{KtSelfCheck, KtVerdict};
 pub use linking::{LinkOffer, OwnDevice};
 pub use network::{SecurityReport, BACKUP_MAX_AGE_MILLIS, PROXY_SETTING};
@@ -292,6 +292,11 @@ pub struct PreKeyMaintenance {
 /// ([`Client::prefetch_discovery`]).
 const PREFETCH_TTL_MILLIS: i64 = 20_000;
 
+/// Сколько ответ discovery годен для квитанций и «печатает» тому же
+/// собеседнику без нового запроса ([`Client::discover_for_receipt`]):
+/// квитанции на серию сообщений — один запрос, а не по одному на каждое.
+const RECENT_DISCOVERY_MILLIS: i64 = 20_000;
+
 /// Клиент GasApp.
 pub struct Client<T: Transport> {
     api: ApiClient<T>,
@@ -380,6 +385,22 @@ impl<T: Transport> Client<T> {
         self.discover_for_send(name, now)
     }
 
+    /// Discovery для квитанций и «печатает»: ответ не старше
+    /// [`RECENT_DISCOVERY_MILLIS`] берётся из памяти. Прежде каждая
+    /// квитанция спрашивала сервер заново — через Tor это лишний круг в
+    /// секунды на каждое прочитанное сообщение. Ключи из памяти
+    /// проверяются так же, как свежие.
+    ///
+    /// 🔐 Только для служебного, которое человек не пишет: сообщение,
+    /// реакция, правка спрашивают свежий ответ ([`Client::discover_for_send`]),
+    /// и подменённый ключ замечается на первом же из них.
+    fn discover_for_receipt(&self, name: &str, now: Timestamp) -> Result<DiscoveryResponse> {
+        if let Some(found) = self.recent_discovery(name, now) {
+            return Ok(found);
+        }
+        self.discover_for_send(name, now)
+    }
+
     fn discover_for_send(&self, name: &str, now: Timestamp) -> Result<DiscoveryResponse> {
         match self.api.discover(name) {
             Ok(found) => {
@@ -417,6 +438,19 @@ impl<T: Transport> Client<T> {
             .is_some_and(|at| {
                 (0..=PREFETCH_TTL_MILLIS).contains(&now.as_millis().saturating_sub(at.as_millis()))
             })
+    }
+
+    /// Ответ discovery не старше [`RECENT_DISCOVERY_MILLIS`].
+    fn recent_discovery(&self, name: &str, now: Timestamp) -> Option<DiscoveryResponse> {
+        self.discovered
+            .lock()
+            .ok()
+            .and_then(|cache| cache.get(name).cloned())
+            .filter(|(_, at)| {
+                (0..=RECENT_DISCOVERY_MILLIS)
+                    .contains(&now.as_millis().saturating_sub(at.as_millis()))
+            })
+            .map(|(found, _)| found)
     }
 
     /// Заранее — discovery собеседника для следующей отправки: чат открыт
@@ -780,7 +814,11 @@ impl<T: Transport> Client<T> {
             return Ok(());
         }
         let (identity, _) = self.load_identity()?;
+        let own = self.own_account(&identity)?;
         for (peer_identity, peer_username, content) in jobs {
+            // Своё фото собеседнику — после сообщения, а не перед ним.
+            let chat_id = derive_chat_id(&own, &peer_identity);
+            self.announce_profile_photo(&peer_username, &chat_id, now, rng);
             let _ = self.copy_to_own_devices(
                 &identity,
                 &peer_identity,
@@ -925,8 +963,8 @@ impl<T: Transport> Client<T> {
         // Чат без своего таймера следует общему: собеседник узнаёт срок
         // до сообщения, чтобы оно исчезло и у него (`client::timers`).
         self.announce_default_timer(peer_username, &chat_id, now, rng);
-        // Своё фото — если собеседник ещё не получил последнее.
-        self.announce_profile_photo(peer_username, &chat_id, now, rng);
+        // Своё фото — после сообщения (ниже и в `run_post_send`): прежде
+        // сообщение ждало, пока через Tor уйдёт снимок.
 
         // Тело сообщения — структурированное содержимое, а не голый
         // текст: получатель обязан отличить текст от реакции и правки,
@@ -994,6 +1032,9 @@ impl<T: Transport> Client<T> {
                 .push((peer_identity, peer_username.to_owned(), content));
             return Ok(message_id);
         }
+
+        // Своё фото — если собеседник ещё не получил последнее.
+        self.announce_profile_photo(peer_username, &chat_id, now, rng);
 
         // Копия — своим устройствам (`client::devices`). Сбой не мешает
         // сообщению: оно уже ушло собеседнику.
@@ -1224,10 +1265,12 @@ impl<T: Transport> Client<T> {
         let visible = matches!(content, Content::Attachments { .. });
 
         // Вложение — как текст: discovery, запрошенный заранее, годится.
-        let peer = if visible {
-            self.discover_for_message(peer_username, now)?
-        } else {
-            self.discover_for_send(peer_username, now)?
+        let peer = match content {
+            Content::Attachments { .. } => self.discover_for_message(peer_username, now)?,
+            Content::ReadReceipt { .. }
+            | Content::DeliveryReceipt { .. }
+            | Content::Typing { .. } => self.discover_for_receipt(peer_username, now)?,
+            _ => self.discover_for_send(peer_username, now)?,
         };
         let peer_identity = parse_public_key(&peer.identity_key)?;
 
@@ -1249,7 +1292,6 @@ impl<T: Transport> Client<T> {
         // него, как перед текстом (`client::timers`).
         if visible {
             self.announce_default_timer(peer_username, &chat_id, now, rng);
-            self.announce_profile_photo(peer_username, &chat_id, now, rng);
         }
 
         let plaintext = Plaintext::new(content.to_bytes()?);
@@ -1275,6 +1317,11 @@ impl<T: Transport> Client<T> {
             now,
             rng,
         )?;
+
+        // Своё фото — после вложения, а не перед ним.
+        if visible {
+            self.announce_profile_photo(peer_username, &chat_id, now, rng);
+        }
 
         // Видимое в переписке и таймер исчезающих — копией своим
         // устройствам: иначе на них сообщения жили бы вечно.
