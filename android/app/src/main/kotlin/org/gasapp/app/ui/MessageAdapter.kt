@@ -87,6 +87,12 @@ data class MessageItem(
     /** Текст сообщения, на которое ответ; `null` — его нет в переписке. */
     val quote: String? = null,
 
+    /** Идентификатор сообщения, на которое ответ, — для перехода к нему. */
+    val replyTo: String? = null,
+
+    /** Цитируемое сообщение — своё (подпись «Вы», а не имя собеседника). */
+    val quoteMine: Boolean = false,
+
     /** Реакции: эмодзи и своя ли. */
     val reactions: List<Pair<String, Boolean>> = emptyList(),
 )
@@ -199,6 +205,12 @@ class MessageAdapter(
 
     /** Нажатие кнопки под сообщением: сообщение, ряд, место в ряду. */
     private val onButtonClick: ((MessageItem, Int, Int) -> Unit)? = null,
+
+    /** Нажатие на цитату: идентификатор исходного сообщения. */
+    private val onQuoteClick: ((String) -> Unit)? = null,
+
+    /** Имя собеседника — подпись над цитатой его сообщения. */
+    private val peerName: () -> String = { "" },
 ) : RecyclerView.Adapter<MessageAdapter.ViewHolder>() {
 
     private val rows = mutableListOf<MessageRow>()
@@ -327,7 +339,7 @@ class MessageAdapter(
         val view = LayoutInflater.from(parent.context)
             .inflate(R.layout.item_message, parent, false)
 
-        return ViewHolder(view, onAttachmentClick, onMessageLongClick, onButtonClick)
+        return ViewHolder(view, onAttachmentClick, onMessageLongClick, onButtonClick, onQuoteClick, peerName)
     }
 
     override fun onBindViewHolder(holder: ViewHolder, position: Int) {
@@ -359,6 +371,8 @@ class MessageAdapter(
         private val onAttachmentClick: ((AttachmentPreview) -> Unit)?,
         private val onMessageLongClick: ((MessageItem) -> Unit)?,
         private val onButtonClick: ((MessageItem, Int, Int) -> Unit)?,
+        private val onQuoteClick: ((String) -> Unit)?,
+        private val peerName: () -> String,
     ) : RecyclerView.ViewHolder(view) {
         /** Показывает или прячет строку вложения. */
         private fun bindAttachment(attachment: AttachmentPreview?) {
@@ -428,6 +442,7 @@ class MessageAdapter(
         private val incomingMeta = ContextCompat.getColor(view.context, R.color.text_tertiary)
         private val outgoingFill = ContextCompat.getColor(view.context, R.color.bubble_outgoing)
         private val incomingFill = ContextCompat.getColor(view.context, R.color.bg_card)
+        private val accentInk = ContextCompat.getColor(view.context, R.color.accent_base)
         private val readTint = ColorStateList.valueOf(outgoingInk)
         private val quietTint = ColorStateList.valueOf(outgoingMeta)
         private val editedLabel = view.context.getString(R.string.message_edited)
@@ -510,9 +525,26 @@ class MessageAdapter(
         private fun bindExtras(message: MessageItem) {
             quote.visibility = if (message.isReply) View.VISIBLE else View.GONE
             if (message.isReply) {
-                quote.text = message.quote?.ifEmpty { null }
-                    ?: itemView.context.getString(R.string.reply_unavailable)
-                quote.setTextColor(if (message.outgoing) outgoingInk else incomingInk)
+                // Как в Telegram: кто написал — строкой цветом, ниже начало
+                // текста; нажатие ведёт к исходному сообщению.
+                val context = itemView.context
+                val author = when {
+                    message.quote == null -> context.getString(R.string.reply_title)
+                    message.quoteMine -> context.getString(R.string.reply_author_you)
+                    else -> peerName().ifEmpty { context.getString(R.string.reply_title) }
+                }
+                val body = message.quote?.ifEmpty { context.getString(R.string.attachment_document) }
+                    ?: context.getString(R.string.reply_unavailable)
+                quote.text = SpannableStringBuilder().apply {
+                    append(author)
+                    setSpan(android.text.style.StyleSpan(android.graphics.Typeface.BOLD), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    setSpan(ForegroundColorSpan(if (message.outgoing) outgoingInk else accentInk), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    append("\n")
+                    append(body)
+                }
+                quote.setTextColor(if (message.outgoing) outgoingMeta else incomingMeta)
+                val target = message.replyTo
+                quote.setOnClickListener(if (target != null) View.OnClickListener { onQuoteClick?.invoke(target) } else null)
             }
             reactionsView.visibility = if (message.reactions.isEmpty()) View.GONE else View.VISIBLE
             if (message.reactions.isNotEmpty()) {

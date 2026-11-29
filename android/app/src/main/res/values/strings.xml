@@ -1017,6 +1017,9 @@ No GasApp yet? The link shows where to get it.</string>
     <string name="devices_code_title">Compare with the new phone</string>
     <string name="devices_linked_done">Device linked. The last 30 days of messages will reach it within a minute.</string>
     <!-- Ответы, реакции, голосовые, закреп, фото профиля, настройки чатов (2026-11). -->
+    <string name="reply_author_you">You</string>
+    <string name="reply_title">Reply</string>
+    <string name="jump_to_latest">Jump to latest</string>
     <string name="reply_unavailable">Message unavailable</string>
     <string name="voice_message">Voice message</string>
     <string name="message_forward">Forward</string>

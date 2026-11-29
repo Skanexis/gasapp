@@ -216,6 +216,8 @@ class ChatActivity : AppCompatActivity() {
             onMessageLongClick = ::showMessageActions,
             dayLabel = ::dayLabel,
             onButtonClick = ::pressButton,
+            onQuoteClick = ::jumpTo,
+            peerName = { peerUsername.ifEmpty { intent.getStringExtra(EXTRA_CHAT_NAME).orEmpty() } },
         )
         messageList = findViewById<RecyclerView>(R.id.message_list).apply {
             // От низа: переписка открывается на последних сообщениях,
@@ -285,8 +287,7 @@ class ChatActivity : AppCompatActivity() {
         replyBar = bar().apply { setOnClickListener { setReplying(null) } }
         pinnedBar = bar().apply {
             setOnClickListener {
-                val index = shownMessages.indexOfFirst { it.messageId == pinnedId }
-                if (index >= 0) messageList.smoothScrollToPosition(index)
+                pinnedId?.let(::jumpTo)
             }
             setOnLongClickListener {
                 pin(null)
@@ -298,6 +299,72 @@ class ChatActivity : AppCompatActivity() {
             parent.addView(replyBar, parent.indexOfChild(inputRow))
             parent.addView(pinnedBar, parent.indexOfChild(messageList))
         }
+        installJumpButton()
+    }
+
+    /**
+     * Кнопка «вниз» поверх ленты, как в Telegram: видна, пока человек
+     * читает выше последних сообщений; новое сообщение его не сдёргивает
+     * (см. [show]), а кнопка возвращает вниз одним нажатием.
+     */
+    private fun installJumpButton() {
+        val parent = messageList.parent as? android.view.ViewGroup ?: return
+        val index = parent.indexOfChild(messageList)
+        val params = messageList.layoutParams
+        parent.removeView(messageList)
+        val frame = android.widget.FrameLayout(this).apply { layoutParams = params }
+        frame.addView(
+            messageList,
+            android.widget.FrameLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        val density = resources.displayMetrics.density
+        val size = (44 * density).toInt()
+        val margin = (12 * density).toInt()
+        val button = ImageView(this).apply {
+            setImageResource(R.drawable.ic_chevron_right)
+            rotation = 90f
+            imageTintList = android.content.res.ColorStateList.valueOf(
+                androidx.core.content.ContextCompat.getColor(context, R.color.text_primary),
+            )
+            val pad = (11 * density).toInt()
+            setPadding(pad, pad, pad, pad)
+            background = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.OVAL
+                setColor(androidx.core.content.ContextCompat.getColor(context, R.color.bg_raised))
+                setStroke(density.toInt().coerceAtLeast(1), androidx.core.content.ContextCompat.getColor(context, R.color.line))
+            }
+            elevation = 4 * density
+            contentDescription = getString(R.string.jump_to_latest)
+            visibility = View.GONE
+            setOnClickListener {
+                performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                if (adapter.size > 0) messageList.smoothScrollToPosition(adapter.size - 1)
+            }
+        }
+        frame.addView(
+            button,
+            android.widget.FrameLayout.LayoutParams(size, size, android.view.Gravity.BOTTOM or android.view.Gravity.END)
+                .apply { setMargins(margin, margin, margin, margin) },
+        )
+        parent.addView(frame, index)
+        messageList.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                val away = recyclerView.canScrollVertically(1)
+                val want = if (away) View.VISIBLE else View.GONE
+                if (button.visibility != want) {
+                    if (away) {
+                        button.alpha = 0f
+                        button.visibility = View.VISIBLE
+                        button.animate().alpha(1f).setDuration(150).start()
+                    } else {
+                        button.animate().alpha(0f).setDuration(120).withEndAction { button.visibility = View.GONE }.start()
+                    }
+                }
+            }
+        })
     }
 
     /** Фото собеседника в шапке — если он его прислал. */
@@ -1024,6 +1091,29 @@ class ChatActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * Переход к сообщению (цитата, закреп): прокрутка и короткая вспышка
+     * пузыря, чтобы глаз нашёл его сразу. Сообщения уже нет — так и сказать.
+     */
+    private fun jumpTo(messageId: String) {
+        val index = shownMessages.indexOfFirst { it.messageId == messageId }
+        if (index < 0) {
+            GasAppToast.show(this, R.string.reply_unavailable, GasAppToast.Tone.Info)
+            return
+        }
+        messageList.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+        messageList.smoothScrollToPosition(index)
+        messageList.postDelayed({
+            messageList.findViewHolderForAdapterPosition(index)?.itemView
+                ?.findViewById<View>(R.id.message_bubble)
+                ?.let { bubble ->
+                    bubble.animate().alpha(0.45f).setDuration(160).withEndAction {
+                        bubble.animate().alpha(1f).setDuration(320).start()
+                    }.start()
+                }
+        }, 350)
+    }
+
     /** Виден ли экран: только тогда на нём место расшифрованному. */
     private fun isShown(): Boolean = lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
 
@@ -1061,10 +1151,11 @@ class ChatActivity : AppCompatActivity() {
                 // Цитата — текст сообщения, на которое ответ, из этой же
                 // переписки; нет его здесь — «сообщение недоступно».
                 val texts = items.associate { it.messageId to it.text }
+                val mine = items.associate { it.messageId to it.outgoing }
                 val replies = page.associate { it.message.messageId to it.message.replyTo }
                 items.map { item ->
                     val target = replies[item.messageId] ?: return@map item
-                    item.copy(isReply = true, quote = texts[target])
+                    item.copy(isReply = true, quote = texts[target], replyTo = target, quoteMine = mine[target] == true)
                 }
             }
         }.getOrDefault(emptyList())
@@ -1536,26 +1627,35 @@ class ChatActivity : AppCompatActivity() {
         val sheet = GasAppSheet.on(this, R.string.message_actions)
         val sent = !message.messageId.startsWith(MessageAdapter.LOCAL_ID_PREFIX) &&
             message.status != DeliveryMark.Failed
-        if (sent && sendMode == SendGuard.Mode.OPEN) {
+        val open = sent && sendMode == SendGuard.Mode.OPEN
+        // Порядок — как в Telegram (и на iOS): реакции, ответить,
+        // копировать, переслать, закрепить, изменить, удалить.
+        if (open) {
             for (emoji in QUICK_REACTIONS) {
                 sheet.emoji(emoji, emoji) { react(message, emoji) }
             }
             sheet.action(getString(R.string.message_reply), R.drawable.ic_chat) { setReplying(message) }
+        }
+        if (message.text.isNotEmpty()) {
+            sheet.action(getString(R.string.message_copy), R.drawable.ic_copy) {
+                copyMessage(message)
+            }
+        }
+        if (sent && (message.text.isNotEmpty() || message.attachment != null)) {
+            sheet.action(getString(R.string.message_forward), R.drawable.ic_send) { chooseForward(message) }
+        }
+        if (open) {
             sheet.action(
                 getString(if (pinnedId == message.messageId) R.string.message_unpin else R.string.message_pin),
                 R.drawable.ic_pin,
             ) { pin(if (pinnedId == message.messageId) null else message.messageId) }
         }
-        if (sent && (message.text.isNotEmpty() || message.attachment != null)) {
-            sheet.action(getString(R.string.message_forward), R.drawable.ic_send) { chooseForward(message) }
-        }
-        sheet.action(getString(R.string.message_copy), R.drawable.ic_copy) {
-            copyMessage(message)
-        }
 
         if (message.outgoing) {
-            sheet.action(getString(R.string.message_edit), R.drawable.ic_edit) {
-                promptEdit(message)
+            if (open && message.text.isNotEmpty()) {
+                sheet.action(getString(R.string.message_edit), R.drawable.ic_edit) {
+                    promptEdit(message)
+                }
             }
 
             // 🔐 Удаление помечено разрушительным: своё исчезает

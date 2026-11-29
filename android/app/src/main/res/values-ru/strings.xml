@@ -1070,6 +1070,9 @@
     <string name="devices_code_title">Сверьте с новым телефоном</string>
     <string name="devices_linked_done">Устройство подключено. Переписка за 30 дней уйдёт на него в ближайшую минуту.</string>
     <!-- Ответы, реакции, голосовые, закреп, фото профиля, настройки чатов (2026-11). -->
+    <string name="reply_author_you">Вы</string>
+    <string name="reply_title">Ответ</string>
+    <string name="jump_to_latest">К последним сообщениям</string>
     <string name="reply_unavailable">Сообщение недоступно</string>
     <string name="voice_message">Голосовое</string>
     <string name="message_forward">Переслать</string>

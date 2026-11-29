@@ -924,6 +924,9 @@ Non hai GasApp? Il link ti mostra dove scaricarla.</string>
     <string name="devices_code_title">Confronta con il nuovo telefono</string>
     <string name="devices_linked_done">Dispositivo collegato. I messaggi degli ultimi 30 giorni lo raggiungeranno entro un minuto.</string>
     <!-- Ответы, реакции, голосовые, закреп, фото профиля, настройки чатов (2026-11). -->
+    <string name="reply_author_you">Tu</string>
+    <string name="reply_title">Risposta</string>
+    <string name="jump_to_latest">Vai agli ultimi</string>
     <string name="reply_unavailable">Messaggio non disponibile</string>
     <string name="voice_message">Vocale</string>
     <string name="message_forward">Inoltra</string>
