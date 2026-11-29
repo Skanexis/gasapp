@@ -111,6 +111,8 @@ struct ChatScreen: View {
     @State private var confirmDecline = false
     @State private var toast: String?
     @State private var receiptSentFor: String?
+    /// До какого входящего чат уже отмечен прочитанным (`markChatRead`).
+    @State private var readMarkedFor: String?
     /// Внизу ли переписка: новое сообщение прокручивает к себе, только
     /// если человек и так внизу, — иначе кнопка «вниз» со счётчиком, а
     /// читаемое место не уезжает.
@@ -467,17 +469,18 @@ struct ChatScreen: View {
             Button(L10n.t("Отмена", "Cancel", "Annulla"), role: .cancel) { editing = nil }
         }
         .task {
-            resolvedChatId = chatId
-            await loadTimer()
+            if resolvedChatId.isEmpty { resolvedChatId = chatId }
+            // Открыли чат — скорее всего, будут писать: discovery заранее.
+            // Вне замка ядра и своей цепочкой Tor — приёму не мешает.
+            prefetch(force: false)
             // Сначала — то, что уже лежит на телефоне: это мгновенно.
-            // Прежде экран ждал ответа сервера (через Tor — секунды) и
-            // всё это время был пуст.
+            // Длинный чат без прошлого вида — сперва последние сообщения
+            // (их хватает на экран), затем вся загружаемая переписка.
+            if messages.isEmpty { await refresh(limit: 60) }
             await refresh()
+            await loadTimer()
             await inbox.receiveOnce()
             await refresh()
-            // Открыли чат — скорее всего, будут писать: discovery заранее
-            // (после приёма: он не должен ждать за этим запросом).
-            prefetch(force: false)
         }
         .onChange(of: inbox.revision) { _, _ in Task { await refresh() } }
         // Начали печатать — discovery собеседника заранее: отправка будет
@@ -901,7 +904,7 @@ struct ChatScreen: View {
 
     // MARK: - Ядро
 
-    private func refresh() async {
+    private func refresh(limit: UInt32 = 500) async {
         guard let messenger = try? CoreStore.shared.current() else { return }
         let peer = peerUsername
         let known = resolvedChatId
@@ -926,7 +929,7 @@ struct ChatScreen: View {
             // Переписка одним вызовом — с вложениями и кнопками (`chatPage`).
             // Прежде здесь было по два обращения к базе на сообщение, и
             // открытие длинного чата ждало сотни их.
-            let page = chat.isEmpty ? [] : try messenger.chatPage(chatId: chat, limit: 500)
+            let page = chat.isEmpty ? [] : try messenger.chatPage(chatId: chat, limit: limit)
             let request = chat.isEmpty ? FfiChatRequest.settled : (try? messenger.chatRequest(chatId: chat)) ?? .settled
             let blocked = chat.isEmpty ? false : (try? messenger.isChatBlocked(chatId: chat)) ?? false
             let pinned = chat.isEmpty ? nil : (try? messenger.pinnedMessage(chatId: chat)) ?? nil
@@ -998,7 +1001,10 @@ struct ChatScreen: View {
         // принятия запроса: незнакомец не должен узнать, что прочли.
         // Одна отметка на новое входящее, а не на каждое обновление экрана.
         // Чат на экране — его входящие прочитаны (значок в списке гаснет).
-        if !snap.chatId.isEmpty {
+        // Только когда пришло новое входящее: прежде отметка (запись в базу
+        // и перечитывание списка чатов) шла на каждое обновление экрана.
+        if !snap.chatId.isEmpty, readMarkedFor != (snap.lastIncoming ?? "") {
+            readMarkedFor = snap.lastIncoming ?? ""
             let chat = snap.chatId
             Background.detach {
                 _ = try? messenger.markChatRead(chatId: chat, nowMillis: CoreStore.nowMillis)

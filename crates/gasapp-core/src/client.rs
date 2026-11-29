@@ -413,6 +413,19 @@ impl<T: Transport> Client<T> {
         self.discover_for_send(name, now)
     }
 
+    /// Заранее — discovery для квитанции или «печатает» этому собеседнику
+    /// ([`Client::discover_for_receipt`]). Платформа зовёт вне замка ядра:
+    /// сетевой запрос не держит ядро, и сообщение человека не ждёт за
+    /// квитанцией. Есть недавний ответ — сети нет.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Network`] — сервер недоступен (квитанция спросит сама).
+    pub fn warm_receipt_discovery(&self, peer_username: &str, now: Timestamp) -> Result<()> {
+        let name = canonical_username(peer_username)?;
+        self.discover_for_receipt(&name, now).map(|_| ())
+    }
+
     fn discover_for_send(&self, name: &str, now: Timestamp) -> Result<DiscoveryResponse> {
         match self.api.discover(name) {
             Ok(found) => {
@@ -1278,7 +1291,14 @@ impl<T: Transport> Client<T> {
 
         // Вложение — как текст: discovery, запрошенный заранее, годится.
         let peer = match content {
-            Content::Attachments { .. } => self.discover_for_message(peer_username, now)?,
+            // Видимое человеку — свежий ответ, запрошенный платформой
+            // заранее вне замка ядра (один раз и не старше 20 с), иначе
+            // спросить здесь: тот же свежий discovery, что и прежде.
+            Content::Attachments { .. }
+            | Content::Reaction { .. }
+            | Content::Edit { .. }
+            | Content::Delete { .. }
+            | Content::Pin { .. } => self.discover_for_message(peer_username, now)?,
             Content::ReadReceipt { .. }
             | Content::DeliveryReceipt { .. }
             | Content::Typing { .. } => self.discover_for_receipt(peer_username, now)?,

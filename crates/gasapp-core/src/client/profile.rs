@@ -215,6 +215,36 @@ impl<T: Transport> Client<T> {
         }
     }
 
+    /// Имена собеседников, которым ждут квитанции доставки, — чтобы
+    /// платформа спросила их discovery заранее, вне замка ядра
+    /// ([`Client::warm_receipt_discovery`]). Очередь не трогается.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Storage`] — чтение не удалось.
+    pub fn delivery_receipt_peers(&self) -> Result<Vec<String>> {
+        let chats: Vec<ChatId> = self
+            .pending_deliveries
+            .lock()
+            .map_err(|_| GasAppError::Storage)?
+            .keys()
+            .copied()
+            .collect();
+        if chats.is_empty() {
+            return Ok(Vec::new());
+        }
+        let contacts = self.storage.list_contacts(u32::MAX)?;
+        Ok(chats
+            .iter()
+            .filter_map(|chat| {
+                contacts
+                    .iter()
+                    .filter(|contact| !contact.replaced && contact.chat_id == Some(*chat))
+                    .find_map(|contact| contact.username.clone())
+            })
+            .collect())
+    }
+
     /// Отправляет накопленные квитанции доставки: по одной на чат — до
     /// последнего принятого. Возвращает число отправленных.
     ///

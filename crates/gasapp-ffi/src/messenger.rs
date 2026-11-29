@@ -458,6 +458,15 @@ impl Messenger {
     }
 
     /// Клиент локальных чтений: не ждёт сетевых запросов основного.
+    /// Свежий discovery собеседника — вне замка ядра, перед отправкой
+    /// видимого (реакция, правка, удаление, закреп): сетевой запрос не
+    /// держит ядро. Отправка возьмёт его один раз (`discover_for_message`).
+    fn prefetch_unlocked(&self, peer_username: &str, now: Timestamp) {
+        if !self.client.has_prefetched(peer_username, now) {
+            let _ = guard(|| self.client.prefetch_discovery(peer_username, now));
+        }
+    }
+
     pub(crate) fn reader(&self) -> Result<std::sync::MutexGuard<'_, Client<Offline>>, FfiError> {
         self.reader.lock().map_err(|_| FfiError::Panic)
     }
@@ -717,6 +726,7 @@ impl Messenger {
         now_millis: i64,
     ) -> Result<(), FfiError> {
         let target = message_id.as_deref().map(parse_message_id).transpose()?;
+        self.prefetch_unlocked(&peer_username, Timestamp::from_millis(now_millis));
         let client = self.client()?;
         guard(|| {
             client.pin_message(
@@ -1673,6 +1683,14 @@ impl Messenger {
     ///
     /// [`FfiError::Core`] — чтение не удалось.
     pub fn send_delivery_receipts(&self, now_millis: i64) -> Result<u32, FfiError> {
+        // Discovery — вне замка ядра: сообщение, которое человек сейчас
+        // отправляет, не ждёт за сетевыми запросами квитанций.
+        let now = Timestamp::from_millis(now_millis);
+        if let Ok(peers) = self.client.delivery_receipt_peers() {
+            for peer in peers {
+                let _ = guard(|| self.client.warm_receipt_discovery(&peer, now));
+            }
+        }
         let client = self.client()?;
         guard(|| {
             client.send_delivery_receipts(Timestamp::from_millis(now_millis), &mut rand_core::OsRng)
@@ -1799,6 +1817,7 @@ impl Messenger {
         now_millis: i64,
     ) -> Result<(), FfiError> {
         let target = parse_message_id(&target_message_id)?;
+        self.prefetch_unlocked(&peer_username, Timestamp::from_millis(now_millis));
         let client = self.client()?;
 
         guard(|| {
@@ -1831,6 +1850,7 @@ impl Messenger {
         now_millis: i64,
     ) -> Result<(), FfiError> {
         let target = parse_message_id(&target_message_id)?;
+        self.prefetch_unlocked(&peer_username, Timestamp::from_millis(now_millis));
         let client = self.client()?;
 
         guard(|| {
@@ -1863,6 +1883,7 @@ impl Messenger {
         now_millis: i64,
     ) -> Result<(), FfiError> {
         let target = parse_message_id(&target_message_id)?;
+        self.prefetch_unlocked(&peer_username, Timestamp::from_millis(now_millis));
         let client = self.client()?;
 
         guard(|| {
@@ -1921,6 +1942,11 @@ impl Messenger {
         now_millis: i64,
     ) -> Result<(), FfiError> {
         let until = parse_message_id(&until_message_id)?;
+        // Discovery — вне замка ядра (см. `send_delivery_receipts`).
+        let _ = guard(|| {
+            self.client
+                .warm_receipt_discovery(&peer_username, Timestamp::from_millis(now_millis))
+        });
         let client = self.client()?;
 
         guard(|| {

@@ -189,8 +189,22 @@ struct ChatListScreen: View {
         }
     }
 
+    /// Свайпы — на экране сразу, в базу — следом: список не ждёт ядра.
+    private func update(_ row: ChatRowModel, _ change: (inout ChatRowModel) -> Void) {
+        guard let index = rows.firstIndex(where: { $0.id == row.id }) else { return }
+        withAnimation(.snappy(duration: 0.25)) {
+            change(&rows[index])
+            // Закреплённые — наверху, как отдаёт `reload`.
+            let pinned = rows.filter { $0.pinnedAt > 0 }.sorted { $0.pinnedAt > $1.pinnedAt }
+            let rest = rows.filter { $0.pinnedAt == 0 }
+            rows = pinned + rest
+        }
+    }
+
     private func markRead(_ row: ChatRowModel) {
         guard let messenger = try? CoreStore.shared.current() else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        update(row) { $0.unread = 0 }
         Task {
             _ = try? await Background.run { try messenger.markChatRead(chatId: row.id, nowMillis: CoreStore.nowMillis) }
             inbox.readChanged()
@@ -201,6 +215,7 @@ struct ChatListScreen: View {
     private func setPinned(_ row: ChatRowModel, _ pinned: Bool) {
         guard let messenger = try? CoreStore.shared.current() else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        update(row) { $0.pinnedAt = pinned ? CoreStore.nowMillis : 0 }
         Task {
             _ = try? await Background.run {
                 try messenger.setChatPinned(chatId: row.id, pinned: pinned, nowMillis: CoreStore.nowMillis)
@@ -211,6 +226,8 @@ struct ChatListScreen: View {
 
     private func setMuted(_ row: ChatRowModel, _ muted: Bool) {
         guard let messenger = try? CoreStore.shared.current() else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        update(row) { $0.muted = muted }
         Task {
             _ = try? await Background.run { try messenger.setChatMuted(chatId: row.id, muted: muted) }
             inbox.readChanged()
