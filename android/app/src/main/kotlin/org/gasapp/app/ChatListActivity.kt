@@ -365,11 +365,14 @@ class ChatListActivity : AppCompatActivity() {
             val photos = runCatching { messenger.chatPhotos() }.getOrDefault(emptyList())
                 .associate { it.chatId to photoOf(it.chatId, it.image) }
 
-            messenger.chats().map { chatId ->
+            // Все чаты с последним сообщением — одним вызовом
+            // (`chatPreviews`), а не по два-три обращения к базе на чат.
+            messenger.chatPreviews().map { item ->
+                val chatId = item.chatId
                 // Превью — последнее сообщение. Счётчик считает сам
                 // ReadMarks и просматривает переписку, только если есть
                 // что считать.
-                val last = messenger.messages(chatId, 1u).lastOrNull()
+                val last = item.last
                 val contact = contacts[chatId]
                 val username = contact?.username.orEmpty()
 
@@ -386,7 +389,7 @@ class ChatListActivity : AppCompatActivity() {
                     time = last?.let { timeFormat.format(java.time.Instant.ofEpochMilli(it.timestamp)) }.orEmpty(),
                     verified = contact?.verified == true,
                     peerUsername = username,
-                    request = runCatching { messenger.chatRequest(chatId) }.getOrNull() == FfiChatRequest.INCOMING,
+                    request = item.request == FfiChatRequest.INCOMING,
                     unread = runCatching { ReadMarks.unread(messenger, chatId, last) }.getOrDefault(0),
                     pinned = (prefs[chatId]?.pinnedAt ?: 0L) > 0L,
                     muted = prefs[chatId]?.muted == true,

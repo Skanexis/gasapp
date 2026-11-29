@@ -135,6 +135,18 @@ pub struct ChatMessage {
     pub reactions: Vec<Reaction>,
 }
 
+/// Чат в списке: последнее сообщение без ответов и реакций
+/// ([`Client::chat_previews`]).
+#[derive(Debug, Clone)]
+pub struct ChatPreview {
+    /// Чат.
+    pub chat_id: ChatId,
+    /// Последнее сообщение; `None` — переписка пуста.
+    pub last: Option<ChatMessage>,
+    /// Состояние запроса на переписку; `None` — обычная переписка.
+    pub request: Option<ChatRequest>,
+}
+
 /// Реакция на сообщение.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reaction {
@@ -2047,6 +2059,41 @@ impl<T: Transport> Client<T> {
             .into_iter()
             .map(|row| row.chat_id)
             .collect())
+    }
+
+    /// Список чатов для экрана: последнее сообщение и состояние запроса
+    /// каждого — одним вызовом. Прежде список звал [`Client::messages`]
+    /// на каждый чат, а тот ради одного сообщения перебирал все ответы и
+    /// реакции чата. Превью ни то ни другое не нужно.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Storage`] — чтение не удалось.
+    pub fn chat_previews(&self) -> Result<Vec<ChatPreview>> {
+        let own = self.storage.get_account_id()?;
+        let mut previews = Vec::new();
+        for chat_id in self.chats()? {
+            let last = self
+                .storage
+                .load_messages(&chat_id, 1)?
+                .pop()
+                .map(|message| ChatMessage {
+                    message_id: message.id,
+                    text: String::from_utf8_lossy(message.content.as_bytes()).into_owned(),
+                    timestamp: message.timestamp,
+                    outgoing: own.as_ref() == Some(&message.sender_id),
+                    status: message.status,
+                    reply_to: None,
+                    reactions: Vec::new(),
+                });
+            let request = self.storage.chat_request_state(&chat_id)?;
+            previews.push(ChatPreview {
+                chat_id,
+                last,
+                request,
+            });
+        }
+        Ok(previews)
     }
 
     /// Возвращает сообщения чата в порядке от старых к новым.

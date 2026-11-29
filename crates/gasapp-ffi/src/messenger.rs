@@ -223,6 +223,17 @@ pub struct FfiMessage {
     pub reactions: Vec<FfiReaction>,
 }
 
+/// Чат в списке (`chat_previews`).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiChatPreview {
+    /// Идентификатор чата.
+    pub chat_id: String,
+    /// Последнее сообщение (без ответов и реакций); пусто — переписки нет.
+    pub last: Option<FfiMessage>,
+    /// Состояние запроса на переписку.
+    pub request: FfiChatRequest,
+}
+
 /// Реакция на сообщение.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct FfiReaction {
@@ -656,6 +667,27 @@ impl Messenger {
         let chats = guard(|| client.chats())?;
 
         Ok(chats.iter().map(ToString::to_string).collect())
+    }
+
+    /// Список чатов для экрана одним вызовом: последнее сообщение и
+    /// состояние запроса каждого, в порядке `chats`. Без сети.
+    ///
+    /// # Errors
+    ///
+    /// [`FfiError::Core`] — чтение хранилища не удалось.
+    pub fn chat_previews(&self) -> Result<Vec<FfiChatPreview>, FfiError> {
+        let client = self.reader()?;
+        let previews = guard(|| client.chat_previews())?;
+        Ok(previews
+            .into_iter()
+            .map(|preview| FfiChatPreview {
+                chat_id: preview.chat_id.to_string(),
+                last: preview.last.map(FfiMessage::from),
+                request: preview
+                    .request
+                    .map_or(FfiChatRequest::Settled, FfiChatRequest::from),
+            })
+            .collect())
     }
 
     /// Состояние запроса на переписку. Чата ещё нет — обычная переписка.

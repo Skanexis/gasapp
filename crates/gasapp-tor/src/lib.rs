@@ -72,9 +72,14 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 const RETRY_MAX: Duration = Duration::from_mins(1);
 
 /// Сколько изоляций держать прогретыми для анонимных соединений с
-/// onion-сервисом сервера ([`WarmPool`]): отправка — discovery и конверт,
-/// плюс квитанция.
-const WARM_POOL: usize = 3;
+/// onion-сервисом сервера ([`WarmPool`]). Сообщение — discovery и конверт,
+/// ответ собеседнику — ещё квитанция. Трёх хватало на полтора сообщения:
+/// в живой переписке запас кончался, и следующее соединение строило
+/// цепочку встречи с нуля — 5–15 секунд на сообщение.
+const WARM_POOL: usize = 6;
+
+/// Меньше стольких прогретых — запас на исходе, пополнять быстрее.
+const WARM_LOW: usize = 3;
 
 /// Сколько прогретая изоляция годна: Arti держит цепочку встречи десять
 /// минут после последнего использования (`tor-hsclient`,
@@ -622,7 +627,8 @@ async fn keep_warm<R: tor_rtcompat::Runtime>(
         for target in &targets {
             while pool.fresh(target) < WARM_POOL {
                 if !first {
-                    tokio::time::sleep(warm_jitter()).await;
+                    // Запас на исходе (идёт переписка) — пополнять быстрее.
+                    tokio::time::sleep(warm_jitter(pool.fresh(target) < WARM_LOW)).await;
                 }
                 first = false;
 
@@ -652,10 +658,20 @@ async fn keep_warm<R: tor_rtcompat::Runtime>(
     }
 }
 
-/// Случайная пауза 2–12 секунд между постройками.
-fn warm_jitter() -> Duration {
+/// Случайная пауза между постройками: 2–12 секунд, а когда запас на
+/// исходе — 0,5–3 секунды. 🔐 Пауза остаётся случайной: время появления
+/// цепочек не складывает их в одну пачку.
+fn warm_jitter(depleted: bool) -> Duration {
     use rand_core::RngCore as _;
-    Duration::from_millis(2_000 + u64::from(rand_core::OsRng.next_u32() % 10_000))
+    let (base, spread): (u64, u64) = if depleted {
+        (500, 2_500)
+    } else {
+        (2_000, 10_000)
+    };
+    let random = u64::from(rand_core::OsRng.next_u32())
+        .checked_rem(spread)
+        .unwrap_or(0);
+    Duration::from_millis(base.saturating_add(random))
 }
 
 impl<R: tor_rtcompat::Runtime> Connector for Arti<R> {

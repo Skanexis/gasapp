@@ -25,8 +25,18 @@ struct MessageRow: Identifiable, Equatable {
     var replyTo: String?
     /// Реакции: своя и собеседника.
     var reactions: [ReactionCell] = []
-    /// Своё фото, которое ещё уходит: показывается сразу, до сети.
-    var localImage: Data?
+    /// Своё вложение, которое ещё уходит: показывается сразу, до сети.
+    var upload: PendingUpload?
+}
+
+/// Вложение, которое уходит прямо сейчас (или не ушло — для повтора).
+struct PendingUpload: Equatable, Sendable {
+    enum Kind: Sendable { case photo, voice, file }
+    let kind: Kind
+    let data: Data
+    let name: String
+    var duration: UInt32 = 0
+    var waveform: [UInt8] = []
 }
 
 /// Реакция под сообщением.
@@ -749,28 +759,40 @@ struct ChatScreen: View {
                 toast = L10n.t("Фото не открылось", "Could not open the photo", "Impossibile aprire la foto")
                 return
             }
-            sendPhotoData(clean)
+            sendUpload(PendingUpload(kind: .photo, data: clean, name: "photo.jpg"))
         }
     }
 
-    /// Фото — в переписке сразу, с кольцом загрузки, как в Telegram; в
-    /// сеть — следом. Не ушло — крест и повтор по нажатию.
-    private func sendPhotoData(_ clean: Data) {
+    /// Вложение — в переписке сразу, с кольцом загрузки, как в Telegram;
+    /// в сеть — следом. Не ушло — крест и повтор по нажатию (файл живёт в
+    /// строке, пока экран открыт).
+    private func sendUpload(_ upload: PendingUpload) {
         guard let messenger = try? CoreStore.shared.current(), let device = CoreStore.shared.deviceId else { return }
         let peer = peerUsername
         let now = CoreStore.nowMillis
+        toast = nil
         let startsDay = messages.last.map {
             !Calendar.current.isDate(Self.date(of: $0), inSameDayAs: Date(timeIntervalSince1970: TimeInterval(now) / 1000))
         } ?? true
         let local = MessageRow(id: "local-\(UUID().uuidString)", text: "", timestamp: now, outgoing: true,
                                status: .pending, time: formatBubbleTime(now), startsDay: startsDay,
-                               localImage: clean)
+                               upload: upload)
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { messages.append(local) }
         inFlight.append(local)
         Task {
-            let file = FfiAttachmentFile(kind: .image, bytes: clean, name: "photo.jpg", description: nil,
+            let file: FfiAttachmentFile
+            switch upload.kind {
+            case .photo:
+                file = FfiAttachmentFile(kind: .image, bytes: upload.data, name: "photo.jpg", description: nil,
                                          durationMillis: nil, waveform: nil)
+            case .voice:
+                file = FfiAttachmentFile(kind: .voice, bytes: upload.data, name: "voice.m4a", description: nil,
+                                         durationMillis: upload.duration, waveform: Data(upload.waveform))
+            case .file:
+                file = FfiAttachmentFile(kind: .document, bytes: upload.data, name: upload.name, description: nil,
+                                         durationMillis: nil, waveform: nil)
+            }
             do {
                 try await Background.run {
                     try messenger.sendAttachment(peerUsername: peer, deviceId: device, file: file, body: "",
@@ -785,9 +807,20 @@ struct ChatScreen: View {
                 if let index = messages.firstIndex(where: { $0.id == local.id }) {
                     messages[index].status = .failed
                 }
-                toast = L10n.t("Фото не отправлено — нет связи. Нажмите на него, чтобы повторить",
-                               "Photo not sent — no connection. Tap it to retry",
-                               "Foto non inviata: nessuna connessione. Toccala per riprovare")
+                switch upload.kind {
+                case .photo:
+                    toast = L10n.t("Фото не отправлено — нет связи. Нажмите на него, чтобы повторить",
+                                   "Photo not sent — no connection. Tap it to retry",
+                                   "Foto non inviata: nessuna connessione. Toccala per riprovare")
+                case .voice:
+                    toast = L10n.t("Голосовое не отправлено — нет связи. Нажмите, чтобы повторить",
+                                   "Voice message not sent — no connection. Tap to retry",
+                                   "Vocale non inviato: nessuna connessione. Tocca per riprovare")
+                case .file:
+                    toast = L10n.t("Файл не отправлен — нет связи или формат повреждён. Нажмите, чтобы повторить",
+                                   "File not sent — no connection or a damaged format. Tap to retry",
+                                   "File non inviato: nessuna connessione o formato danneggiato. Tocca per riprovare")
+                }
             }
         }
     }
@@ -819,26 +852,7 @@ struct ChatScreen: View {
     }
 
     private func sendFile(_ data: Data, name: String) {
-        guard let messenger = try? CoreStore.shared.current(), let device = CoreStore.shared.deviceId else { return }
-        let peer = peerUsername
-        sendingPhoto = true
-        toast = nil
-        Task {
-            defer { sendingPhoto = false }
-            let file = FfiAttachmentFile(kind: .document, bytes: data, name: name, description: nil,
-                                         durationMillis: nil, waveform: nil)
-            do {
-                try await Background.run {
-                    try messenger.sendAttachment(peerUsername: peer, deviceId: device, file: file, body: "",
-                                                 nowMillis: CoreStore.nowMillis)
-                }
-                inbox.touch()
-                await refresh()
-            } catch {
-                toast = L10n.t("Файл не отправлен — нет связи или формат повреждён", "File not sent — no connection or a damaged format",
-                               "File non inviato: nessuna connessione o formato danneggiato")
-            }
-        }
+        sendUpload(PendingUpload(kind: .file, data: data, name: name))
     }
 
     /// Переслать другому собеседнику — новым сообщением от себя; вложения
@@ -868,26 +882,7 @@ struct ChatScreen: View {
 
     /// Голосовое — вложением «голос» с длительностью и огибающей.
     private func sendVoice(_ audio: Data, duration: UInt32, waveform: [UInt8]) {
-        guard let messenger = try? CoreStore.shared.current(), let device = CoreStore.shared.deviceId else { return }
-        let peer = peerUsername
-        sendingPhoto = true
-        toast = nil
-        Task {
-            defer { sendingPhoto = false }
-            let file = FfiAttachmentFile(kind: .voice, bytes: audio, name: "voice.m4a", description: nil,
-                                         durationMillis: duration, waveform: Data(waveform))
-            do {
-                try await Background.run {
-                    try messenger.sendAttachment(peerUsername: peer, deviceId: device, file: file, body: "",
-                                                 nowMillis: CoreStore.nowMillis)
-                }
-                inbox.touch()
-                await refresh()
-            } catch {
-                toast = L10n.t("Голосовое не отправлено — нет связи", "Voice message not sent — no connection",
-                               "Vocale non inviato: nessuna connessione")
-            }
-        }
+        sendUpload(PendingUpload(kind: .voice, data: audio, name: "voice.m4a", duration: duration, waveform: waveform))
     }
 
     /// Снимок без метаданных и не больше 2560 точек по длинной стороне.
@@ -1054,10 +1049,10 @@ struct ChatScreen: View {
     /// неудачное убирается из базы (`discardFailedMessage`), без дублей.
     private func retry(_ message: MessageRow) {
         guard message.status == .failed else { return }
-        if let image = message.localImage {
+        if let upload = message.upload {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             discard(message)
-            sendPhotoData(image)
+            sendUpload(upload)
             return
         }
         guard !message.text.isEmpty else { return }
@@ -1562,8 +1557,8 @@ struct MessageBubble: View {
             ForEach(Array(message.attachments.enumerated()), id: \.offset) { _, descriptor in
                 AttachmentView(descriptor: descriptor)
             }
-            if let data = message.localImage, let image = UIImage(data: data) {
-                LocalPhoto(image: image, sending: message.status == .pending)
+            if let upload = message.upload {
+                LocalUpload(upload: upload, sending: message.status == .pending)
             }
             if message.text.isEmpty {
                 // Только вложение: время — строкой под ним, справа.
@@ -2152,26 +2147,60 @@ struct ReportSheet: View {
 }
 
 
-//// Своё фото, пока оно уходит: сам снимок и кольцо загрузки поверх.
-struct LocalPhoto: View {
-    let image: UIImage
+//// Своё вложение, пока оно уходит: фото — сам снимок, голосовое и файл —
+/// строкой; поверх — кольцо загрузки.
+struct LocalUpload: View {
+    let upload: PendingUpload
     let sending: Bool
 
     var body: some View {
-        Image(uiImage: image)
-            .resizable()
-            .scaledToFit()
-            .frame(maxWidth: 260, maxHeight: 320)
-            .clipShape(RoundedRectangle(cornerRadius: 12))
-            .overlay {
+        switch upload.kind {
+        case .photo:
+            if let image = UIImage(data: upload.data) {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: 260, maxHeight: 320)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .overlay {
+                        if sending {
+                            ProgressView()
+                                .tint(.white)
+                                .padding(12)
+                                .background(Circle().fill(.black.opacity(0.45)))
+                        }
+                    }
+                    .accessibilityLabel(L10n.t("Фото", "Photo", "Foto"))
+            }
+        case .voice:
+            row(icon: "waveform",
+                title: L10n.t("Голосовое", "Voice message", "Vocale"),
+                detail: String(format: "%d:%02d", Int(upload.duration / 1000) / 60, Int(upload.duration / 1000) % 60))
+        case .file:
+            row(icon: "doc.fill", title: upload.name, detail: formatBytes(Int64(upload.data.count)))
+        }
+    }
+
+    private func row(icon: String, title: String, detail: String) -> some View {
+        HStack(spacing: 10) {
+            ZStack {
+                Circle().fill(GasAppColor.accent)
                 if sending {
-                    ProgressView()
-                        .tint(.white)
-                        .padding(12)
-                        .background(Circle().fill(.black.opacity(0.45)))
+                    ProgressView().tint(GasAppColor.accentOn)
+                } else {
+                    Image(systemName: icon).font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(GasAppColor.accentOn)
                 }
             }
-            .accessibilityLabel(L10n.t("Фото", "Photo", "Foto"))
+            .frame(width: 40, height: 40)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(GasFont.text(15, .semibold)).foregroundStyle(GasAppColor.bubbleOutgoingText)
+                    .lineLimit(1)
+                Text(detail).font(GasFont.text(12)).foregroundStyle(GasAppColor.bubbleOutgoingMeta)
+            }
+        }
+        .frame(maxWidth: 240, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 }
 

@@ -3696,6 +3696,41 @@ fn a_delivery_receipt_marks_messages_delivered() {
     );
 }
 
+/// Экран чата и список чатов читаются одним вызовом: `chat_page` — те же
+/// сообщения, что `messages`, со вложениями и кнопками; `chat_previews` —
+/// последнее сообщение каждого чата.
+#[test]
+fn chat_page_and_previews_match_the_conversation() {
+    let server = FakeServer::new();
+    let dir = tempfile::tempdir().expect("каталог");
+    let (alice, bob, _alice_device, bob_device) = alice_and_bob(&server, &dir);
+
+    let first_at = now();
+    let later = Timestamp::from_millis(first_at.as_millis() + 1_000);
+    alice
+        .send_message("bob", "первое", first_at, &mut OsRng)
+        .expect("отправка");
+    let last = alice
+        .send_message("bob", "второе", later, &mut OsRng)
+        .expect("отправка");
+    bob.receive_messages(&bob_device, later).expect("приём");
+
+    let chat = alice.chats().expect("чаты")[0];
+    let page = alice.chat_page(&chat, 10).expect("страница");
+    let plain = alice.messages(&chat, 10).expect("переписка");
+    assert_eq!(page.len(), plain.len());
+    assert!(page
+        .iter()
+        .all(|item| item.attachments.is_empty() && item.keyboard.is_none()));
+    assert_eq!(page.last().map(|item| item.message.message_id), Some(last));
+
+    let previews = bob.chat_previews().expect("список");
+    assert_eq!(previews.len(), 1);
+    let preview = previews[0].last.as_ref().expect("последнее сообщение");
+    assert_eq!(preview.text, "второе");
+    assert!(!preview.outgoing);
+}
+
 /// Ответ с цитатой и реакции: у обоих одно и то же — на какое сообщение
 /// ответ и чья какая реакция; новая реакция заменяет прежнюю, пустая
 /// снимает; реакция на сообщение чужого чата не принимается.

@@ -300,10 +300,11 @@ struct ChatListScreen: View {
             var prefs: [String: FfiChatPrefs] = [:]
             for item in (try? messenger.chatPrefs()) ?? [] { prefs[item.chatId] = item }
 
-            let list = try messenger.chats().map { chatId in
-                // Превью — одно последнее сообщение: прежде ради него
-                // расшифровывалась сотня на каждый чат при каждом обновлении.
-                let last = try messenger.messages(chatId: chatId, limit: 1).last
+            // Все чаты с последним сообщением — одним вызовом
+            // (`chatPreviews`), а не по два-три обращения к базе на чат.
+            let list = try messenger.chatPreviews().map { item in
+                let chatId = item.chatId
+                let last = item.last
                 let contact = byChat[chatId]
                 let username = contact?.username ?? ""
                 return ChatRowModel(
@@ -315,7 +316,7 @@ struct ChatListScreen: View {
                         ?? L10n.t("Напишите первое сообщение", "Say hello", "Scrivi il primo messaggio"),
                     time: last.map { formatChatTime($0.timestamp) } ?? "",
                     verified: contact?.verified == true,
-                    isRequest: (try? messenger.chatRequest(chatId: chatId)) == .incoming,
+                    isRequest: item.request == .incoming,
                     peerUsername: username,
                     unread: unread[chatId] ?? 0,
                     lastOutgoing: last.flatMap { $0.outgoing ? $0.status : nil },
