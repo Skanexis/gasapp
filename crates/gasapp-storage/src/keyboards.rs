@@ -207,8 +207,8 @@ impl Storage {
     ///
     /// [`GasAppError::Storage`] — сбой базы либо испорченная строка.
     pub fn take_button_callbacks(&self) -> Result<Vec<StoredCallback>> {
-        let mut connection = self.connection.lock().map_err(|_| GasAppError::Storage)?;
-        let transaction = connection.transaction().map_err(storage_error)?;
+        let connection = self.connection.lock().map_err(|_| GasAppError::Storage)?;
+        let transaction = crate::scope::Scope::begin(&connection).map_err(storage_error)?;
 
         let rows: Vec<(Vec<u8>, Vec<u8>, Vec<u8>, i64)> = {
             let mut statement = transaction

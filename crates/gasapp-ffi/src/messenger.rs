@@ -409,7 +409,15 @@ pub struct Messenger {
     reader: Mutex<Client<Offline>>,
     /// Путь базы — чтобы переоткрыть читающее соединение после смены ключа.
     database_path: String,
+    /// Когда своё имя последний раз сверялось с журналом ключей
+    /// (`maintain_prekeys`), мс.
+    kt_self_checked_at: Mutex<Option<i64>>,
 }
+
+/// Как часто обслуживание сверяет своё имя с журналом ключей: не на
+/// каждый вход в приложение — проверка ходит в сеть под замком ядра, и
+/// первое сообщение после входа ждало её через Tor.
+const KT_SELF_CHECK_INTERVAL_MILLIS: i64 = 30 * 60 * 1000;
 
 /// Клиент под замком ядра ([`Messenger::client`]).
 pub(crate) struct Locked<'a> {
@@ -506,6 +514,7 @@ impl Messenger {
             core: Mutex::new(()),
             reader: Mutex::new(Client::new(Offline, reading)),
             database_path,
+            kt_self_checked_at: Mutex::new(None),
         })
     }
 
@@ -1496,20 +1505,30 @@ impl Messenger {
     /// не сохраняются: иначе клиент считал бы опубликованным то,
     /// чего сервер не видел.
     pub fn maintain_prekeys(&self, now_millis: i64) -> Result<FfiPreKeyMaintenance, FfiError> {
+        let now = gasapp_types::Timestamp::from_millis(now_millis);
+        // Остаток на сервере — вне замка ядра: только чтение, а через Tor
+        // это секунды, которые иначе ждало бы первое сообщение после входа.
+        let on_server = guard(|| self.client.one_time_prekeys_on_server(now)).ok();
         let client = self.client()?;
 
-        let report = guard(|| {
-            client.maintain_prekeys(
-                gasapp_types::Timestamp::from_millis(now_millis),
-                &mut rand_core::OsRng,
-            )
-        })?;
+        let report = guard(|| client.maintain_prekeys_with(now, on_server, &mut rand_core::OsRng))?;
 
         // 🔐 Журнал ключей: своё имя проверяется тем же проходом
-        // обслуживания. Сбой проверки не мешает обслуживанию: журнал
-        // может быть недоступен, а найденная подмена уже записана
-        // событием безопасности внутри проверки.
-        let _ = guard(|| client.kt_check_self(gasapp_types::Timestamp::from_millis(now_millis)));
+        // обслуживания — не чаще раза в полчаса. Сбой проверки не мешает
+        // обслуживанию: журнал может быть недоступен, а найденная подмена
+        // уже записана событием безопасности внутри проверки.
+        let due = self
+            .kt_self_checked_at
+            .lock()
+            .map(|at| {
+                at.is_none_or(|at| now_millis.saturating_sub(at) >= KT_SELF_CHECK_INTERVAL_MILLIS)
+            })
+            .unwrap_or(true);
+        if due && guard(|| client.kt_check_self(now)).is_ok() {
+            if let Ok(mut at) = self.kt_self_checked_at.lock() {
+                *at = Some(now_millis);
+            }
+        }
 
         Ok(FfiPreKeyMaintenance {
             rotated_signed: report.rotated_signed,

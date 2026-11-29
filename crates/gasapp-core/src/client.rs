@@ -1496,8 +1496,28 @@ impl<T: Transport> Client<T> {
         self.process(device_id, envelopes, now, defer_acks)
     }
 
-    #[allow(clippy::too_many_lines)]
+    /// Обрабатывает пачку конвертов одной транзакцией хранилища
+    /// ([`Storage::batch`]): одна фиксация и одна точка журнала на приём,
+    /// а не по своей на каждое сохранение сессии и сообщения. Пачка после
+    /// выхода в сеть — десятки сообщений — прежде стоила сотен сбросов на
+    /// флеш-память. Падение посреди пачки откатывает её целиком: конверты
+    /// не подтверждены и придут снова, к прежнему состоянию сессий.
     fn process(
+        &self,
+        device_id: &str,
+        envelopes: Vec<EnvelopeResponse>,
+        now: Timestamp,
+        defer_acks: bool,
+    ) -> Result<usize> {
+        if envelopes.is_empty() {
+            return self.process_batch(device_id, envelopes, now, defer_acks);
+        }
+        self.storage
+            .batch(|| self.process_batch(device_id, envelopes, now, defer_acks))
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn process_batch(
         &self,
         device_id: &str,
         envelopes: Vec<EnvelopeResponse>,
@@ -3453,6 +3473,42 @@ impl<T: Transport> Client<T> {
         now: Timestamp,
         rng: &mut R,
     ) -> Result<PreKeyMaintenance> {
+        self.maintain_prekeys_with(now, None, rng)
+    }
+
+    /// Сколько одноразовых предключей этого устройства осталось на
+    /// сервере. Только чтение: платформа спрашивает его вне замка ядра и
+    /// передаёт в [`Client::maintain_prekeys_with`] — сетевой запрос при
+    /// каждом входе больше не держит ядро (и первое сообщение после входа
+    /// не ждёт его через Tor).
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::SessionNotFound`] — аккаунт не зарегистрирован;
+    /// [`GasAppError::Network`] — сервер недоступен.
+    pub fn one_time_prekeys_on_server(&self, now: Timestamp) -> Result<i64> {
+        let device_id = self
+            .storage
+            .load_own_keys()?
+            .and_then(|keys| keys.device_id)
+            .ok_or(GasAppError::SessionNotFound)?;
+        let (identity, _) = self.load_identity()?;
+        self.api
+            .count_one_time_prekeys(&device_id, &DeviceSigner::new(&identity, now))
+    }
+
+    /// [`Client::maintain_prekeys`] с остатком, уже спрошенным у сервера
+    /// ([`Client::one_time_prekeys_on_server`]); `None` — спросить здесь.
+    ///
+    /// # Errors
+    ///
+    /// Как у [`Client::maintain_prekeys`].
+    pub fn maintain_prekeys_with<R: RngCore + CryptoRng>(
+        &self,
+        now: Timestamp,
+        on_server: Option<i64>,
+        rng: &mut R,
+    ) -> Result<PreKeyMaintenance> {
         let device_id = self
             .storage
             .load_own_keys()?
@@ -3479,11 +3535,14 @@ impl<T: Transport> Client<T> {
         // Ровно так оно и было: `needs_refill` существовала, была
         // покрыта тестами и не вызывалась ниоткуда, а даже вызванная
         // ничего бы не исправила.
-        let on_server = self
-            .api
-            .count_one_time_prekeys(&device_id, &DeviceSigner::new(&identity, now))
-            .unwrap_or(0)
-            .max(0);
+        let on_server = match on_server {
+            Some(count) => count,
+            None => self
+                .api
+                .count_one_time_prekeys(&device_id, &DeviceSigner::new(&identity, now))
+                .unwrap_or(0),
+        }
+        .max(0);
 
         let target = i64::from(prekeys_pool_size());
         let deficit = usize::try_from(target.saturating_sub(on_server)).unwrap_or(0);

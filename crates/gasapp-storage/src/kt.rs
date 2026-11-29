@@ -121,8 +121,8 @@ impl Storage {
     ///
     /// [`GasAppError::Storage`] — запись не удалась.
     pub fn kt_store_heads(&self, heads: &[KtHead], keep_from: u64) -> Result<()> {
-        let mut connection = self.connection.lock().map_err(|_| GasAppError::Storage)?;
-        let transaction = connection.transaction().map_err(storage_error)?;
+        let connection = self.connection.lock().map_err(|_| GasAppError::Storage)?;
+        let transaction = crate::scope::Scope::begin(&connection).map_err(storage_error)?;
 
         for (epoch, root, head) in heads {
             transaction

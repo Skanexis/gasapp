@@ -211,8 +211,8 @@ impl Storage {
         seed: &[u8; SEALED_KEM_SEED_LEN],
         now: Timestamp,
     ) -> Result<()> {
-        let mut connection = self.connection.lock().map_err(|_| GasAppError::Storage)?;
-        let transaction = connection.transaction().map_err(storage_error)?;
+        let connection = self.connection.lock().map_err(|_| GasAppError::Storage)?;
+        let transaction = crate::scope::Scope::begin(&connection).map_err(storage_error)?;
 
         let retired = transaction
             .execute(

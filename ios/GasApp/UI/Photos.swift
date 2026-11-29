@@ -28,15 +28,34 @@ final class PhotoStore {
     /// Перечитать фото собеседников (после приёма — могли смениться).
     func reloadChats() async {
         guard let messenger = try? CoreStore.shared.current() else { return }
-        let found = (try? await Background.run { () -> [String: UIImage] in
-            var images: [String: UIImage] = [:]
+        let known = chatHashes
+        // Разбирается только сменившееся: прежде все фото раскрывались
+        // заново каждые 30 секунд и с каждым приёмом, и новые картинки
+        // перерисовывали весь список чатов и шапку чата.
+        guard let found = try? await Background.run({ () -> [String: (Int, UIImage?)] in
+            var result: [String: (Int, UIImage?)] = [:]
             for photo in try messenger.chatPhotos() {
-                if let image = Self.thumbnail(photo.image, side: 160) { images[photo.chatId] = image }
+                let hash = photo.image.hashValue
+                result[photo.chatId] = (hash, known[photo.chatId] == hash ? nil : Self.thumbnail(photo.image, side: 160))
             }
-            return images
-        }) ?? [:]
-        chats = found
+            return result
+        }) else { return }
+        var next: [String: UIImage] = [:]
+        var hashes: [String: Int] = [:]
+        for (chat, (hash, fresh)) in found {
+            guard let image = fresh ?? chats[chat] else { continue }
+            next[chat] = image
+            hashes[chat] = hash
+        }
+        chatHashes = hashes
+        // Присваивается только изменившееся: присваивание — перерисовка.
+        if Set(next.keys) != Set(chats.keys) || found.values.contains(where: { $0.1 != nil }) {
+            chats = next
+        }
     }
+
+    /// Отпечаток разобранного фото по чату: не сменилось — не разбирать.
+    @ObservationIgnored private var chatHashes: [String: Int] = [:]
 
     func reloadOwn() async {
         guard let messenger = try? CoreStore.shared.current() else { return }

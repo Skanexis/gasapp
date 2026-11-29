@@ -129,8 +129,10 @@ final class CoreStore: @unchecked Sendable {
         // Проверочное значение хранилища файлов — тем же PIN, что открыл
         // базу (как `Core.establishVaultVerifier` на Android): хранилище
         // сверяет с ним PIN, а не открывает файлы наугад. Сбой не мешает
-        // войти. Тоже долгое — тоже без блокировки.
-        try? opened.establishVaultVerifier(pin: Data(pin), salt: salt)
+        // войти — поэтому и вход его не ждёт: это вторая растяжка Argon2,
+        // и прежде она удваивала время входа по PIN.
+        let pinCopy = Data(pin)
+        Background.detach { try? opened.establishVaultVerifier(pin: pinCopy, salt: salt) }
         return opened
     }
 

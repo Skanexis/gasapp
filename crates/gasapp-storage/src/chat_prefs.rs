@@ -97,7 +97,7 @@ impl Storage {
     /// [`GasAppError::Storage`] — удаление не удалось.
     pub fn clear_chat(&self, chat_id: &ChatId, now: Timestamp) -> Result<()> {
         let connection = self.connection.lock().map_err(|_| GasAppError::Storage)?;
-        let transaction = connection.unchecked_transaction().map_err(storage_error)?;
+        let transaction = crate::scope::Scope::begin(&connection).map_err(storage_error)?;
         let chat = chat_id.as_bytes();
 
         transaction

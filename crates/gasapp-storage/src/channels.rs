@@ -1007,8 +1007,8 @@ impl Storage {
     ) -> Result<PostChange> {
         let seq = to_sql(post.seq)?;
         let attachments = encode_attachments(&post.attachments)?;
-        let mut connection = self.connection.lock().map_err(|_| GasAppError::Storage)?;
-        let transaction = connection.transaction().map_err(storage_error)?;
+        let connection = self.connection.lock().map_err(|_| GasAppError::Storage)?;
+        let transaction = crate::scope::Scope::begin(&connection).map_err(storage_error)?;
 
         let known: Option<(i64, bool)> = transaction
             .query_row(
@@ -1096,8 +1096,8 @@ impl Storage {
         revision: u32,
     ) -> Result<bool> {
         let seq = to_sql(seq)?;
-        let mut connection = self.connection.lock().map_err(|_| GasAppError::Storage)?;
-        let transaction = connection.transaction().map_err(storage_error)?;
+        let connection = self.connection.lock().map_err(|_| GasAppError::Storage)?;
+        let transaction = crate::scope::Scope::begin(&connection).map_err(storage_error)?;
 
         let changed = transaction
             .execute(
@@ -1363,8 +1363,8 @@ impl Storage {
     ///
     /// [`GasAppError::Storage`] — сбой базы.
     pub fn delete_channel(&self, channel_id: &[u8; 16]) -> Result<()> {
-        let mut connection = self.connection.lock().map_err(|_| GasAppError::Storage)?;
-        let transaction = connection.transaction().map_err(storage_error)?;
+        let connection = self.connection.lock().map_err(|_| GasAppError::Storage)?;
+        let transaction = crate::scope::Scope::begin(&connection).map_err(storage_error)?;
 
         transaction
             .execute(

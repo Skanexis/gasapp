@@ -223,7 +223,7 @@ impl Storage {
     #[allow(clippy::too_many_lines)]
     pub fn import_from_backup(&self, data: &BackupExport) -> Result<usize> {
         let connection = self.connection.lock().map_err(|_| GasAppError::Storage)?;
-        let transaction = connection.unchecked_transaction().map_err(storage_error)?;
+        let transaction = crate::scope::Scope::begin(&connection).map_err(storage_error)?;
 
         let mut applied = 0usize;
 

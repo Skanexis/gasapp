@@ -35,6 +35,7 @@ pub mod pq;
 pub mod profile;
 pub mod reactions;
 pub mod requests;
+mod scope;
 pub mod sealed;
 
 pub use backup::{BackupChainState, BackupExport, ChatBackupRow, VaultFileRow};
@@ -153,6 +154,11 @@ pub(crate) fn checkpoint_after_secret_write(connection: &Connection) {
 }
 
 pub(crate) fn checkpoint_truncate(connection: &Connection) -> Result<()> {
+    // Внутри пачки (`Storage::batch`) точка невозможна — её делает сама
+    // пачка после фиксации.
+    if !connection.is_autocommit() {
+        return Ok(());
+    }
     let busy: i64 = connection
         .query_row("PRAGMA wal_checkpoint(TRUNCATE);", [], |row| row.get(0))
         .map_err(storage_error)?;
@@ -576,7 +582,7 @@ impl Storage {
         // а насыщение даёт пустой диапазон — миграций не будет, и это верно:
         // такая версия заведомо больше целевой и отсеяна проверкой выше.
         for version in current_version.saturating_add(1)..=target_version {
-            let transaction = connection.unchecked_transaction().map_err(storage_error)?;
+            let transaction = crate::scope::Scope::begin(connection).map_err(storage_error)?;
 
             match version {
                 // 0 → 1: базовый набор таблиц. Отдельных действий не требует —
@@ -2107,8 +2113,8 @@ impl Storage {
             return Ok(());
         }
 
-        let mut connection = self.connection.lock().map_err(|_| GasAppError::Storage)?;
-        let transaction = connection.transaction().map_err(storage_error)?;
+        let connection = self.connection.lock().map_err(|_| GasAppError::Storage)?;
+        let transaction = crate::scope::Scope::begin(&connection).map_err(storage_error)?;
         let pair = params![new.as_bytes().as_slice(), old.as_bytes().as_slice()];
 
         for statement in [
@@ -2265,7 +2271,7 @@ impl Storage {
     /// [`GasAppError::Storage`] — удаление не удалось.
     pub fn forget_initials_except(&self, live: &[Vec<u8>]) -> Result<usize> {
         let connection = self.connection.lock().map_err(|_| GasAppError::Storage)?;
-        let transaction = connection.unchecked_transaction().map_err(storage_error)?;
+        let transaction = crate::scope::Scope::begin(&connection).map_err(storage_error)?;
 
         let stale: Vec<Vec<u8>> = {
             let mut statement = transaction
@@ -2874,7 +2880,7 @@ impl Storage {
         // случиться вместе. Сбой между ними оставил бы либо
         // сообщение без надгробия (вернётся из копии), либо
         // надгробие без сообщения (безвредно, но лишнее).
-        let transaction = conn.unchecked_transaction().map_err(storage_error)?;
+        let transaction = crate::scope::Scope::begin(&conn).map_err(storage_error)?;
 
         // 🔐 Надгробия ставятся **до** удаления: после него узнать,
         // что именно исчезло, уже неоткуда.
@@ -2987,7 +2993,7 @@ impl Storage {
     /// (см. `backup_tombstones`).
     pub fn delete_message(&self, id: &MessageId, now: Timestamp) -> Result<()> {
         let connection = self.connection.lock().map_err(|_| GasAppError::Storage)?;
-        let transaction = connection.unchecked_transaction().map_err(storage_error)?;
+        let transaction = crate::scope::Scope::begin(&connection).map_err(storage_error)?;
 
         transaction
             .execute(

@@ -61,8 +61,8 @@ impl Storage {
         devices: &[KnownDevice],
         now: Timestamp,
     ) -> Result<()> {
-        let mut connection = self.connection.lock().map_err(|_| GasAppError::Storage)?;
-        let transaction = connection.transaction().map_err(storage_error)?;
+        let connection = self.connection.lock().map_err(|_| GasAppError::Storage)?;
+        let transaction = crate::scope::Scope::begin(&connection).map_err(storage_error)?;
         let version = i64::try_from(list.version).map_err(|_| GasAppError::Storage)?;
         transaction
             .execute(
