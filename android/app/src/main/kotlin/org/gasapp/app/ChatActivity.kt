@@ -77,6 +77,34 @@ class ChatActivity : AppCompatActivity() {
     /** Последнее показанное — для цитат, закрепа и пересылки. */
     private var shownMessages: List<MessageItem> = emptyList()
 
+    /**
+     * Вложения, которые сейчас уходят: в ленте сразу, с часиками, как в
+     * Telegram. Ядро записывает сообщение только после загрузки файла,
+     * поэтому перечитывание переписки их не знает — они добавляются сюда.
+     */
+    private val uploading = java.util.concurrent.CopyOnWriteArrayList<MessageItem>()
+
+    /** Строка уходящего вложения: описания ещё нет — открыть её нельзя. */
+    private fun placeholder(kind: AttachmentKindMark, name: String?, size: Long, durationMillis: Long? = null): MessageItem {
+        val now = System.currentTimeMillis()
+        return MessageItem(
+            messageId = "${MessageAdapter.LOCAL_ID_PREFIX}upload-$now-${uploading.size}",
+            text = "",
+            time = formatTime(now),
+            outgoing = true,
+            status = DeliveryMark.Pending,
+            attachment = AttachmentPreview(ByteArray(0), name, size, kind, durationMillis),
+            timestampMillis = now,
+        )
+    }
+
+    /** Показать уходящее вложение сразу и прокрутить к нему. */
+    private fun startUpload(item: MessageItem) {
+        uploading.add(item)
+        adapter.append(item)
+        messageList.scrollToPosition(adapter.size - 1)
+    }
+
     private val voiceRecorder by lazy { org.gasapp.app.core.VoiceRecorder(this) }
 
     /** Диалог идущей записи голосового — чтобы закрыть его в [onStop]. */
@@ -516,6 +544,8 @@ class ChatActivity : AppCompatActivity() {
 
     private fun sendVoice(voice: org.gasapp.app.core.VoiceRecorder.Voice) {
         val device = Core.deviceId ?: return
+        val local = placeholder(AttachmentKindMark.Voice, null, voice.audio.size.toLong(), voice.durationMillis)
+        startUpload(local)
         lifecycleScope.launch {
             val done = withContext(Dispatchers.IO) {
                 runCatching {
@@ -535,7 +565,9 @@ class ChatActivity : AppCompatActivity() {
                     )
                 }.isSuccess
             }
-            if (done) reload() else GasAppToast.show(this@ChatActivity, R.string.voice_failed, GasAppToast.Tone.Error)
+            uploading.remove(local)
+            reload()
+            if (!done) GasAppToast.show(this@ChatActivity, R.string.voice_failed, GasAppToast.Tone.Error)
         }
     }
 
@@ -639,7 +671,17 @@ class ChatActivity : AppCompatActivity() {
 
     /** Читает, готовит и отправляет уже одобренное вложение. */
     private fun uploadAttachment(uri: Uri, kind: FfiAttachmentKind, device: String) {
-        GasAppToast.show(this, R.string.attach_sending, GasAppToast.Tone.Info)
+        val mark = when (kind) {
+            FfiAttachmentKind.IMAGE -> AttachmentKindMark.Image
+            FfiAttachmentKind.VIDEO -> AttachmentKindMark.Video
+            FfiAttachmentKind.VOICE -> AttachmentKindMark.Voice
+            else -> AttachmentKindMark.Document
+        }
+        val size = runCatching {
+            contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length }
+        }.getOrNull()?.takeIf { it > 0 } ?: 0L
+        val local = placeholder(mark, runCatching { displayNameOf(uri) }.getOrNull(), size)
+        startUpload(local)
 
         lifecycleScope.launch {
             val outcome = withContext(Dispatchers.IO) {
@@ -678,6 +720,8 @@ class ChatActivity : AppCompatActivity() {
                 }.getOrDefault(AttachOutcome.Failed)
             }
 
+            uploading.remove(local)
+            if (outcome != AttachOutcome.Sent) reload()
             when (outcome) {
                 AttachOutcome.Sent -> reload()
                 AttachOutcome.TooLarge ->
@@ -983,6 +1027,8 @@ class ChatActivity : AppCompatActivity() {
                 timestampMillis = System.currentTimeMillis(),
                 isReply = reply != null,
                 quote = reply?.text,
+                replyTo = reply?.messageId,
+                quoteMine = reply?.outgoing == true,
             ),
         )
 
@@ -1173,8 +1219,10 @@ class ChatActivity : AppCompatActivity() {
         val first = adapter.size == 0
         val atEnd = !messageList.canScrollVertically(1)
 
-        adapter.submit(messages)
-        shownMessages = messages
+        // Уходящие вложения — в конце, пока ядро их не записало.
+        val withUploads = if (uploading.isEmpty()) messages else messages + uploading
+        adapter.submit(withUploads)
+        shownMessages = withUploads
         lifecycleScope.launch {
             pinnedId = withContext(Dispatchers.IO) {
                 runCatching { Core.messenger().pinnedMessage(chatId) }.getOrNull()
@@ -1784,6 +1832,8 @@ class ChatActivity : AppCompatActivity() {
      * решение осознанное, и место известно ему.
      */
     private fun openAttachment(attachment: AttachmentPreview) {
+        // Ещё уходит: описания нет, открывать нечего.
+        if (attachment.descriptor.isEmpty()) return
         if (attachment.kind == AttachmentKindMark.Voice) {
             playVoice(attachment)
             return
