@@ -54,6 +54,8 @@ enum QuickReactions {
 struct ButtonCell: Equatable, Hashable {
     let label: String
     let isLink: Bool
+    /// Открывает мини-приложение внутри GasApp.
+    var isWebApp = false
 }
 
 /// Переписка — аналог `ChatActivity`.
@@ -105,6 +107,8 @@ struct ChatScreen: View {
     @State private var showSafety = false
     @State private var showProfile = false
     @State private var showMedia = false
+    /// Открытое мини-приложение бота.
+    @State private var webApp: WebAppTarget?
     @State private var showReport = false
     /// Ссылка из кнопки бота — ждёт решения человека.
     @State private var pendingLink: String?
@@ -442,6 +446,7 @@ struct ChatScreen: View {
         }
         .sheet(isPresented: $showProfile) { profileSheet }
         .navigationDestination(isPresented: $showMedia) { ChatMediaScreen(messages: messages) }
+        .fullScreenCover(item: $webApp) { target in WebAppScreen(target: target) }
         .sheet(isPresented: $showReport) {
             ReportSheet(username: peerUsername.isEmpty ? title : peerUsername,
                         theirMessages: messages.filter { !$0.outgoing && !$0.text.isEmpty }.suffix(5).map { $0 }) { report in
@@ -946,7 +951,7 @@ struct ChatScreen: View {
                 rows.append(MessageRow(id: message.messageId, text: message.text, timestamp: message.timestamp,
                                        outgoing: message.outgoing, status: message.status,
                                        attachments: item.attachments,
-                                       buttons: item.buttons.map { $0.map { ButtonCell(label: $0.label, isLink: $0.isLink) } },
+                                       buttons: item.buttons.map { $0.map { ButtonCell(label: $0.label, isLink: $0.isLink, isWebApp: $0.isWebApp) } },
                                        time: formatBubbleTime(message.timestamp), startsDay: startsDay,
                                        replyTo: message.replyTo,
                                        reactions: message.reactions.map { ReactionCell(emoji: $0.emoji, mine: $0.mine) }))
@@ -1242,6 +1247,25 @@ struct ChatScreen: View {
     private func press(_ message: MessageRow, row: Int, column: Int) {
         guard let messenger = try? CoreStore.shared.current() else { return }
         let id = message.id
+        // Мини-приложение — внутри GasApp, с подписанными данными запуска.
+        if message.buttons.indices.contains(row), message.buttons[row].indices.contains(column),
+           message.buttons[row][column].isWebApp {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            Task {
+                do {
+                    let launch = try await Background.run {
+                        try messenger.webAppLaunch(messageIdText: id, row: UInt32(row), column: UInt32(column),
+                                                   nowMillis: CoreStore.nowMillis)
+                    }
+                    guard let url = URL(string: launch.url), url.scheme == "https" else { return }
+                    webApp = WebAppTarget(url: url, initData: launch.initData, botUsername: launch.botUsername,
+                                          messageId: id)
+                } catch {
+                    toast = L10n.t("Мини-приложение не открылось", "The mini app did not open", "La mini app non si è aperta")
+                }
+            }
+            return
+        }
         Task {
             do {
                 let link = try await Background.run {
@@ -1912,7 +1936,11 @@ struct MessageButtons: View {
                         Button { onPress(rowIndex, columnIndex) } label: {
                             HStack(spacing: 4) {
                                 Text(cell.label).lineLimit(1)
-                                if cell.isLink { Image(systemName: "arrow.up.right.square").font(.system(size: 12)) }
+                                if cell.isWebApp {
+                                    Image(systemName: "square.grid.2x2.fill").font(.system(size: 12))
+                                } else if cell.isLink {
+                                    Image(systemName: "arrow.up.right.square").font(.system(size: 12))
+                                }
                             }
                             .font(GasFont.text(14, .semibold))
                             .foregroundStyle(GasAppColor.accent)

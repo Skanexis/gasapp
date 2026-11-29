@@ -114,6 +114,8 @@ data class MessageButton(
     val label: String,
     /** Открывает ссылку, а не отправляет данные автору. */
     val isLink: Boolean,
+    /** Открывает мини-приложение внутри GasApp. */
+    val isWebApp: Boolean = false,
 )
 
 data class MessageRow(
@@ -581,7 +583,11 @@ class MessageAdapter(
 
                 row.forEachIndexed { columnIndex, button ->
                     val view = TextView(context).apply {
-                        text = if (button.isLink) "${button.label} ↗" else button.label
+                        text = when {
+                            button.isWebApp -> "▦ ${button.label}"
+                            button.isLink -> "${button.label} ↗"
+                            else -> button.label
+                        }
                         gravity = Gravity.CENTER
                         maxLines = 2
                         ellipsize = android.text.TextUtils.TruncateAt.END

@@ -58,9 +58,13 @@ pub struct BotResponse {
     /// Токен выдан, но программа бота по нему ещё не зарегистрировалась.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub pending: bool,
-    /// Сколько секунд ещё действует токен ждущего бота.
+    /// Сколько секунд ещё действует токен ждущего бота либо токен
+    /// переноса подключённого.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_in: Option<i64>,
+    /// Подключённому боту выдан токен переноса на новую машину.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub transferring: bool,
 }
 
 /// Регистрация бота его программой.
@@ -90,6 +94,8 @@ fn token_hash(token: &[u8]) -> [u8; 32] {
 
 /// Выдаёт владельцу токен под имя будущего бота. Только с премиумом.
 /// Повторный запрос под то же имя заменяет прежний невыкупленный токен.
+/// Под имя своего подключённого бота — токен переноса: по нему программа
+/// бота на новой машине заведёт новые ключи, прежняя машина отключится.
 ///
 /// Занятое имя — `409`, предел ботов — `507`, нет премиума — `403`.
 pub(crate) async fn create(
@@ -149,6 +155,7 @@ pub(crate) async fn list(
                 pending: bot.account_id.is_none(),
                 username: bot.username,
                 expires_in: bot.expires_in,
+                transferring: bot.transferring,
             })
             .collect(),
     ))
@@ -205,7 +212,9 @@ pub(crate) async fn register(
     .ok_or(ApiError::BadRequest)?;
 
     // 🔐 Токен годится только под то имя, над которым посчитана работа.
-    let (account_id, device_id) = bots::register_bot(
+    // Токен переноса заменяет ключи подключённого бота: прежняя машина
+    // отключается, её сокеты закрываются.
+    let registered = bots::register_bot(
         &state.pool,
         &token_hash(&token),
         &request.username,
@@ -220,8 +229,12 @@ pub(crate) async fn register(
         other => other.into(),
     })?;
 
+    if !registered.previous_devices.is_empty() {
+        crate::hub::evict_everywhere(&state.hub, &state.pool, &registered.previous_devices).await;
+    }
+
     Ok(Json(RegisterResponse {
-        account_id,
-        device_id,
+        account_id: registered.account_id,
+        device_id: registered.device_id,
     }))
 }

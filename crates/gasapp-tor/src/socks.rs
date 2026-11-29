@@ -146,6 +146,8 @@ pub struct Allowlist {
     /// Куда на самом деле ведёт каждое назначение: `(хост, порт)` →
     /// onion-адрес и порт.
     onion: Vec<((String, u16), (String, u16))>,
+    /// Вход для сайтов мини-приложений ([`Allowlist::web`]).
+    web: bool,
 }
 
 impl Allowlist {
@@ -162,6 +164,24 @@ impl Allowlist {
                 .map(|(host, port)| (normalize(host.as_ref()), port))
                 .collect(),
             onion: Vec::new(),
+            web: false,
+        }
+    }
+
+    /// Вход для сайтов мини-приложений: любой публичный адрес, но только
+    /// порт 443 (HTTPS).
+    ///
+    /// 🔐 Не пускает к адресам самого устройства и локальной сети
+    /// (`localhost`, `127.0.0.0/8`, `10/8`, `192.168/16`, `fe80::/10` и
+    /// подобные): страница не должна достучаться через Tor-мост до
+    /// служб на телефоне или в домашней сети. Выходной узел Tor и так их
+    /// не видит, но правило — здесь, а не на доверии к нему.
+    #[must_use]
+    pub fn web() -> Self {
+        Self {
+            entries: Vec::new(),
+            onion: Vec::new(),
+            web: true,
         }
     }
 
@@ -209,7 +229,7 @@ impl Allowlist {
     /// Пуст ли список: такой мост никого никуда не пустит.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.entries.is_empty() && !self.web
     }
 
     /// Порты назначений — для заранее построенных цепочек.
@@ -229,6 +249,10 @@ impl Allowlist {
 
     /// Куда на самом деле соединяться; `None` — назначение не разрешено.
     pub(crate) fn route(&self, target: &Target) -> Option<Target> {
+        if self.web {
+            return (target.port == 443 && is_public_host(&target.host)).then(|| target.clone());
+        }
+
         let key = (normalize(&target.host), target.port);
 
         if !self.entries.contains(&key) {
@@ -249,6 +273,58 @@ impl Allowlist {
 
         Some(routed)
     }
+}
+
+/// Публичный ли адрес для входа сайтов ([`Allowlist::web`]): имя из
+/// печатных знаков DNS либо публичный IP. Адреса устройства, локальной
+/// сети, служебные — нет.
+fn is_public_host(host: &str) -> bool {
+    let host = normalize(host);
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    if host.is_empty() || host.len() > 253 {
+        return false;
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => {
+                !(v4.is_loopback()
+                    || v4.is_private()
+                    || v4.is_link_local()
+                    || v4.is_unspecified()
+                    || v4.is_multicast()
+                    || v4.is_broadcast()
+                    || v4.is_documentation()
+                    // 100.64.0.0/10 — общий адрес оператора (CGNAT).
+                    || (v4.octets()[0] == 100 && (v4.octets()[1] & 0xC0) == 64))
+            }
+            std::net::IpAddr::V6(v6) => {
+                let first = v6.segments()[0];
+                !(v6.is_loopback()
+                    || v6.is_unspecified()
+                    || v6.is_multicast()
+                    // fc00::/7 — локальные, fe80::/10 — канальные.
+                    || (first & 0xFE00) == 0xFC00
+                    || (first & 0xFFC0) == 0xFE80
+                    || v6.to_ipv4_mapped().is_some())
+            }
+        };
+    }
+    let mut labels = host.rsplit('.');
+    let (last, previous) = (
+        labels.next().unwrap_or_default(),
+        labels.next().unwrap_or_default(),
+    );
+    let local = matches!(last, "localhost" | "local" | "internal")
+        || (last == "arpa" && previous == "home");
+    !local
+        && host.contains('.')
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
 }
 
 /// Почему onion-сопоставление не принято.
@@ -683,5 +759,45 @@ mod tests {
         let mut answer = Vec::new();
         client.read_to_end(&mut answer).await.expect("чтение");
         assert_eq!(answer, [5, 2, 0, 1, 0, 0, 0, 0, 0, 0]);
+    }
+
+    /// Вход для сайтов: любой публичный HTTPS, но не устройство и не
+    /// локальная сеть.
+    #[test]
+    fn the_web_entry_reaches_only_public_https() {
+        let web = Allowlist::web();
+        let target = |host: &str, port: u16| Target {
+            host: host.to_owned(),
+            port,
+        };
+        for good in [
+            "example.org",
+            "mini.app.example.com",
+            "93.184.216.34",
+            "[2606:2800::1]",
+        ] {
+            assert!(web.permits(&target(good, 443)), "{good}");
+        }
+        for bad in [
+            ("example.org", 80),
+            ("example.org", 8443),
+            ("localhost", 443),
+            ("printer.local", 443),
+            ("127.0.0.1", 443),
+            ("10.0.0.5", 443),
+            ("192.168.1.1", 443),
+            ("172.16.0.1", 443),
+            ("169.254.1.1", 443),
+            ("100.64.1.1", 443),
+            ("[::1]", 443),
+            ("[fe80::1]", 443),
+            ("[fd00::1]", 443),
+            ("[::ffff:127.0.0.1]", 443),
+            ("bad host", 443),
+            ("nodot", 443),
+        ] {
+            assert!(!web.permits(&target(bad.0, bad.1)), "{bad:?}");
+        }
+        assert!(!web.is_empty());
     }
 }

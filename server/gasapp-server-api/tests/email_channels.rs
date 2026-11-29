@@ -2606,6 +2606,127 @@ async fn bots_are_deleted_by_and_with_their_owner() {
     assert_eq!(left, 0, "бот пережил владельца");
 }
 
+/// Перенос бота: владелец берёт новый токен для подключённого бота; по
+/// нему программа на новой машине заводит новые ключи, имя и аккаунт
+/// остаются, прежняя машина отключается. Чужой владелец перенести не может.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn an_owner_moves_a_bot_to_new_keys() {
+    let (state, _mailer) = require_state!();
+    let owner_key = device_key();
+    let owner_device = premium_account(&state, &owner_key).await;
+    let bots = format!("/v1/bots/own/{owner_device}");
+    let username = bot_name();
+    let (old_key, old_device) = bot_of(&state, &owner_key, owner_device, &username).await;
+    let account_before: Uuid =
+        sqlx::query_scalar("SELECT account_id FROM accounts WHERE username = $1")
+            .bind(&username)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    let version_before: i64 =
+        sqlx::query_scalar("SELECT key_version FROM accounts WHERE username = $1")
+            .bind(&username)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+
+    // Чужой владелец токен под это имя не получит.
+    let rival_key = device_key();
+    let rival_device = premium_account(&state, &rival_key).await;
+    let (status, _) = signed(
+        &state,
+        &rival_key,
+        "POST",
+        &format!("/v1/bots/own/{rival_device}"),
+        Some(serde_json::json!({ "username": username })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Свой — получит: это токен переноса.
+    let (status, issued) = signed(
+        &state,
+        &owner_key,
+        "POST",
+        &bots,
+        Some(serde_json::json!({ "username": username })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let token = issued["token"].as_str().unwrap().to_owned();
+
+    let (_, list) = signed(&state, &owner_key, "GET", &bots, None).await;
+    assert_eq!(list.as_array().unwrap().len(), 1, "бот — одной строкой: {list:?}");
+    assert_eq!(list[0]["transferring"], true);
+    assert!(list[0].get("pending").is_none());
+    assert!(list[0]["expires_in"].as_i64().unwrap() > 3000);
+
+    // Пока токен не использован, прежняя машина работает.
+    let (status, _) = signed(
+        &state,
+        &old_key,
+        "GET",
+        &format!("/v1/accounts/{old_device}/status"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let new_key = device_key();
+    let (status, registered) = post(
+        &state,
+        "/v1/bots/register",
+        bot_registration(&username, &token, &new_key),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "перенос не удался: {registered:?}");
+    let new_device: Uuid = registered["device_id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(registered["account_id"], account_before.to_string());
+    assert_ne!(new_device, old_device);
+
+    // 🔐 Прежняя машина отключена, новая работает.
+    let (status, _) = signed(
+        &state,
+        &old_key,
+        "GET",
+        &format!("/v1/accounts/{old_device}/status"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = signed(
+        &state,
+        &new_key,
+        "GET",
+        &format!("/v1/accounts/{new_device}/status"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Новая версия ключа в журнале ключей: собеседники отличат смену от подмены.
+    let version_after: i64 =
+        sqlx::query_scalar("SELECT key_version FROM accounts WHERE username = $1")
+            .bind(&username)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    assert_eq!(version_after, version_before + 1);
+
+    // Токен одноразовый; в списке бот снова просто подключён.
+    let (status, _) = post(
+        &state,
+        "/v1/bots/register",
+        bot_registration(&username, &token, &device_key()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (_, list) = signed(&state, &owner_key, "GET", &bots, None).await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert!(list[0].get("transferring").is_none());
+}
+
 /// 🔐 Бот, назначенный администратором, ведёт закрытый канал: видит
 /// заявки, одобряет их и удаляет подписчиков.
 #[tokio::test]

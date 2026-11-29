@@ -420,7 +420,7 @@ pub struct Storage {
 
 impl Storage {
     /// Текущая версия схемы базы данных.
-    const SCHEMA_VERSION: i32 = 28;
+    const SCHEMA_VERSION: i32 = 29;
     /// Создает новое хранилище и инициализирует базу данных.
     ///
     /// # Arguments
@@ -1187,6 +1187,37 @@ impl Storage {
                             );",
                         )
                         .map_err(storage_error)?;
+                }
+                29 => {
+                    // Данные мини-приложений приходят в ту же очередь, что
+                    // нажатия кнопок (`keyboards`): 0 — нажатие, 1 — данные
+                    // мини-приложения.
+                    transaction
+                        .execute_batch(
+                            "CREATE TABLE IF NOT EXISTS button_callbacks (
+                                 id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                                 chat_id     BLOB NOT NULL,
+                                 message_id  BLOB NOT NULL,
+                                 data        BLOB NOT NULL,
+                                 received_at INTEGER NOT NULL
+                             );",
+                        )
+                        .map_err(storage_error)?;
+                    let has_kind: bool = transaction
+                        .query_row(
+                            "SELECT count(*) > 0 FROM pragma_table_info('button_callbacks')
+                              WHERE name = 'kind'",
+                            [],
+                            |row| row.get(0),
+                        )
+                        .map_err(storage_error)?;
+                    if !has_kind {
+                        transaction
+                            .execute_batch(
+                                "ALTER TABLE button_callbacks ADD COLUMN kind INTEGER NOT NULL DEFAULT 0;",
+                            )
+                            .map_err(storage_error)?;
+                    }
                 }
                 // Будущие миграции добавляются сюда явными ветками.
                 // Недостижимо: `target_version` — это `SCHEMA_VERSION`.

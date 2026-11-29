@@ -106,6 +106,9 @@ const KIND_DELIVERY_RECEIPT: u8 = 18;
 /// Закреплённое сообщение чата (см. [`Content::Pin`]).
 const KIND_PIN: u8 = 19;
 
+/// Данные мини-приложения автору его кнопки (см. [`Content::WebAppData`]).
+const KIND_WEB_APP_DATA: u8 = 20;
+
 /// Предел фото профиля: маленький квадрат JPEG, а не снимок.
 pub const MAX_PROFILE_PHOTO_BYTES: usize = 96 * 1024;
 
@@ -457,6 +460,18 @@ pub enum Content {
         data: Vec<u8>,
     },
 
+    /// Данные мини-приложения (`GasApp.WebApp.sendData`) — автору
+    /// сообщения, под которым кнопка мини-приложения.
+    ///
+    /// 🔐 Автор принимает их, только если сам предложил мини-приложение
+    /// под этим сообщением. В переписке не показывается.
+    WebAppData {
+        /// Сообщение с кнопкой мини-приложения.
+        target: [u8; MESSAGE_ID_LEN],
+        /// Данные страницы, до [`crate::keyboard::MAX_WEB_APP_DATA_BYTES`].
+        data: Vec<u8>,
+    },
+
     /// Квитанция о прочтении.
     ///
     /// 🔐 Тоже opt-in и по той же причине: квитанция сообщает
@@ -749,6 +764,13 @@ impl Content {
                 data,
                 crate::keyboard::MAX_DATA_BYTES,
             )?,
+            Self::WebAppData { target, data } => write_targeted(
+                &mut out,
+                KIND_WEB_APP_DATA,
+                target,
+                data,
+                crate::keyboard::MAX_WEB_APP_DATA_BYTES,
+            )?,
             Self::DisappearingTimer { seconds } => write_disappearing_timer(&mut out, *seconds)?,
             // Служебное — отдельно (`write_service`).
             _ => self.write_service(&mut out)?,
@@ -904,14 +926,13 @@ impl Content {
                 Self::Keyboard { target, keyboard }
             }
             KIND_CALLBACK => {
-                let target = reader.take_id()?;
-                let data = reader.take_blob()?;
-
-                if data.len() > crate::keyboard::MAX_DATA_BYTES {
-                    return Err(GasAppError::Malformed);
-                }
-
+                let (target, data) = take_targeted(&mut reader, crate::keyboard::MAX_DATA_BYTES)?;
                 Self::Callback { target, data }
+            }
+            KIND_WEB_APP_DATA => {
+                let (target, data) =
+                    take_targeted(&mut reader, crate::keyboard::MAX_WEB_APP_DATA_BYTES)?;
+                Self::WebAppData { target, data }
             }
             KIND_DISAPPEARING_TIMER => Self::DisappearingTimer {
                 seconds: take_disappearing_seconds(&mut reader)?,
@@ -924,6 +945,17 @@ impl Content {
 
         Ok(content)
     }
+}
+
+/// Сообщение и данные к нему (нажатие, данные мини-приложения) — не
+/// длиннее `limit`.
+fn take_targeted(reader: &mut Reader<'_>, limit: usize) -> Result<([u8; MESSAGE_ID_LEN], Vec<u8>)> {
+    let target = reader.take_id()?;
+    let data = reader.take_blob()?;
+    if data.len() > limit {
+        return Err(GasAppError::Malformed);
+    }
+    Ok((target, data))
 }
 
 /// Таймер исчезающих: срок в секундах, ноль — «выключено» (отдельный

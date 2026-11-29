@@ -111,6 +111,11 @@
             android:exported="false" />
 
         <activity
+            android:name=".WebAppActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
+
+        <activity
             android:name=".SafetyNumberActivity"
             android:exported="false" />
 

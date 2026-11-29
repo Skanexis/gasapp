@@ -46,8 +46,10 @@ pub struct ButtonCallback {
     pub chat_id: ChatId,
     /// Сообщение, под которым нажали.
     pub message_id: MessageId,
-    /// Данные нажатой кнопки.
+    /// Данные нажатой кнопки — либо данные мини-приложения.
     pub data: Vec<u8>,
+    /// Данные мини-приложения (`GasApp.WebApp.sendData`), а не нажатие.
+    pub web_app: bool,
 }
 
 impl<T: Transport> Client<T> {
@@ -191,7 +193,9 @@ impl<T: Transport> Client<T> {
             .ok_or(GasAppError::SessionNotFound)?;
 
         let data = match &button.action {
-            ButtonAction::Url(url) => return Ok(Some(url.clone())),
+            // Мини-приложение платформа открывает сама (`web_app_launch`);
+            // здесь — как ссылка, для версий без него.
+            ButtonAction::Url(url) | ButtonAction::WebApp(url) => return Ok(Some(url.clone())),
             ButtonAction::Callback(data) => data.clone(),
         };
 
@@ -230,6 +234,7 @@ impl<T: Transport> Client<T> {
                 chat_id: callback.chat_id,
                 message_id: callback.message_id,
                 data: callback.data,
+                web_app: callback.web_app,
             })
             .collect())
     }
@@ -285,6 +290,7 @@ impl<T: Transport> Client<T> {
         self.storage.push_button_callback(&StoredCallback {
             chat_id: *chat_id,
             message_id: *target,
+            web_app: false,
             data,
             received_at: now,
         })

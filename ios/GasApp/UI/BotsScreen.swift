@@ -7,9 +7,11 @@ import UIKit
 /// аккаунта: без премиума экран объясняет, как его получить, вместо
 /// формы, которую сервер всё равно отвергнет.
 ///
-/// 🔐 Токен бота показывается один раз и здесь не хранится: строка
-/// действует час и годится один раз, ключи бота рождаются у его
-/// программы — телефон их не видит.
+/// 🔐 Строка токена хранится в зашифрованной базе, пока действует
+/// (час) и не использована, — её можно открыть снова. Ключи бота
+/// рождаются у его программы — телефон их не видит. Новый токен для
+/// подключённого бота — перенос на новую машину: новые ключи, прежняя
+/// машина отключается.
 struct BotsScreen: View {
     @State private var bots: [FfiBot] = []
     @State private var loaded = false
@@ -19,12 +21,16 @@ struct BotsScreen: View {
     @State private var error: String?
     @State private var token: BotToken?
     @State private var deleting: String?
+    /// Подключённый бот, которого просят перенести, — ждёт подтверждения.
+    @State private var moving: String?
     @State private var working = false
     @FocusState private var nameFocused: Bool
 
     struct BotToken: Identifiable {
         let name: String
         let line: String
+        /// Токен переноса подключённого бота.
+        var transfer = false
         var id: String { name }
     }
 
@@ -98,17 +104,16 @@ struct BotsScreen: View {
                             .swipeActions(edge: .trailing) {
                                 Button(L10n.t("Удалить", "Delete", "Elimina"), role: .destructive) { deleting = bot.username }
                             }
-                            .contextMenu {
-                                if bot.pending {
-                                    Button(L10n.t("Новый токен", "New token", "Nuovo token"), systemImage: "key.fill") { create(bot.username) }
-                                }
-                                Button(L10n.t("Удалить", "Delete", "Elimina"), systemImage: "trash", role: .destructive) { deleting = bot.username }
-                            }
+                            .contextMenu { botActions(bot) }
                     }
                 } header: {
                     Text(L10n.t("Мои боты", "My bots", "I miei bot"))
                 } footer: {
-                    if bots.contains(where: \.pending) {
+                    if bots.contains(where: \.transferring) {
+                        Text(L10n.t("«Переносится» — выдан токен переноса: как только программа бота зарегистрируется с ним на новой машине, прежняя отключится. У собеседников сменится ключ бота, администратором каналов его надо назначить заново.",
+                                    "“Moving” means a transfer token was issued: once the bot program registers with it on the new machine, the old one is disconnected. Contacts will see the bot’s key change; make it a channel administrator again.",
+                                    "«In trasferimento»: è stato emesso un token di trasferimento. Appena il programma del bot si registra con esso sulla nuova macchina, quella vecchia viene scollegata. I contatti vedranno cambiare la chiave del bot; va rinominato amministratore dei canali."))
+                    } else if bots.contains(where: \.pending) {
                         Text(L10n.t("«Ждёт запуска» — имя занято за вами, но программа бота ещё не запущена с токеном. Потеряли строку — нажмите «Новый токен»: прежняя перестанет действовать.",
                                     "“Waiting to start” means the name is reserved for you, but the bot program has not been started with the token yet. Lost the line? Tap “New token” — the old one stops working.",
                                     "«In attesa di avvio»: il nome è riservato a te, ma il programma del bot non è ancora stato avviato con il token. Hai perso la riga? Tocca «Nuovo token»: quella vecchia smette di funzionare."))
@@ -124,6 +129,18 @@ struct BotsScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await load(refresh: true) }
         .sheet(item: $token) { token in BotTokenSheet(token: token) }
+        .alert(L10n.t("Перенести @\(moving ?? "") на новую машину?", "Move @\(moving ?? "") to a new machine?", "Spostare @\(moving ?? "") su una nuova macchina?"),
+               isPresented: Binding(get: { moving != nil }, set: { if !$0 { moving = nil } })) {
+            Button(L10n.t("Получить токен переноса", "Get a transfer token", "Ottieni il token di trasferimento")) {
+                if let moving { create(moving, transfer: true) }
+                moving = nil
+            }
+            Button(L10n.t("Отмена", "Cancel", "Annulla"), role: .cancel) { moving = nil }
+        } message: {
+            Text(L10n.t("Для новой машины или если ключи бота утекли. Программа бота на новой машине заведёт новые ключи, а прежняя отключится, как только новая зарегистрируется. У собеседников сменится ключ бота (им нужно его подтвердить), назначения администратором каналов придётся повторить. Имя бота сохранится.",
+                        "For a new machine or if the bot’s keys leaked. The bot program on the new machine creates new keys, and the old one is disconnected once the new one registers. Contacts will see the bot’s key change (they need to confirm it), and channel administrator appointments must be repeated. The bot keeps its name.",
+                        "Per una nuova macchina o se le chiavi del bot sono trapelate. Il programma del bot sulla nuova macchina crea nuove chiavi e quella vecchia viene scollegata appena la nuova si registra. I contatti vedranno cambiare la chiave del bot (devono confermarla) e le nomine ad amministratore dei canali vanno ripetute. Il bot mantiene il nome."))
+        }
         .confirmationDialog(L10n.t("Удалить бота @\(deleting ?? "")?", "Delete bot @\(deleting ?? "")?", "Eliminare il bot @\(deleting ?? "")?"), isPresented: Binding(
             get: { deleting != nil }, set: { if !$0 { deleting = nil } }
         ), titleVisibility: .visible) {
@@ -147,20 +164,70 @@ struct BotsScreen: View {
                 if bot.pending {
                     Label(pendingText(bot), systemImage: "hourglass")
                         .font(GasFont.text(13)).foregroundStyle(GasAppColor.accent)
+                } else if bot.transferring {
+                    Label(transferText(bot), systemImage: "arrow.left.arrow.right")
+                        .font(GasFont.text(13)).foregroundStyle(GasAppColor.warn)
                 } else {
                     Label(L10n.t("Подключён", "Connected", "Collegato"), systemImage: "checkmark.seal.fill")
                         .font(GasFont.text(13)).foregroundStyle(GasAppColor.ok)
                 }
             }
             Spacer()
-            if bot.pending {
-                Button(L10n.t("Новый токен", "New token", "Nuovo token")) { create(bot.username) }
-                    .font(GasFont.text(14, .semibold))
-                    .buttonStyle(.borderless)
-                    .disabled(working)
+            // Действия — одним меню: токен, перенос, удаление.
+            Menu { botActions(bot) } label: {
+                Image(systemName: "ellipsis.circle").font(.system(size: 20))
+                    .foregroundStyle(GasAppColor.accent)
+                    .frame(width: 36, height: 36)
             }
+            .disabled(working)
+            .accessibilityLabel(L10n.t("Действия с ботом", "Bot actions", "Azioni sul bot"))
         }
         .padding(.vertical, 2)
+    }
+
+    @ViewBuilder
+    private func botActions(_ bot: FfiBot) -> some View {
+        if bot.tokenSaved {
+            Button { showToken(bot) } label: {
+                Label(L10n.t("Показать токен", "Show token", "Mostra token"), systemImage: "eye")
+            }
+        }
+        if bot.pending {
+            Button { create(bot.username) } label: {
+                Label(L10n.t("Новый токен", "New token", "Nuovo token"), systemImage: "key.fill")
+            }
+        } else {
+            Button { moving = bot.username } label: {
+                Label(bot.transferring ? L10n.t("Новый токен переноса", "New transfer token", "Nuovo token di trasferimento")
+                                       : L10n.t("Перенести на новую машину", "Move to a new machine", "Sposta su una nuova macchina"),
+                      systemImage: "arrow.left.arrow.right")
+            }
+        }
+        Divider()
+        Button(role: .destructive) { deleting = bot.username } label: {
+            Label(L10n.t("Удалить", "Delete", "Elimina"), systemImage: "trash")
+        }
+    }
+
+    private func transferText(_ bot: FfiBot) -> String {
+        let minutes = max(1, Int(((bot.expiresInSecs ?? 0) + 59) / 60))
+        return L10n.t("Переносится · токен ещё \(minutes) мин",
+                      "Moving · token valid \(minutes) min",
+                      "In trasferimento · token valido \(minutes) min")
+    }
+
+    /// Строка токена — из зашифрованной базы этого телефона, без сети.
+    private func showToken(_ bot: FfiBot) {
+        guard let messenger = try? CoreStore.shared.current() else { return }
+        let name = bot.username
+        Task {
+            if let line = (try? await Background.run { try messenger.botToken(username: name, nowMillis: CoreStore.nowMillis) }) ?? nil {
+                token = BotToken(name: name, line: line, transfer: bot.transferring)
+            } else {
+                error = L10n.t("Токен истёк — возьмите новый", "The token expired — get a new one", "Il token è scaduto: prendine uno nuovo")
+                await load(refresh: false)
+            }
+        }
     }
 
     private func pendingText(_ bot: FfiBot) -> String {
@@ -206,7 +273,7 @@ struct BotsScreen: View {
 
     /// Токен под имя из поля — либо новый токен ждущему боту (`again`):
     /// сервер заменит прежнюю строку.
-    private func create(_ again: String? = nil) {
+    private func create(_ again: String? = nil, transfer: Bool = false) {
         guard let messenger = try? CoreStore.shared.current() else { return }
         // Имя — в каноническом виде ядра, как у аккаунтов.
         guard let canonical = try? canonicalUsername(raw: again ?? name), canonical.hasSuffix("bot") else {
@@ -220,7 +287,7 @@ struct BotsScreen: View {
             do {
                 let line = try await Background.run { try messenger.createBot(username: canonical, nowMillis: CoreStore.nowMillis) }
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
-                token = BotToken(name: canonical, line: line)
+                token = BotToken(name: canonical, line: line, transfer: transfer)
                 if again == nil { name = "" }
             } catch FfiError.UsernameTaken {
                 error = L10n.t("Это имя занято", "This name is taken", "Questo nome è già in uso")
@@ -262,7 +329,9 @@ struct BotTokenSheet: View {
                         Avatar(name: token.name, size: 52)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("@\(token.name)").font(GasFont.display(22)).foregroundStyle(GasAppColor.textPrimary)
-                            Text(L10n.t("Бот создан", "Bot created", "Bot creato")).font(GasFont.text(14)).foregroundStyle(GasAppColor.ok)
+                            Text(token.transfer ? L10n.t("Токен переноса", "Transfer token", "Token di trasferimento")
+                                                : L10n.t("Бот создан", "Bot created", "Bot creato"))
+                                .font(GasFont.text(14)).foregroundStyle(token.transfer ? GasAppColor.warn : GasAppColor.ok)
                         }
                     }
 
@@ -319,10 +388,17 @@ struct BotTokenSheet: View {
                                        "Perché il bot gestisca un canale, nominalo amministratore in «Gestisci» del canale."))
                     }
 
-                    Banner(title: L10n.t("Строка показывается один раз", "Shown only once", "Mostrata una sola volta"),
-                           message: L10n.t("Она действует час и годится один раз; здесь не сохраняется. Закрыли, не скопировав, — в «Моих ботах» нажмите «Новый токен». Ключи бота появятся там, где он работает, — этот телефон их не увидит.",
-                                           "It is valid for an hour and works once; it is not stored here. Closed it without copying? Tap New token in My bots. The bot’s keys are created where it runs — this phone never sees them.",
-                                           "Vale un’ora e funziona una sola volta; qui non viene salvata. Chiusa senza copiarla? Tocca Nuovo token in I miei bot. Le chiavi del bot vengono create dove il bot gira: questo telefono non le vede mai."),
+                    if token.transfer {
+                        Banner(title: L10n.t("Прежняя машина отключится", "The old machine will be disconnected", "La vecchia macchina verrà scollegata"),
+                               message: L10n.t("Как только программа бота зарегистрируется с этой строкой на новой машине, старая потеряет доступ. У собеседников сменится ключ бота; назначьте его администратором каналов заново.",
+                                               "As soon as the bot program registers with this line on the new machine, the old one loses access. Contacts will see the bot’s key change; make it a channel administrator again.",
+                                               "Appena il programma del bot si registra con questa riga sulla nuova macchina, quella vecchia perde l’accesso. I contatti vedranno cambiare la chiave del bot; nominalo di nuovo amministratore dei canali."),
+                               tone: .error)
+                    }
+                    Banner(title: L10n.t("Строка действует час", "Valid for an hour", "Valida un’ora"),
+                           message: L10n.t("Годится один раз. Пока действует, её можно открыть снова: «Мои боты» → ⋯ → «Показать токен» (хранится в зашифрованной базе телефона). Ключи бота появятся там, где он работает, — этот телефон их не увидит.",
+                                           "Works once. While valid, you can open it again: My bots → ⋯ → Show token (kept in the phone’s encrypted database). The bot’s keys are created where it runs — this phone never sees them.",
+                                           "Funziona una sola volta. Finché è valida puoi riaprirla: I miei bot → ⋯ → Mostra token (conservata nel database cifrato del telefono). Le chiavi del bot vengono create dove il bot gira: questo telefono non le vede mai."),
                            tone: .info)
                 }
                 .padding(20)

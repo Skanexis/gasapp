@@ -961,6 +961,45 @@ the pairwise session, so the server sees neither labels nor presses:
 A URL button sends nothing to the author: the app shows the full link
 and opens it only on the user's confirmation.
 
+**Moving a bot.** A token requested for the owner's *connected* bot is a
+transfer token. Registering with it replaces the bot's identity exactly
+as account recovery does (§9.4): previous devices are deleted, their
+sockets closed, and the account's `key_version` in the key log grows.
+Peers see a key change; channel administrator grants must be repeated.
+
+**Mini apps.** Action `3` of a button is *web app*: an `https://` URL
+with the same rules as a URL button. The app opens it in an embedded
+browser and gives the page signed launch data:
+
+    gasapp-webapp-v1 
+ bot=… 
+ user=… 
+ chat=<message id> 
+
+    origin=https://host[:port] 
+ auth_date=<unix s> 
+ nonce=<16 B hex> 
+
+    device_key=<hex>
+
+signed with XEdDSA by the opening device's identity key and passed to the
+page as `k=v&…&signature=<hex>`. The bot verifies it **without the
+server**: the signature, that `device_key` is the account key of `user`
+known to the bot (or one of that account's devices), that `bot` is
+itself, that `origin` is its own site, that `auth_date` is at most a day
+old, and that `chat` is the bot's own message with a web-app button in
+the chat with `user`.
+
+* kind `20`, *web app data*: `target (16) ‖ len (4) ‖ data` (≤ 4096
+  bytes) — what the page sent with `sendData`. Accepted only for a
+  message to which the receiver itself attached a web-app button.
+
+The page receives no keys or messages. The app routes it like the
+pairwise traffic: through the embedded Tor (a separate SOCKS entry that
+reaches any public host on port 443, one circuit per site) or the user's
+SOCKS5 proxy, and never directly when that fails; site storage is
+discarded when the page closes.
+
 ### 9.11. Profile photos and delivery receipts
 
 **Profile photo** (content kind 17): `ProfilePhoto { version: u64, image }`,

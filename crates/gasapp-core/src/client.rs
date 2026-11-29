@@ -72,6 +72,7 @@ mod requests;
 mod sealed;
 mod signup;
 mod timers;
+mod web_app;
 
 pub use blocks::ReportOutcome;
 pub use bots::{bot_username, BotInfo, BOT_SUFFIX, BOT_TOKEN_PREFIX};
@@ -95,6 +96,7 @@ pub use notify::{new_notify_token, PushProvider, NOTIFY_TOKEN_LEN};
 use rand_core::{CryptoRng, RngCore};
 pub use signup::PendingRegistration;
 pub use timers::ChatTimer;
+pub use web_app::{WebAppLaunch, WebAppUser, WEB_APP_DATA_TTL_SECS};
 
 use crate::session::{self, derive_chat_id};
 
@@ -1811,6 +1813,7 @@ impl<T: Transport> Client<T> {
                     | Content::KtHead { .. }
                     | Content::Keyboard { .. }
                     | Content::Callback { .. }
+                    | Content::WebAppData { .. }
                     | Content::DisappearingTimer { .. }
                     | Content::Sent { .. }
                     | Content::History { .. }
@@ -1903,6 +1906,12 @@ impl<T: Transport> Client<T> {
                     let target = MessageId::from_uuid(uuid::Uuid::from_bytes(target));
 
                     self.accept_callback(&chat_id, &target, data, now)?;
+                }
+
+                Content::WebAppData { target, data } => {
+                    let target = MessageId::from_uuid(uuid::Uuid::from_bytes(target));
+
+                    self.accept_web_app_data(&chat_id, &target, data, now)?;
                 }
 
                 Content::Delete { target } => {

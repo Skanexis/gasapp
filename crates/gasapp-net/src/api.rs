@@ -526,9 +526,13 @@ pub struct BotResponse {
     /// Прежний сервер поля не шлёт — и ждущих ботов не показывает.
     #[serde(default)]
     pub pending: bool,
-    /// Сколько секунд ещё действует токен ждущего бота.
+    /// Сколько секунд ещё действует токен ждущего бота либо токен
+    /// переноса подключённого.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_in: Option<i64>,
+    /// Подключённому боту выдан токен переноса на новую машину.
+    #[serde(default)]
+    pub transferring: bool,
 }
 
 /// Устройство в ответе discovery: его ключ sealed sender.

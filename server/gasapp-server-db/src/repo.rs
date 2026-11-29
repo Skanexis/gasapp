@@ -1726,24 +1726,39 @@ pub async fn rebind_account(
     rebind: Rebind<'_>,
 ) -> Result<Uuid, RepoError> {
     let mut transaction: Transaction<'_, Postgres> = pool.begin().await?;
+    let device_id = rebind_in(&mut transaction, account_id, rebind).await?;
+    transaction.commit().await?;
+    Ok(device_id)
+}
 
+/// [`rebind_account`] внутри уже открытой транзакции (перенос бота —
+/// `bots::register_bot`).
+///
+/// # Errors
+///
+/// Как у [`rebind_account`].
+pub(crate) async fn rebind_in(
+    transaction: &mut Transaction<'_, Postgres>,
+    account_id: Uuid,
+    rebind: Rebind<'_>,
+) -> Result<Uuid, RepoError> {
     let recovered_at: Option<i64> =
         sqlx::query_scalar("SELECT recovered_at FROM accounts WHERE account_id = $1 FOR UPDATE")
             .bind(account_id)
-            .fetch_one(&mut *transaction)
+            .fetch_one(&mut **transaction)
             .await?;
 
     if recovered_at.is_some_and(|previous| previous >= rebind.issued_at_millis) {
         return Err(RepoError::Conflict);
     }
 
-    if identity_in_use(&mut transaction, rebind.identity_key, Some(account_id)).await? {
+    if identity_in_use(transaction, rebind.identity_key, Some(account_id)).await? {
         return Err(RepoError::IdentityInUse);
     }
 
     sqlx::query("DELETE FROM devices WHERE account_id = $1")
         .bind(account_id)
-        .execute(&mut *transaction)
+        .execute(&mut **transaction)
         .await?;
 
     // Список устройств подписан прежним ключом аккаунта: после перепривязки
@@ -1752,11 +1767,11 @@ pub async fn rebind_account(
     // связывания прежнего ключа — туда же.
     sqlx::query("DELETE FROM device_lists WHERE account_id = $1")
         .bind(account_id)
-        .execute(&mut *transaction)
+        .execute(&mut **transaction)
         .await?;
     sqlx::query("DELETE FROM link_boxes WHERE account_id = $1")
         .bind(account_id)
-        .execute(&mut *transaction)
+        .execute(&mut **transaction)
         .await?;
 
     sqlx::query(
@@ -1779,7 +1794,7 @@ pub async fn rebind_account(
     .bind(rebind.pq_identity_key)
     .bind(rebind.identity_binding)
     .bind(rebind.issued_at_millis)
-    .execute(&mut *transaction)
+    .execute(&mut **transaction)
     .await?;
 
     let device_id = Uuid::new_v4();
@@ -1788,10 +1803,8 @@ pub async fn rebind_account(
         .bind(device_id)
         .bind(account_id)
         .bind(rebind.device_identity_key)
-        .execute(&mut *transaction)
+        .execute(&mut **transaction)
         .await?;
-
-    transaction.commit().await?;
 
     Ok(device_id)
 }

@@ -1164,6 +1164,16 @@ internal open class UniffiVTableCallbackInterfaceHttpTransport(
 
 
 
+
+
+
+
+
+
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -1198,6 +1208,8 @@ fun uniffi_gasapp_checksum_func_channel_reactions(
 fun uniffi_gasapp_checksum_func_check_protocol_version(
 ): Short
 fun uniffi_gasapp_checksum_func_check_recovery_key_group(
+): Short
+fun uniffi_gasapp_checksum_func_close_tor_web_port(
 ): Short
 fun uniffi_gasapp_checksum_func_compute_fingerprint(
 ): Short
@@ -1240,6 +1252,8 @@ fun uniffi_gasapp_checksum_func_is_channel_admin_request(
 fun uniffi_gasapp_checksum_func_is_channel_join_link(
 ): Short
 fun uniffi_gasapp_checksum_func_is_channel_link(
+): Short
+fun uniffi_gasapp_checksum_func_open_tor_web_port(
 ): Short
 fun uniffi_gasapp_checksum_func_parse_attachment_descriptor(
 ): Short
@@ -1290,6 +1304,8 @@ fun uniffi_gasapp_checksum_method_messenger_block_chat(
 fun uniffi_gasapp_checksum_method_messenger_blocked_chats(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_bot_list(
+): Short
+fun uniffi_gasapp_checksum_method_messenger_bot_token(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_bots(
 ): Short
@@ -1537,6 +1553,8 @@ fun uniffi_gasapp_checksum_method_messenger_send_reply(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_send_typing(
 ): Short
+fun uniffi_gasapp_checksum_method_messenger_send_web_app_data(
+): Short
 fun uniffi_gasapp_checksum_method_messenger_set_channel_avatar(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_set_channel_closed(
@@ -1602,6 +1620,8 @@ fun uniffi_gasapp_checksum_method_messenger_update_channel(
 fun uniffi_gasapp_checksum_method_messenger_vault_file_count(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_vault_files(
+): Short
+fun uniffi_gasapp_checksum_method_messenger_web_app_launch(
 ): Short
 fun uniffi_gasapp_checksum_constructor_messenger_open(
 ): Short
@@ -1698,6 +1718,8 @@ fun uniffi_gasapp_fn_method_messenger_block_chat(`ptr`: Pointer,`chatId`: RustBu
 fun uniffi_gasapp_fn_method_messenger_blocked_chats(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_gasapp_fn_method_messenger_bot_list(`ptr`: Pointer,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_gasapp_fn_method_messenger_bot_token(`ptr`: Pointer,`username`: RustBuffer.ByValue,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_gasapp_fn_method_messenger_bots(`ptr`: Pointer,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
@@ -1945,6 +1967,8 @@ fun uniffi_gasapp_fn_method_messenger_send_reply(`ptr`: Pointer,`peerUsername`: 
 ): RustBuffer.ByValue
 fun uniffi_gasapp_fn_method_messenger_send_typing(`ptr`: Pointer,`peerUsername`: RustBuffer.ByValue,`active`: Byte,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
+fun uniffi_gasapp_fn_method_messenger_send_web_app_data(`ptr`: Pointer,`messageIdText`: RustBuffer.ByValue,`data`: RustBuffer.ByValue,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
 fun uniffi_gasapp_fn_method_messenger_set_channel_avatar(`ptr`: Pointer,`channelId`: RustBuffer.ByValue,`image`: RustBuffer.ByValue,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_gasapp_fn_method_messenger_set_channel_closed(`ptr`: Pointer,`channelId`: RustBuffer.ByValue,`closed`: Byte,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -2011,6 +2035,8 @@ fun uniffi_gasapp_fn_method_messenger_vault_file_count(`ptr`: Pointer,uniffi_out
 ): Int
 fun uniffi_gasapp_fn_method_messenger_vault_files(`ptr`: Pointer,`limit`: Int,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_gasapp_fn_method_messenger_web_app_launch(`ptr`: Pointer,`messageIdText`: RustBuffer.ByValue,`row`: Int,`column`: Int,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_gasapp_fn_func_can_send_to_contact(`identityChanged`: Byte,`wasVerified`: Byte,uniffi_out_err: UniffiRustCallStatus, 
 ): Byte
 fun uniffi_gasapp_fn_func_canonical_channel_handle(`text`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2031,6 +2057,8 @@ fun uniffi_gasapp_fn_func_check_protocol_version(`raw`: Byte,uniffi_out_err: Uni
 ): Byte
 fun uniffi_gasapp_fn_func_check_recovery_key_group(`text`: RustBuffer.ByValue,`index`: Int,`entered`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Byte
+fun uniffi_gasapp_fn_func_close_tor_web_port(uniffi_out_err: UniffiRustCallStatus, 
+): Unit
 fun uniffi_gasapp_fn_func_compute_fingerprint(`identityKey`: RustBuffer.ByValue,`identifier`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_gasapp_fn_func_contact_link_qr(`uri`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2073,6 +2101,8 @@ fun uniffi_gasapp_fn_func_is_channel_join_link(`text`: RustBuffer.ByValue,uniffi
 ): Byte
 fun uniffi_gasapp_fn_func_is_channel_link(`text`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Byte
+fun uniffi_gasapp_fn_func_open_tor_web_port(`password`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_gasapp_fn_func_parse_attachment_descriptor(`descriptor`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_gasapp_fn_func_parse_contact_link(`uri`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2247,6 +2277,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_gasapp_checksum_func_check_recovery_key_group() != 19982.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_gasapp_checksum_func_close_tor_web_port() != 19813.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_gasapp_checksum_func_compute_fingerprint() != 15000.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2308,6 +2341,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_func_is_channel_link() != 5429.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_gasapp_checksum_func_open_tor_web_port() != 24481.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_func_parse_attachment_descriptor() != 16713.toShort()) {
@@ -2383,6 +2419,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_method_messenger_bot_list() != 25695.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_gasapp_checksum_method_messenger_bot_token() != 4305.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_method_messenger_bots() != 64013.toShort()) {
@@ -2754,6 +2793,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_gasapp_checksum_method_messenger_send_typing() != 24983.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_gasapp_checksum_method_messenger_send_web_app_data() != 61467.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_gasapp_checksum_method_messenger_set_channel_avatar() != 52603.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2851,6 +2893,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_method_messenger_vault_files() != 51307.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_gasapp_checksum_method_messenger_web_app_launch() != 20461.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_constructor_messenger_open() != 14448.toShort()) {
@@ -3839,6 +3884,16 @@ public interface MessengerInterface {
      * [`FfiError::Core`] — сервер недоступен.
      */
     fun `botList`(`nowMillis`: kotlin.Long): List<FfiBot>
+    
+    /**
+     * Строка токена бота, пока он ждёт (новый бот или перенос) и токен
+     * действует. Без сети.
+     *
+     * # Errors
+     *
+     * [`FfiError::Core`] — это не имя бота либо чтение не удалось.
+     */
+    fun `botToken`(`username`: kotlin.String, `nowMillis`: kotlin.Long): kotlin.String?
     
     /**
      * Имена своих ботов. Сетевой вызов.
@@ -5300,6 +5355,18 @@ public interface MessengerInterface {
     fun `sendTyping`(`peerUsername`: kotlin.String, `active`: kotlin.Boolean, `nowMillis`: kotlin.Long)
     
     /**
+     * Данные мини-приложения боту (`GasApp.WebApp.sendData`): сквозным
+     * шифрованием, как нажатие кнопки. Сетевой вызов.
+     *
+     * # Errors
+     *
+     * [`FfiError::InvalidArgument`] — идентификатор не разбирается;
+     * [`FfiError::Core`] — данных больше 4 КиБ, мини-приложения под
+     * сообщением нет либо сеть недоступна.
+     */
+    fun `sendWebAppData`(`messageIdText`: kotlin.String, `data`: kotlin.ByteArray, `nowMillis`: kotlin.Long)
+    
+    /**
      * Ставит аватар своего канала; `None` — убирает. Сетевой вызов.
      *
      * # Errors
@@ -5673,6 +5740,17 @@ public interface MessengerInterface {
      * [`FfiError::Core`] — vault закрыт либо чтение не удалось.
      */
     fun `vaultFiles`(`limit`: kotlin.UInt, `nowMillis`: kotlin.Long): List<FfiVaultFile>
+    
+    /**
+     * Открывает мини-приложение из кнопки под сообщением бота: адрес и
+     * данные запуска, подписанные ключом этого устройства. Без сети.
+     *
+     * # Errors
+     *
+     * [`FfiError::InvalidArgument`] — идентификатор не разбирается;
+     * [`FfiError::Core`] — кнопки нет либо это не мини-приложение.
+     */
+    fun `webAppLaunch`(`messageIdText`: kotlin.String, `row`: kotlin.UInt, `column`: kotlin.UInt, `nowMillis`: kotlin.Long): FfiWebAppLaunch
     
     companion object
 }
@@ -6093,6 +6171,27 @@ open class Messenger: Disposable, AutoCloseable, MessengerInterface
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.INSTANCE.uniffi_gasapp_fn_method_messenger_bot_list(
         it, FfiConverterLong.lower(`nowMillis`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Строка токена бота, пока он ждёт (новый бот или перенос) и токен
+     * действует. Без сети.
+     *
+     * # Errors
+     *
+     * [`FfiError::Core`] — это не имя бота либо чтение не удалось.
+     */
+    @Throws(FfiException::class)override fun `botToken`(`username`: kotlin.String, `nowMillis`: kotlin.Long): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    callWithPointer {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_method_messenger_bot_token(
+        it, FfiConverterString.lower(`username`),FfiConverterLong.lower(`nowMillis`),_status)
 }
     }
     )
@@ -8880,6 +8979,28 @@ open class Messenger: Disposable, AutoCloseable, MessengerInterface
 
     
     /**
+     * Данные мини-приложения боту (`GasApp.WebApp.sendData`): сквозным
+     * шифрованием, как нажатие кнопки. Сетевой вызов.
+     *
+     * # Errors
+     *
+     * [`FfiError::InvalidArgument`] — идентификатор не разбирается;
+     * [`FfiError::Core`] — данных больше 4 КиБ, мини-приложения под
+     * сообщением нет либо сеть недоступна.
+     */
+    @Throws(FfiException::class)override fun `sendWebAppData`(`messageIdText`: kotlin.String, `data`: kotlin.ByteArray, `nowMillis`: kotlin.Long)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_method_messenger_send_web_app_data(
+        it, FfiConverterString.lower(`messageIdText`),FfiConverterByteArray.lower(`data`),FfiConverterLong.lower(`nowMillis`),_status)
+}
+    }
+    
+    
+
+    
+    /**
      * Ставит аватар своего канала; `None` — убирает. Сетевой вызов.
      *
      * # Errors
@@ -9601,6 +9722,28 @@ open class Messenger: Disposable, AutoCloseable, MessengerInterface
     
 
     
+    /**
+     * Открывает мини-приложение из кнопки под сообщением бота: адрес и
+     * данные запуска, подписанные ключом этого устройства. Без сети.
+     *
+     * # Errors
+     *
+     * [`FfiError::InvalidArgument`] — идентификатор не разбирается;
+     * [`FfiError::Core`] — кнопки нет либо это не мини-приложение.
+     */
+    @Throws(FfiException::class)override fun `webAppLaunch`(`messageIdText`: kotlin.String, `row`: kotlin.UInt, `column`: kotlin.UInt, `nowMillis`: kotlin.Long): FfiWebAppLaunch {
+            return FfiConverterTypeFfiWebAppLaunch.lift(
+    callWithPointer {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_method_messenger_web_app_launch(
+        it, FfiConverterString.lower(`messageIdText`),FfiConverterUInt.lower(`row`),FfiConverterUInt.lower(`column`),FfiConverterLong.lower(`nowMillis`),_status)
+}
+    }
+    )
+    }
+    
+
+    
 
     
     companion object {
@@ -10185,9 +10328,18 @@ data class FfiBot (
      */
     var `pending`: kotlin.Boolean, 
     /**
-     * Сколько секунд ещё действует токен ждущего бота.
+     * Сколько секунд ещё действует токен ждущего бота либо токен
+     * переноса.
      */
-    var `expiresInSecs`: kotlin.Long?
+    var `expiresInSecs`: kotlin.Long?, 
+    /**
+     * Подключённому боту выдан токен переноса на новую машину.
+     */
+    var `transferring`: kotlin.Boolean, 
+    /**
+     * Строку токена можно показать снова (`bot_token`).
+     */
+    var `tokenSaved`: kotlin.Boolean
 ) {
     
     companion object
@@ -10202,19 +10354,25 @@ public object FfiConverterTypeFfiBot: FfiConverterRustBuffer<FfiBot> {
             FfiConverterString.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterOptionalLong.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
     override fun allocationSize(value: FfiBot) = (
             FfiConverterString.allocationSize(value.`username`) +
             FfiConverterBoolean.allocationSize(value.`pending`) +
-            FfiConverterOptionalLong.allocationSize(value.`expiresInSecs`)
+            FfiConverterOptionalLong.allocationSize(value.`expiresInSecs`) +
+            FfiConverterBoolean.allocationSize(value.`transferring`) +
+            FfiConverterBoolean.allocationSize(value.`tokenSaved`)
     )
 
     override fun write(value: FfiBot, buf: ByteBuffer) {
             FfiConverterString.write(value.`username`, buf)
             FfiConverterBoolean.write(value.`pending`, buf)
             FfiConverterOptionalLong.write(value.`expiresInSecs`, buf)
+            FfiConverterBoolean.write(value.`transferring`, buf)
+            FfiConverterBoolean.write(value.`tokenSaved`, buf)
     }
 }
 
@@ -11425,7 +11583,11 @@ data class FfiMessageButton (
     /**
      * Кнопка открывает ссылку, а не отправляет данные автору.
      */
-    var `isLink`: kotlin.Boolean
+    var `isLink`: kotlin.Boolean, 
+    /**
+     * Кнопка открывает мини-приложение внутри GasApp (`web_app_launch`).
+     */
+    var `isWebApp`: kotlin.Boolean
 ) {
     
     companion object
@@ -11439,17 +11601,20 @@ public object FfiConverterTypeFfiMessageButton: FfiConverterRustBuffer<FfiMessag
         return FfiMessageButton(
             FfiConverterString.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
     override fun allocationSize(value: FfiMessageButton) = (
             FfiConverterString.allocationSize(value.`label`) +
-            FfiConverterBoolean.allocationSize(value.`isLink`)
+            FfiConverterBoolean.allocationSize(value.`isLink`) +
+            FfiConverterBoolean.allocationSize(value.`isWebApp`)
     )
 
     override fun write(value: FfiMessageButton, buf: ByteBuffer) {
             FfiConverterString.write(value.`label`, buf)
             FfiConverterBoolean.write(value.`isLink`, buf)
+            FfiConverterBoolean.write(value.`isWebApp`, buf)
     }
 }
 
@@ -12327,6 +12492,54 @@ public object FfiConverterTypeFfiTorStatus: FfiConverterRustBuffer<FfiTorStatus>
 
 
 /**
+ * Вход Tor для сайтов мини-приложений ([`open_tor_web_port`]).
+ */
+data class FfiTorWebPort (
+    /**
+     * Порт SOCKS5 на 127.0.0.1.
+     */
+    var `port`: kotlin.UShort, 
+    /**
+     * Логин SOCKS5; пусто — вход без пароля.
+     */
+    var `username`: kotlin.String?, 
+    /**
+     * Пароль SOCKS5.
+     */
+    var `password`: kotlin.String?
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiTorWebPort: FfiConverterRustBuffer<FfiTorWebPort> {
+    override fun read(buf: ByteBuffer): FfiTorWebPort {
+        return FfiTorWebPort(
+            FfiConverterUShort.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiTorWebPort) = (
+            FfiConverterUShort.allocationSize(value.`port`) +
+            FfiConverterOptionalString.allocationSize(value.`username`) +
+            FfiConverterOptionalString.allocationSize(value.`password`)
+    )
+
+    override fun write(value: FfiTorWebPort, buf: ByteBuffer) {
+            FfiConverterUShort.write(value.`port`, buf)
+            FfiConverterOptionalString.write(value.`username`, buf)
+            FfiConverterOptionalString.write(value.`password`, buf)
+    }
+}
+
+
+
+/**
  * Файл в vault.
  */
 data class FfiVaultFile (
@@ -12383,6 +12596,55 @@ public object FfiConverterTypeFfiVaultFile: FfiConverterRustBuffer<FfiVaultFile>
             FfiConverterLong.write(value.`size`, buf)
             FfiConverterLong.write(value.`createdAtMillis`, buf)
             FfiConverterString.write(value.`location`, buf)
+    }
+}
+
+
+
+/**
+ * Запуск мини-приложения (`web_app_launch`).
+ */
+data class FfiWebAppLaunch (
+    /**
+     * Адрес сайта из кнопки бота (`https://…`).
+     */
+    var `url`: kotlin.String, 
+    /**
+     * Данные запуска для страницы (`GasApp.WebApp.initData`): подписаны
+     * ключом этого устройства, бот проверяет их сам.
+     */
+    var `initData`: kotlin.String, 
+    /**
+     * Имя бота.
+     */
+    var `botUsername`: kotlin.String
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiWebAppLaunch: FfiConverterRustBuffer<FfiWebAppLaunch> {
+    override fun read(buf: ByteBuffer): FfiWebAppLaunch {
+        return FfiWebAppLaunch(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiWebAppLaunch) = (
+            FfiConverterString.allocationSize(value.`url`) +
+            FfiConverterString.allocationSize(value.`initData`) +
+            FfiConverterString.allocationSize(value.`botUsername`)
+    )
+
+    override fun write(value: FfiWebAppLaunch, buf: ByteBuffer) {
+            FfiConverterString.write(value.`url`, buf)
+            FfiConverterString.write(value.`initData`, buf)
+            FfiConverterString.write(value.`botUsername`, buf)
     }
 }
 
@@ -14467,6 +14729,17 @@ public object FfiConverterSequenceSequenceTypeFfiMessageButton: FfiConverterRust
     
 
         /**
+         * Закрывает вход Tor для сайтов: мини-приложение закрыто.
+         */ fun `closeTorWebPort`()
+        = 
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_func_close_tor_web_port(
+        _status)
+}
+    
+    
+
+        /**
          * Вычисляет отпечаток identity-ключа.
          *
          * Отпечаток — то, что превращается в safety number и сверяется
@@ -14894,6 +15167,28 @@ public object FfiConverterSequenceSequenceTypeFfiMessageButton: FfiConverterRust
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_gasapp_fn_func_is_channel_link(
         FfiConverterString.lower(`text`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Открывает вход Tor для сайтов мини-приложений: любой публичный адрес
+         * на порту 443, у каждого сайта своя цепочка. `password` — с паролем
+         * SOCKS5 (iOS); без пароля (WebView Android его не умеет) вход открыт
+         * любому приложению устройства — держать его следует, только пока
+         * мини-приложение на экране ([`close_tor_web_port`]).
+         *
+         * # Errors
+         *
+         * [`FfiError::Core`] — Tor не запущен ([`GasAppError::Network`]) либо
+         * слушатель не поднялся.
+         */
+    @Throws(FfiException::class) fun `openTorWebPort`(`password`: kotlin.Boolean): FfiTorWebPort {
+            return FfiConverterTypeFfiTorWebPort.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_func_open_tor_web_port(
+        FfiConverterBoolean.lower(`password`),_status)
 }
     )
     }

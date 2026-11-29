@@ -1190,7 +1190,7 @@ class ChatActivity : AppCompatActivity() {
                         .also { attachmentCache[id] = it }
 
                 // Кнопки ядро отдаёт только под сообщениями собеседника.
-                val buttons = entry.buttons.map { row -> row.map { MessageButton(it.label, it.isLink) } }
+                val buttons = entry.buttons.map { row -> row.map { MessageButton(it.label, it.isLink, it.isWebApp) } }
 
                 message.toItem(attached.preview, buttons)
             }.let { items ->
@@ -1384,6 +1384,23 @@ class ChatActivity : AppCompatActivity() {
      * кнопке написал собеседник, и за ней может стоять что угодно.
      */
     private fun pressButton(message: MessageItem, row: Int, column: Int) {
+        // Мини-приложение — внутри GasApp, с подписанными данными запуска.
+        if (message.buttons.getOrNull(row)?.getOrNull(column)?.isWebApp == true) {
+            lifecycleScope.launch {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        Core.messenger().webAppLaunch(message.messageId, row.toUInt(), column.toUInt(), System.currentTimeMillis())
+                    }
+                }
+                    .onSuccess { launch ->
+                        WebAppActivity.open(this@ChatActivity, launch.url, launch.initData, launch.botUsername, message.messageId)
+                    }
+                    .onFailure {
+                        GasAppToast.show(this@ChatActivity, R.string.web_app_failed_title, GasAppToast.Tone.Error)
+                    }
+            }
+            return
+        }
         lifecycleScope.launch {
             val pressed = withContext(Dispatchers.IO) {
                 runCatching {

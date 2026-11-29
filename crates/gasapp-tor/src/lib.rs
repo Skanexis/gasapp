@@ -183,8 +183,28 @@ pub struct EmbeddedTor {
     bridges: Vec<String>,
     /// Логин и пароль SOCKS5 моста.
     socks_credentials: (String, String),
+    /// Клиент Tor — для входа сайтов ([`EmbeddedTor::open_web_port`]).
+    client: Arc<TorClient<tor_rtcompat::PreferredRuntime>>,
+    /// Открытый вход для сайтов мини-приложений.
+    web: std::sync::Mutex<Option<WebSession>>,
     /// `Option` — чтобы [`Drop`] мог остановить рантайм с таймаутом.
     runtime: Option<Runtime>,
+}
+
+/// Открытый вход для сайтов мини-приложений.
+struct WebSession {
+    port: WebPort,
+    task: tokio::task::JoinHandle<()>,
+}
+
+/// Вход для сайтов мини-приложений ([`EmbeddedTor::open_web_port`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebPort {
+    /// Порт SOCKS5 на 127.0.0.1.
+    pub port: u16,
+    /// Логин и пароль SOCKS5; `None` — вход без пароля (`WebView` Android
+    /// не умеет пароль прокси).
+    pub credentials: Option<(String, String)>,
 }
 
 impl Drop for EmbeddedTor {
@@ -324,7 +344,7 @@ impl EmbeddedTor {
         runtime.spawn(bridge::serve(
             isolated_listener,
             Arc::new(Arti {
-                client,
+                client: Arc::clone(&client),
                 isolated: true,
                 warm: Some(warm),
             }),
@@ -338,8 +358,68 @@ impl EmbeddedTor {
             status,
             bridges: settings.bridges,
             socks_credentials: (username, password),
+            client,
+            web: std::sync::Mutex::new(None),
             runtime: Some(runtime),
         })
+    }
+
+    /// Открывает вход для сайтов мини-приложений: SOCKS5 на 127.0.0.1,
+    /// любой публичный адрес на порту 443 ([`Allowlist::web`]), у каждого
+    /// сайта своя цепочка Tor (сайты не свяжут посетителя по выходному
+    /// узлу). Уже открыт — тот же.
+    ///
+    /// `password` — вход с паролем (iOS умеет пароль прокси у `WebView`).
+    /// Без пароля вход доступен любому приложению устройства, поэтому
+    /// держать его открытым следует, только пока мини-приложение на экране
+    /// ([`EmbeddedTor::close_web_port`]).
+    ///
+    /// # Errors
+    ///
+    /// [`TorError::Runtime`] — слушатель не поднялся.
+    pub fn open_web_port(&self, password: bool) -> Result<WebPort, TorError> {
+        let mut slot = self.web.lock().map_err(|_| TorError::Runtime)?;
+        if let Some(session) = slot.as_ref() {
+            if session.port.credentials.is_some() == password && !session.task.is_finished() {
+                return Ok(session.port.clone());
+            }
+        }
+        if let Some(previous) = slot.take() {
+            previous.task.abort();
+        }
+        let runtime = self.runtime.as_ref().ok_or(TorError::Runtime)?;
+        let listener = runtime
+            .block_on(TcpListener::bind((Ipv4Addr::LOCALHOST, 0)))
+            .map_err(|_| TorError::Runtime)?;
+        let port = listener.local_addr().map_err(|_| TorError::Runtime)?.port();
+        let credentials = password.then(|| (random_token(), random_token()));
+        let check = credentials
+            .as_ref()
+            .map(|(user, pass)| Arc::new(socks::Credentials::new(user, pass)));
+        let task = runtime.spawn(bridge::serve(
+            listener,
+            Arc::new(WebArti {
+                client: Arc::clone(&self.client),
+                isolation: std::sync::Mutex::new(std::collections::HashMap::new()),
+            }),
+            Arc::new(Allowlist::web()),
+            check,
+        ));
+        let opened = WebPort { port, credentials };
+        *slot = Some(WebSession {
+            port: opened.clone(),
+            task,
+        });
+        Ok(opened)
+    }
+
+    /// Закрывает вход для сайтов: новые соединения не принимаются.
+    pub fn close_web_port(&self) {
+        if let Ok(mut slot) = self.web.lock() {
+            if let Some(session) = slot.take() {
+                session.task.abort();
+            }
+        }
     }
 
     /// Порт моста на 127.0.0.1.
@@ -707,6 +787,46 @@ impl<R: tor_rtcompat::Runtime> Connector for Arti<R> {
                 .await
                 .map_err(|error| {
                     tracing::debug!(kind = ?error.kind(), "tor connect failed");
+                    io::Error::new(
+                        io::ErrorKind::ConnectionRefused,
+                        "tor: destination unreachable",
+                    )
+                })
+        }
+    }
+}
+
+/// Соединитель входа для сайтов: у каждого сайта (хоста) своя изоляция
+/// Arti, то есть своя цепочка, на всё время, пока вход открыт. Страница
+/// одного сайта делает много соединений — им одна цепочка; разные сайты
+/// по выходному узлу посетителя не свяжут.
+struct WebArti<R: tor_rtcompat::Runtime> {
+    client: Arc<TorClient<R>>,
+    isolation: std::sync::Mutex<std::collections::HashMap<String, IsolationToken>>,
+}
+
+impl<R: tor_rtcompat::Runtime> Connector for WebArti<R> {
+    type Stream = DataStream;
+
+    fn connect(&self, target: &Target) -> impl Future<Output = io::Result<DataStream>> + Send {
+        let client = Arc::clone(&self.client);
+        let host = target.host.to_ascii_lowercase();
+        let token = self.isolation.lock().map_or_else(
+            |_| IsolationToken::new(),
+            |mut map| *map.entry(host.clone()).or_insert_with(IsolationToken::new),
+        );
+        let mut prefs = StreamPrefs::new();
+        prefs.set_isolation(token);
+        if host.rsplit('.').next() == Some("onion") {
+            prefs.connect_to_onion_services(BoolOrAuto::Explicit(true));
+        }
+        let port = target.port;
+        async move {
+            client
+                .connect_with_prefs((host, port), &prefs)
+                .await
+                .map_err(|error| {
+                    tracing::debug!(kind = ?error.kind(), "tor web connect failed");
                     io::Error::new(
                         io::ErrorKind::ConnectionRefused,
                         "tor: destination unreachable",

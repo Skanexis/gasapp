@@ -9592,6 +9592,104 @@ fn the_owner_can_recover_epoch_keys_from_the_signing_key() {
 //  Кнопки под сообщениями
 // ---------------------------------------------------------------------------
 
+/// 🔐 Мини-приложение: данные запуска подписаны ключом человека и
+/// проверяются ботом без сервера — только для своего сайта, свежие и
+/// неподделанные; данные страницы доходят боту, и только к сообщению с
+/// мини-приложением.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn a_web_app_knows_who_opened_it_and_sends_data_back() {
+    use gasapp_protocol::keyboard::{Button, ButtonAction, Keyboard};
+
+    let dir = tempfile::tempdir().expect("каталог");
+    let server = FakeServer::new();
+    let (bot, human) = author_and_reader(&server, &dir);
+    human
+        .add_contact_from_link(&bot.own_contact_link().expect("ссылка"), now())
+        .expect("контакт");
+    bot.add_contact_from_link(&human.own_contact_link().expect("ссылка"), now())
+        .expect("контакт");
+    let bot_device = bot.own_device_id().expect("устройство").expect("есть");
+    let human_device = human.own_device_id().expect("устройство").expect("есть");
+
+    let app = "https://shop.example.org/start?ref=1";
+    let id = bot
+        .send_message("reader", "Магазин", now(), &mut OsRng)
+        .expect("сообщение");
+    bot.send_keyboard(
+        "reader",
+        &id,
+        &Keyboard {
+            rows: vec![vec![Button {
+                label: "Открыть".to_owned(),
+                action: ButtonAction::WebApp(app.to_owned()),
+            }]],
+        },
+        now(),
+        &mut OsRng,
+    )
+    .expect("кнопки");
+    let plain = bot
+        .send_message("reader", "Без кнопок", now(), &mut OsRng)
+        .expect("сообщение");
+    human.receive_messages(&human_device, now()).expect("приём");
+
+    let launch = human
+        .web_app_launch(&id, 0, 0, now(), &mut OsRng)
+        .expect("запуск");
+    assert_eq!(launch.url, app);
+    assert_eq!(launch.bot_username, "author");
+
+    // Бот узнаёт, кто открыл, — по подписи, без сервера.
+    let before = server.state.borrow().requests.len();
+    let user = bot
+        .verify_web_app_data(&launch.init_data, "https://shop.example.org", now())
+        .expect("проверка");
+    assert_eq!(server.state.borrow().requests.len(), before);
+    assert_eq!(user.username, "reader");
+    assert_eq!(user.message_id, id);
+
+    // Чужой сайт, просроченная строка, правка и подмена ключа — отказ.
+    assert!(matches!(
+        bot.verify_web_app_data(&launch.init_data, "https://evil.example.org", now()),
+        Err(GasAppError::InvalidSignature)
+    ));
+    let later = Timestamp::from_millis(now().as_millis() + 2 * 24 * 60 * 60 * 1000);
+    assert!(matches!(
+        bot.verify_web_app_data(&launch.init_data, "https://shop.example.org", later),
+        Err(GasAppError::InvalidSignature)
+    ));
+    let renamed = launch.init_data.replace("user=reader", "user=author");
+    assert!(bot
+        .verify_web_app_data(&renamed, "https://shop.example.org", now())
+        .is_err());
+    // Строку проверяет только тот бот, которому она выписана.
+    assert!(human
+        .verify_web_app_data(&launch.init_data, "https://shop.example.org", now())
+        .is_err());
+
+    // Данные страницы — боту, событием мини-приложения.
+    human
+        .send_web_app_data(&id, b"order:42", now(), &mut OsRng)
+        .expect("данные");
+    assert_eq!(bot.receive_messages(&bot_device, now()).expect("приём"), 0);
+    let taken = bot.take_button_callbacks().expect("данные");
+    assert_eq!(taken.len(), 1);
+    assert!(taken[0].web_app);
+    assert_eq!(taken[0].data, b"order:42");
+    assert_eq!(taken[0].message_id, id);
+
+    // Под сообщением без мини-приложения — нельзя.
+    assert!(matches!(
+        human.send_web_app_data(&plain, b"x", now(), &mut OsRng),
+        Err(GasAppError::SessionNotFound)
+    ));
+    assert!(matches!(
+        human.web_app_launch(&plain, 0, 0, now(), &mut OsRng),
+        Err(GasAppError::SessionNotFound)
+    ));
+}
+
 /// Кнопки прикладываются к своему сообщению, показываются собеседнику,
 /// а нажатие возвращается автору — и только с предложенными данными.
 #[test]

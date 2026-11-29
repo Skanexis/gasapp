@@ -53,8 +53,13 @@ pub struct FfiBot {
     /// Программа бота ещё не запущена с токеном: бот — пока только
     /// занятое имя. Новую строку даёт `create_bot` под то же имя.
     pub pending: bool,
-    /// Сколько секунд ещё действует токен ждущего бота.
+    /// Сколько секунд ещё действует токен ждущего бота либо токен
+    /// переноса.
     pub expires_in_secs: Option<i64>,
+    /// Подключённому боту выдан токен переноса на новую машину.
+    pub transferring: bool,
+    /// Строку токена можно показать снова (`bot_token`).
+    pub token_saved: bool,
 }
 
 impl From<BotInfo> for FfiBot {
@@ -63,6 +68,8 @@ impl From<BotInfo> for FfiBot {
             username: bot.username,
             pending: bot.pending,
             expires_in_secs: bot.expires_in_secs,
+            transferring: bot.transferring,
+            token_saved: bot.token_saved,
         }
     }
 }
@@ -1090,6 +1097,17 @@ impl Messenger {
         let client = self.client()?;
 
         guard(|| client.create_bot(&username, Timestamp::from_millis(now_millis)))
+    }
+
+    /// Строка токена бота, пока он ждёт (новый бот или перенос) и токен
+    /// действует. Без сети.
+    ///
+    /// # Errors
+    ///
+    /// [`FfiError::Core`] — это не имя бота либо чтение не удалось.
+    pub fn bot_token(&self, username: String, now_millis: i64) -> Result<Option<String>, FfiError> {
+        let client = self.reader()?;
+        guard(|| client.bot_token(&username, Timestamp::from_millis(now_millis)))
     }
 
     /// Имена своих ботов. Сетевой вызов.

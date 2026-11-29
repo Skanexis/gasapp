@@ -36,8 +36,23 @@ pub struct Bot {
     pub account_id: Option<Uuid>,
     /// Имя бота.
     pub username: String,
-    /// Сколько секунд ещё действует невыкупленный токен.
+    /// Сколько секунд ещё действует невыкупленный токен: нового бота
+    /// либо переноса подключённого ([`Bot::transferring`]).
     pub expires_in: Option<i64>,
+    /// Подключённому боту выдан токен переноса: по нему программа бота
+    /// заведёт новые ключи, а прежняя машина бота отключится.
+    pub transferring: bool,
+}
+
+/// Регистрация по токену ([`register_bot`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Registered {
+    /// Аккаунт бота.
+    pub account_id: Uuid,
+    /// Новое устройство бота.
+    pub device_id: Uuid,
+    /// Устройства прежней машины — при переносе; их сокеты закрываются.
+    pub previous_devices: Vec<Uuid>,
 }
 
 /// Имя бота: каноничное и на `bot`.
@@ -102,26 +117,35 @@ pub async fn issue_token(
         .execute(&mut *tx)
         .await?;
 
+    // Имя уже за аккаунтом: годится, только если это свой бот — тогда
+    // токен переносит его на новую машину (новые ключи, прежняя машина
+    // отключается). Чужое имя — занято.
+    let (taken, own_bot): (bool, bool) = sqlx::query_as(
+        "SELECT EXISTS (SELECT 1 FROM accounts WHERE username = $2),
+                EXISTS (SELECT 1 FROM accounts a JOIN bots b ON b.account_id = a.account_id
+                         WHERE a.username = $2 AND b.owner_id = $1)",
+    )
+    .bind(owner_id)
+    .bind(username)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    if taken && !own_bot {
+        return Err(RepoError::UsernameTaken);
+    }
+
+    // Токен переноса места не занимает: бот уже посчитан.
     let held: i64 = sqlx::query_scalar(
         "SELECT (SELECT count(*) FROM bots WHERE owner_id = $1)
-              + (SELECT count(*) FROM bot_tokens WHERE owner_id = $1)",
+              + (SELECT count(*) FROM bot_tokens t WHERE t.owner_id = $1
+                   AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.username = t.username))",
     )
     .bind(owner_id)
     .fetch_one(&mut *tx)
     .await?;
 
-    if held >= MAX_BOTS_PER_OWNER {
+    if !own_bot && held >= MAX_BOTS_PER_OWNER {
         return Err(RepoError::QuotaExceeded);
-    }
-
-    let taken: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM accounts WHERE username = $1)")
-            .bind(username)
-            .fetch_one(&mut *tx)
-            .await?;
-
-    if taken {
-        return Err(RepoError::UsernameTaken);
     }
 
     let inserted = sqlx::query(
@@ -206,7 +230,7 @@ pub async fn register_bot(
     device_identity: &[u8],
     pq_identity: &[u8],
     identity_binding: &[u8],
-) -> Result<(Uuid, Uuid), RepoError> {
+) -> Result<Registered, RepoError> {
     let mut tx: Transaction<'_, Postgres> = pool.begin().await?;
 
     let owner_id: Option<Uuid> = sqlx::query_scalar(
@@ -222,6 +246,50 @@ pub async fn register_bot(
     let Some(owner_id) = owner_id else {
         return Err(RepoError::NotFound);
     };
+
+    // Перенос: имя — у своего бота этого владельца. Ключи заменяются тем
+    // же путём, что при восстановлении аккаунта (`repo::rebind_in`):
+    // прежние устройства удаляются, версия листа в журнале ключей растёт —
+    // собеседники увидят смену ключа бота, а не подмену.
+    let existing: Option<Uuid> = sqlx::query_scalar(
+        "SELECT a.account_id FROM accounts a JOIN bots b ON b.account_id = a.account_id
+          WHERE a.username = $1 AND b.owner_id = $2",
+    )
+    .bind(username)
+    .bind(owner_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    if let Some(account_id) = existing {
+        let previous_devices: Vec<Uuid> =
+            sqlx::query_scalar("SELECT device_id FROM devices WHERE account_id = $1")
+                .bind(account_id)
+                .fetch_all(&mut *tx)
+                .await?;
+        let now_millis: i64 = sqlx::query_scalar(
+            "SELECT (EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        let device_id = crate::repo::rebind_in(
+            &mut tx,
+            account_id,
+            crate::repo::Rebind {
+                identity_key,
+                device_identity_key: device_identity,
+                pq_identity_key: pq_identity,
+                identity_binding,
+                issued_at_millis: now_millis,
+            },
+        )
+        .await?;
+        tx.commit().await?;
+        return Ok(Registered {
+            account_id,
+            device_id,
+            previous_devices,
+        });
+    }
 
     let identity_taken: bool =
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM accounts WHERE identity_key = $1)")
@@ -270,7 +338,11 @@ pub async fn register_bot(
 
     tx.commit().await?;
 
-    Ok((account_id, device_id))
+    Ok(Registered {
+        account_id,
+        device_id,
+        previous_devices: Vec::new(),
+    })
 }
 
 /// Боты владельца, по имени, — вместе с теми, чей токен выдан, но ещё
@@ -281,8 +353,13 @@ pub async fn register_bot(
 ///
 /// [`RepoError::Database`] — сбой базы.
 pub async fn list_bots(pool: &PgPool, owner_id: Uuid) -> Result<Vec<Bot>, RepoError> {
+    // Подключённый бот с токеном переноса — одна строка, с остатком срока
+    // токена; ждущий — по токену, у которого аккаунта ещё нет.
     let rows: Vec<(Option<Uuid>, String, Option<i64>)> = sqlx::query_as(
-        "SELECT a.account_id, a.username, NULL::bigint
+        "SELECT a.account_id, a.username,
+                (SELECT GREATEST(0, CEIL(EXTRACT(EPOCH FROM t.expires_at - now())))::bigint
+                   FROM bot_tokens t
+                  WHERE t.owner_id = $1 AND t.username = a.username AND t.expires_at > now())
            FROM bots b JOIN accounts a ON a.account_id = b.account_id
           WHERE b.owner_id = $1
          UNION ALL
@@ -290,6 +367,7 @@ pub async fn list_bots(pool: &PgPool, owner_id: Uuid) -> Result<Vec<Bot>, RepoEr
                 GREATEST(0, CEIL(EXTRACT(EPOCH FROM t.expires_at - now())))::bigint
            FROM bot_tokens t
           WHERE t.owner_id = $1 AND t.expires_at > now()
+            AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.username = t.username)
           ORDER BY 2",
     )
     .bind(owner_id)
@@ -299,6 +377,7 @@ pub async fn list_bots(pool: &PgPool, owner_id: Uuid) -> Result<Vec<Bot>, RepoEr
     Ok(rows
         .into_iter()
         .map(|(account_id, username, expires_in)| Bot {
+            transferring: account_id.is_some() && expires_in.is_some(),
             account_id,
             username,
             expires_in,

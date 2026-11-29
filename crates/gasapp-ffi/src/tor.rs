@@ -330,3 +330,56 @@ mod tests {
         }
     }
 }
+
+/// Вход Tor для сайтов мини-приложений ([`open_tor_web_port`]).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiTorWebPort {
+    /// Порт SOCKS5 на 127.0.0.1.
+    pub port: u16,
+    /// Логин SOCKS5; пусто — вход без пароля.
+    pub username: Option<String>,
+    /// Пароль SOCKS5.
+    pub password: Option<String>,
+}
+
+/// Открывает вход Tor для сайтов мини-приложений: любой публичный адрес
+/// на порту 443, у каждого сайта своя цепочка. `password` — с паролем
+/// SOCKS5 (iOS); без пароля (WebView Android его не умеет) вход открыт
+/// любому приложению устройства — держать его следует, только пока
+/// мини-приложение на экране ([`close_tor_web_port`]).
+///
+/// # Errors
+///
+/// [`FfiError::Core`] — Tor не запущен ([`GasAppError::Network`]) либо
+/// слушатель не поднялся.
+#[uniffi::export]
+pub fn open_tor_web_port(password: bool) -> Result<FfiTorWebPort, FfiError> {
+    catch_unwind(AssertUnwindSafe(|| {
+        let slot = TOR.lock().map_err(|_| FfiError::Panic)?;
+        let tor = slot.as_ref().ok_or(FfiError::Core(GasAppError::Network))?;
+        let web = tor
+            .open_web_port(password)
+            .map_err(|_| FfiError::Core(GasAppError::Network))?;
+        let (username, password) = web
+            .credentials
+            .map_or((None, None), |(user, pass)| (Some(user), Some(pass)));
+        Ok(FfiTorWebPort {
+            port: web.port,
+            username,
+            password,
+        })
+    }))
+    .unwrap_or(Err(FfiError::Panic))
+}
+
+/// Закрывает вход Tor для сайтов: мини-приложение закрыто.
+#[uniffi::export]
+pub fn close_tor_web_port() {
+    let _ = catch_unwind(|| {
+        if let Ok(slot) = TOR.lock() {
+            if let Some(tor) = slot.as_ref() {
+                tor.close_web_port();
+            }
+        }
+    });
+}

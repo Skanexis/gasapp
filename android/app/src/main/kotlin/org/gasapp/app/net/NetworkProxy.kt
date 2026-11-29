@@ -125,6 +125,34 @@ object NetworkProxy {
     val viaEmbeddedTor: Boolean
         get() = tor
 
+    /** Как пустить сайт мини-приложения ([webRoute]). */
+    sealed class WebRoute {
+        /** Напрямую: сайт видит адрес устройства. */
+        object Direct : WebRoute()
+
+        /** Через встроенный Tor (свой вход для сайтов). */
+        object Tor : WebRoute()
+
+        /** Через SOCKS5 человека. */
+        data class Socks(val host: String, val port: Int) : WebRoute()
+
+        /** 🔐 Сеть закрыта — сайт не открывать. */
+        object Blocked : WebRoute()
+    }
+
+    /**
+     * Маршрут сайта мини-приложения — тот же, что у переписки: выбран Tor —
+     * через Tor, свой прокси — через него. Сеть закрыта — закрыт и сайт.
+     */
+    fun webRoute(): WebRoute = when (val current = state) {
+        is State.Direct -> WebRoute.Direct
+        is State.Embedded -> WebRoute.Tor
+        is State.Through -> (current.proxy.address() as? java.net.InetSocketAddress)
+            ?.let { WebRoute.Socks(it.hostString, it.port) }
+            ?: WebRoute.Blocked
+        is State.Blocked -> WebRoute.Blocked
+    }
+
     /**
      * Прокси для очередного соединения.
      *

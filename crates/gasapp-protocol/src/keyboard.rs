@@ -9,7 +9,11 @@
 //!   (до 64 байт) отдельным служебным сообщением; в переписке оно не
 //!   показывается;
 //! * **со ссылкой** — нажатие открывает ссылку у нажавшего. Автору
-//!   сообщения ничего не уходит.
+//!   сообщения ничего не уходит;
+//! * **мини-приложение** — нажатие открывает сайт внутри приложения
+//!   (`web_app`). Страница узнаёт, кто её открыл, по подписи его ключом
+//!   и может отправить автору сообщения данные
+//!   ([`crate::content::Content::WebAppData`]).
 //!
 //! Клавиатура едет внутри обычного сквозного шифрования переписки:
 //! сервер не видит ни подписей кнопок, ни данных, ни нажатий.
@@ -38,12 +42,16 @@ pub const MAX_DATA_BYTES: usize = 64;
 /// Предел ссылки кнопки, в байтах.
 pub const MAX_URL_BYTES: usize = 512;
 
+/// Предел данных, которые мини-приложение отправляет автору кнопки.
+pub const MAX_WEB_APP_DATA_BYTES: usize = 4096;
+
 /// Предел клавиатуры в закодированном виде.
 pub const MAX_KEYBOARD_BYTES: usize = 8 * 1024;
 
 const VERSION: u8 = 1;
 const ACTION_CALLBACK: u8 = 1;
 const ACTION_URL: u8 = 2;
+const ACTION_WEB_APP: u8 = 3;
 
 /// Что делает нажатие.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +60,8 @@ pub enum ButtonAction {
     Callback(Vec<u8>),
     /// Открыть ссылку (`https://…`) у нажавшего.
     Url(String),
+    /// Открыть мини-приложение (`https://…`) внутри GasApp.
+    WebApp(String),
 }
 
 /// Кнопка.
@@ -97,7 +107,7 @@ fn validate(button: &Button) -> Result<()> {
         // в адресе выдают чужой сайт за знакомый (`аpple.com` с
         // кириллической «а»). Международное имя пишется в виде `xn--…` —
         // так человек видит, что оно не латинское.
-        ButtonAction::Url(url) => {
+        ButtonAction::Url(url) | ButtonAction::WebApp(url) => {
             url.len() <= MAX_URL_BYTES
                 && url.starts_with("https://")
                 && url.len() > "https://".len()
@@ -135,6 +145,16 @@ impl Keyboard {
             .any(|button| matches!(&button.action, ButtonAction::Callback(known) if known == data))
     }
 
+    /// Есть ли в клавиатуре мини-приложение: только тогда автор принимает
+    /// от собеседника данные мини-приложения к этому сообщению.
+    #[must_use]
+    pub fn has_web_app(&self) -> bool {
+        self.rows
+            .iter()
+            .flatten()
+            .any(|button| matches!(button.action, ButtonAction::WebApp(_)))
+    }
+
     /// Кодирует клавиатуру.
     ///
     /// # Errors
@@ -164,6 +184,7 @@ impl Keyboard {
                 let (kind, payload) = match &button.action {
                     ButtonAction::Callback(data) => (ACTION_CALLBACK, data.as_slice()),
                     ButtonAction::Url(url) => (ACTION_URL, url.as_bytes()),
+                    ButtonAction::WebApp(url) => (ACTION_WEB_APP, url.as_bytes()),
                 };
 
                 put_block(&mut out, button.label.as_bytes())?;
@@ -217,6 +238,9 @@ impl Keyboard {
                     action: match kind {
                         ACTION_CALLBACK => ButtonAction::Callback(payload),
                         ACTION_URL => ButtonAction::Url(
+                            String::from_utf8(payload).map_err(|_| GasAppError::Malformed)?,
+                        ),
+                        ACTION_WEB_APP => ButtonAction::WebApp(
                             String::from_utf8(payload).map_err(|_| GasAppError::Malformed)?,
                         ),
                         _ => return Err(GasAppError::Malformed),
@@ -286,6 +310,46 @@ mod tests {
         Button {
             label: label.to_owned(),
             action: ButtonAction::Url(url.to_owned()),
+        }
+    }
+
+    fn app(label: &str, url: &str) -> Button {
+        Button {
+            label: label.to_owned(),
+            action: ButtonAction::WebApp(url.to_owned()),
+        }
+    }
+
+    /// Мини-приложение: кодируется и разбирается, ссылка — по тем же
+    /// правилам, что у кнопки-ссылки.
+    #[test]
+    fn a_web_app_button_round_trips_and_is_checked() {
+        let keyboard = Keyboard {
+            rows: vec![vec![app("Открыть", "https://app.example.org/start?x=1")]],
+        };
+        let bytes = keyboard.to_bytes().unwrap();
+        let back = Keyboard::from_bytes(&bytes).unwrap();
+        assert_eq!(back, keyboard);
+        assert!(back.has_web_app());
+        assert!(!Keyboard {
+            rows: vec![vec![link("Сайт", "https://example.org")]],
+        }
+        .has_web_app());
+
+        for bad in [
+            "http://app.example.org",
+            "javascript:alert(1)",
+            "https://аpp.example.org",
+            "https://bank.example@evil.example/",
+        ] {
+            assert!(
+                Keyboard {
+                    rows: vec![vec![app("x", bad)]],
+                }
+                .to_bytes()
+                .is_err(),
+                "{bad}"
+            );
         }
     }
 

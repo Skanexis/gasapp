@@ -214,9 +214,11 @@ impl<T: Transport> Runtime<T> {
 
         // Нажатия кнопок под сообщениями бота. Ядро принимает только
         // те, чьи данные бот сам предложил.
+        // Данные мини-приложений — тем же путём: ядро принимает их, только
+        // если под этим сообщением бот предложил мини-приложение.
         for press in self.client.take_button_callbacks().unwrap_or_default() {
             events.push(json!({
-                "event": "callback",
+                "event": if press.web_app { "web_app_data" } else { "callback" },
                 "chat_id": press.chat_id.to_string(),
                 "from": names.get(&press.chat_id),
                 "message_id": press.message_id.to_string(),
@@ -319,6 +321,24 @@ impl<T: Transport> Runtime<T> {
                 "device_id": client.own_device_id()?,
                 "contact_link": client.own_contact_link()?,
             })),
+
+            // 🔐 Кто открыл мини-приложение: данные запуска подписаны
+            // ключом человека, ключ сверяется с тем, что бот знает из
+            // переписки. Без сети и без доверия серверу.
+            "verifyWebAppData" => {
+                let user = client.verify_web_app_data(
+                    text(params, "init_data")?,
+                    text(params, "origin")?,
+                    now,
+                )?;
+
+                Ok(json!({
+                    "username": user.username,
+                    "chat_id": user.chat_id.to_string(),
+                    "message_id": user.message_id.to_string(),
+                    "auth_date": user.auth_date,
+                }))
+            }
 
             // --- Переписка ---------------------------------------------------
             "addContact" => {
@@ -601,7 +621,8 @@ fn number(params: &Map<String, Value>, name: &str) -> Result<u64> {
 }
 
 /// Клавиатура из JSON: список рядов, в ряду — кнопки
-/// `{"text": …, "data": …}` либо `{"text": …, "url": …}`.
+/// `{"text": …, "data": …}`, `{"text": …, "url": …}` либо
+/// `{"text": …, "web_app": "https://…"}` (мини-приложение).
 fn keyboard_of(value: &Value) -> Result<Keyboard> {
     let rows = value
         .as_array()
@@ -613,9 +634,12 @@ fn keyboard_of(value: &Value) -> Result<Keyboard> {
                 .iter()
                 .map(|button| {
                     let field = |name: &str| button.get(name).and_then(Value::as_str);
-                    let action = match (field("data"), field("url")) {
-                        (Some(data), None) => ButtonAction::Callback(data.as_bytes().to_vec()),
-                        (None, Some(url)) => ButtonAction::Url(url.to_owned()),
+                    let action = match (field("data"), field("url"), field("web_app")) {
+                        (Some(data), None, None) => {
+                            ButtonAction::Callback(data.as_bytes().to_vec())
+                        }
+                        (None, Some(url), None) => ButtonAction::Url(url.to_owned()),
+                        (None, None, Some(url)) => ButtonAction::WebApp(url.to_owned()),
                         _ => return Err(GasAppError::Malformed),
                     };
 

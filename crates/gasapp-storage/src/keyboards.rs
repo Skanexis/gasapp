@@ -38,6 +38,8 @@ pub struct StoredCallback {
     pub chat_id: ChatId,
     /// Сообщение, под которым нажали.
     pub message_id: MessageId,
+    /// Данные мини-приложения (`web_app`), а не нажатие кнопки с данными.
+    pub web_app: bool,
     /// Данные кнопки.
     pub data: Vec<u8>,
     /// Когда нажатие получено.
@@ -187,13 +189,14 @@ impl Storage {
 
         connection
             .execute(
-                "INSERT INTO button_callbacks (chat_id, message_id, data, received_at)
-                 VALUES (?, ?, ?, ?)",
+                "INSERT INTO button_callbacks (chat_id, message_id, data, received_at, kind)
+                 VALUES (?, ?, ?, ?, ?)",
                 params![
                     callback.chat_id.as_bytes().as_slice(),
                     callback.message_id.as_bytes().as_slice(),
                     callback.data,
-                    callback.received_at.as_millis()
+                    callback.received_at.as_millis(),
+                    i64::from(callback.web_app)
                 ],
             )
             .map_err(storage_error)?;
@@ -210,17 +213,23 @@ impl Storage {
         let connection = self.connection.lock().map_err(|_| GasAppError::Storage)?;
         let transaction = crate::scope::Scope::begin(&connection).map_err(storage_error)?;
 
-        let rows: Vec<(Vec<u8>, Vec<u8>, Vec<u8>, i64)> = {
+        let rows: Vec<(Vec<u8>, Vec<u8>, Vec<u8>, i64, i64)> = {
             let mut statement = transaction
                 .prepare_cached(
-                    "SELECT chat_id, message_id, data, received_at
+                    "SELECT chat_id, message_id, data, received_at, kind
                        FROM button_callbacks ORDER BY id",
                 )
                 .map_err(storage_error)?;
 
             let rows = statement
                 .query_map([], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
                 })
                 .map_err(storage_error)?
                 .collect::<rusqlite::Result<Vec<_>>>()
@@ -235,10 +244,11 @@ impl Storage {
         transaction.commit().map_err(storage_error)?;
 
         rows.into_iter()
-            .map(|(chat, message, data, received_at)| {
+            .map(|(chat, message, data, received_at, kind)| {
                 Ok(StoredCallback {
                     chat_id: chat_from(&chat)?,
                     message_id: message_from(&message)?,
+                    web_app: kind == 1,
                     data,
                     received_at: Timestamp::from_millis(received_at),
                 })
@@ -324,6 +334,7 @@ mod tests {
         let press = |data: &[u8], at: i64| StoredCallback {
             chat_id: chat,
             message_id: MessageId::generate(),
+            web_app: at == 2,
             data: data.to_vec(),
             received_at: Timestamp::from_millis(at),
         };
@@ -335,6 +346,8 @@ mod tests {
         assert_eq!(taken.len(), 2);
         assert_eq!(taken[0].data, b"first");
         assert_eq!(taken[1].data, b"second");
+        assert!(!taken[0].web_app);
+        assert!(taken[1].web_app);
         assert!(storage.take_button_callbacks().unwrap().is_empty());
     }
 }

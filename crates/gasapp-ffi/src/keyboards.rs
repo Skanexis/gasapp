@@ -21,6 +21,20 @@ pub struct FfiMessageButton {
     pub label: String,
     /// Кнопка открывает ссылку, а не отправляет данные автору.
     pub is_link: bool,
+    /// Кнопка открывает мини-приложение внутри GasApp (`web_app_launch`).
+    pub is_web_app: bool,
+}
+
+/// Запуск мини-приложения (`web_app_launch`).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiWebAppLaunch {
+    /// Адрес сайта из кнопки бота (`https://…`).
+    pub url: String,
+    /// Данные запуска для страницы (`GasApp.WebApp.initData`): подписаны
+    /// ключом этого устройства, бот проверяет их сам.
+    pub init_data: String,
+    /// Имя бота.
+    pub bot_username: String,
 }
 
 /// Сообщение переписки для экрана: само сообщение, описания вложений и
@@ -46,6 +60,10 @@ fn button_rows(keyboard: gasapp_protocol::keyboard::Keyboard) -> Vec<Vec<FfiMess
                     is_link: matches!(
                         button.action,
                         gasapp_protocol::keyboard::ButtonAction::Url(_)
+                    ),
+                    is_web_app: matches!(
+                        button.action,
+                        gasapp_protocol::keyboard::ButtonAction::WebApp(_)
                     ),
                 })
                 .collect()
@@ -117,11 +135,73 @@ impl Messenger {
                                     button.action,
                                     gasapp_protocol::keyboard::ButtonAction::Url(_)
                                 ),
+                                is_web_app: matches!(
+                                    button.action,
+                                    gasapp_protocol::keyboard::ButtonAction::WebApp(_)
+                                ),
                             })
                             .collect()
                     })
                     .collect()
             })
+        })
+    }
+
+    /// Открывает мини-приложение из кнопки под сообщением бота: адрес и
+    /// данные запуска, подписанные ключом этого устройства. Без сети.
+    ///
+    /// # Errors
+    ///
+    /// [`FfiError::InvalidArgument`] — идентификатор не разбирается;
+    /// [`FfiError::Core`] — кнопки нет либо это не мини-приложение.
+    pub fn web_app_launch(
+        &self,
+        message_id_text: String,
+        row: u32,
+        column: u32,
+        now_millis: i64,
+    ) -> Result<FfiWebAppLaunch, FfiError> {
+        let id = message_id(&message_id_text)?;
+        let client = self.client()?;
+        let launch = guard(|| {
+            client.web_app_launch(
+                &id,
+                row,
+                column,
+                Timestamp::from_millis(now_millis),
+                &mut rand_core::OsRng,
+            )
+        })?;
+        Ok(FfiWebAppLaunch {
+            url: launch.url,
+            init_data: launch.init_data,
+            bot_username: launch.bot_username,
+        })
+    }
+
+    /// Данные мини-приложения боту (`GasApp.WebApp.sendData`): сквозным
+    /// шифрованием, как нажатие кнопки. Сетевой вызов.
+    ///
+    /// # Errors
+    ///
+    /// [`FfiError::InvalidArgument`] — идентификатор не разбирается;
+    /// [`FfiError::Core`] — данных больше 4 КиБ, мини-приложения под
+    /// сообщением нет либо сеть недоступна.
+    pub fn send_web_app_data(
+        &self,
+        message_id_text: String,
+        data: Vec<u8>,
+        now_millis: i64,
+    ) -> Result<(), FfiError> {
+        let id = message_id(&message_id_text)?;
+        let client = self.client()?;
+        guard(|| {
+            client.send_web_app_data(
+                &id,
+                &data,
+                Timestamp::from_millis(now_millis),
+                &mut rand_core::OsRng,
+            )
         })
     }
 

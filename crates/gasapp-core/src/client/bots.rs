@@ -42,6 +42,20 @@ pub const BOT_TOKEN_PREFIX: &str = "gasapp-bot:";
 /// Длина токена сервера в шестнадцатеричных знаках.
 const TOKEN_HEX_LEN: usize = 64;
 
+/// Где лежит невыкупленная строка токена бота (настройка, зашифрованная
+/// база): владелец открывает её снова, пока она действует.
+fn token_key(username: &str) -> String {
+    format!("bot_token:{username}")
+}
+
+/// Когда строка токена бота перестаёт действовать, мс.
+fn token_expiry_key(username: &str) -> String {
+    format!("bot_token_until:{username}")
+}
+
+/// Сколько действует токен (как у сервера).
+const TOKEN_TTL_MILLIS: i64 = 3600 * 1000;
+
 /// Бот глазами владельца.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BotInfo {
@@ -51,8 +65,15 @@ pub struct BotInfo {
     /// только как занятое имя. Строку можно взять заново
     /// ([`Client::create_bot`] под то же имя).
     pub pending: bool,
-    /// Сколько секунд ещё действует токен ждущего бота.
+    /// Сколько секунд ещё действует токен ждущего бота либо токен
+    /// переноса.
     pub expires_in_secs: Option<i64>,
+    /// Подключённому боту выдан токен переноса: по нему программа бота
+    /// на новой машине заведёт новые ключи, прежняя отключится.
+    pub transferring: bool,
+    /// Строка токена ещё на этом телефоне — её можно показать снова
+    /// ([`Client::bot_token`]).
+    pub token_saved: bool,
 }
 
 /// Имя бота: каноничное и на `bot`.
@@ -92,10 +113,15 @@ impl<T: Transport> Client<T> {
     /// Берёт у сервера токен под имя будущего бота и возвращает строку
     /// для его программы: `gasapp-bot:<имя>:<токен>`.
     ///
-    /// Токен действует час и годится один раз. На устройстве он не
-    /// сохраняется: строку показывают владельцу, и он сам переносит её
-    /// туда, где будет работать бот. Потерял строку, пока бот ждёт, —
-    /// повторный вызов под то же имя выдаёт новую, прежняя гаснет.
+    /// Токен действует час и годится один раз. Строка хранится в
+    /// зашифрованной базе, пока действует, — владелец открывает её снова
+    /// ([`Client::bot_token`]); использована или истекла — забывается.
+    /// Повторный вызов под то же имя выдаёт новую, прежняя гаснет.
+    ///
+    /// Под имя своего **подключённого** бота — токен переноса: программа
+    /// бота на новой машине заведёт по нему новые ключи, прежняя машина
+    /// отключится (у собеседников — смена ключа бота, назначения
+    /// администратором каналов надо повторить).
     ///
     /// # Errors
     ///
@@ -125,7 +151,41 @@ impl<T: Transport> Client<T> {
             return Err(GasAppError::Malformed);
         }
 
-        Ok(format!("{BOT_TOKEN_PREFIX}{username}:{}", issued.token))
+        let line = format!("{BOT_TOKEN_PREFIX}{username}:{}", issued.token);
+        self.storage
+            .set_setting_text(&token_key(&username), &line)?;
+        self.storage.set_setting_int(
+            &token_expiry_key(&username),
+            now.as_millis().saturating_add(
+                issued
+                    .expires_in
+                    .clamp(0, 3600)
+                    .saturating_mul(1000)
+                    .min(TOKEN_TTL_MILLIS),
+            ),
+        )?;
+        Ok(line)
+    }
+
+    /// Строка токена бота, если она ещё действует и не использована. Без
+    /// сети (использование видно по [`Client::bot_list`]).
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Storage`] — чтение не удалось.
+    pub fn bot_token(&self, username: &str, now: Timestamp) -> Result<Option<String>> {
+        let username = bot_username(username)?;
+        let until = self.storage.setting_int(&token_expiry_key(&username), 0)?;
+        if until <= now.as_millis() {
+            self.forget_bot_token(&username)?;
+            return Ok(None);
+        }
+        self.storage.setting_text(&token_key(&username))
+    }
+
+    fn forget_bot_token(&self, username: &str) -> Result<()> {
+        self.storage.delete_setting_text(&token_key(username))?;
+        self.storage.set_setting_int(&token_expiry_key(username), 0)
     }
 
     /// Имена своих ботов — и тех, что ждут запуска программы. Сетевой
@@ -151,23 +211,38 @@ impl<T: Transport> Client<T> {
     pub fn bot_list(&self, now: Timestamp) -> Result<Vec<BotInfo>> {
         let (device_id, identity) = self.own_device()?;
 
-        Ok(self
+        let bots: Vec<BotInfo> = self
             .api
             .bots(&device_id, &DeviceSigner::new(&identity, now))?
             .into_iter()
             // 🔐 Имя от сервера попадает в интерфейс только каноничным.
             .filter_map(|bot| {
+                let waiting = bot.pending || bot.transferring;
                 Some(BotInfo {
                     username: bot_username(&bot.username).ok()?,
                     pending: bot.pending,
-                    expires_in_secs: bot
-                        .pending
+                    expires_in_secs: waiting
                         .then_some(bot.expires_in)
                         .flatten()
                         .map(|secs| secs.clamp(0, 3600)),
+                    transferring: bot.transferring && !bot.pending,
+                    token_saved: false,
                 })
             })
-            .collect())
+            .collect();
+
+        // Строка токена живёт, пока токен ждёт: использован (бот подключён
+        // и не переносится) — забывается.
+        bots.into_iter()
+            .map(|mut bot| {
+                if bot.pending || bot.transferring {
+                    bot.token_saved = self.bot_token(&bot.username, now)?.is_some();
+                } else {
+                    self.forget_bot_token(&bot.username)?;
+                }
+                Ok(bot)
+            })
+            .collect()
     }
 
     /// Удаляет своего бота вместе с его аккаунтом: бот исчезает из
@@ -184,9 +259,12 @@ impl<T: Transport> Client<T> {
 
         self.api.delete_bot(
             &device_id,
-            &BotNameRequest { username },
+            &BotNameRequest {
+                username: username.clone(),
+            },
             &DeviceSigner::new(&identity, now),
-        )
+        )?;
+        self.forget_bot_token(&username)
     }
 
     /// Регистрирует бота по строке от владельца. Вызывает программа
