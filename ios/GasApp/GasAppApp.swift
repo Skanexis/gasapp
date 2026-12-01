@@ -64,8 +64,14 @@ struct RootView: View {
         // Ссылки на контакт: Universal Link https://gasapp.eu/add/#… и
         // схема gasapp://contact/… (кнопка на странице сайта).
         .onOpenURL { model.openURL($0) }
-        .onAppear { PrivacyShield.shared.start() }
+        .onAppear {
+            PrivacyShield.shared.start()
+            // До входа — тоже: экран PIN и регистрация не снимаются.
+            ScreenshotGuard.shared.refresh()
+        }
         .onChange(of: isCaptured) { _, _ in PrivacyShield.shared.refresh() }
+        // Новые окна (шторка, системные) — под защиту.
+        .onChange(of: model.phase) { _, _ in ScreenshotGuard.shared.refresh() }
         .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
             if let url = activity.webpageURL { model.openURL(url) }
         }

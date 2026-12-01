@@ -88,6 +88,11 @@ class ContactByUsernameAndQrTest {
                 "android.permission.RECORD_AUDIO",
                 // Добавляет androidx.biometric: вход по отпечатку на старых версиях.
                 "android.permission.USE_FINGERPRINT",
+                // 🔐 Прятать чужие накрывающие окна над GasApp и
+                // предупреждать о записи экрана (SecureWindow). Обычные
+                // разрешения: ничего не открывают, только защищают.
+                "android.permission.HIDE_OVERLAY_WINDOWS",
+                "android.permission.DETECT_SCREEN_RECORDING",
             ),
             requested - setOf("android.permission.USE_BIOMETRIC"),
         )

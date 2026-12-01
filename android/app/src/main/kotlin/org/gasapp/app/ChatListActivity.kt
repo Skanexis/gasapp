@@ -49,6 +49,9 @@ import uniffi.gasapp.FfiChatRequest
  * инструментальными тестами уже сейчас — верстать вслепую под
  * несуществующий источник значило бы закреплять догадки о его форме.
  */
+/** Предупреждение о читающих экран службах уже показано в этом запуске. */
+private var readersWarned = false
+
 class ChatListActivity : AppCompatActivity() {
 
     private lateinit var adapter: ChatListAdapter
@@ -266,8 +269,29 @@ class ChatListActivity : AppCompatActivity() {
         adapter.clear()
     }
 
+    /**
+     * 🔐 До Android 14 службы специальных возможностей читают окна
+     * GasApp. Включённая незнакомая служба — предупреждение раз за запуск
+     * (шпионские программы и ИИ-агенты работают именно так).
+     */
+    private fun warnAboutScreenReaders() {
+        if (readersWarned || !org.gasapp.app.core.ScreenReaders.servicesSeeGasApp) return
+        val services = org.gasapp.app.core.ScreenReaders.accessibilityServices(this)
+        if (services.isEmpty()) return
+        readersWarned = true
+        org.gasapp.app.components.GasAppDialog(this)
+            .title(R.string.readers_warning_title)
+            .message(getString(R.string.readers_warning_body, services.joinToString(", ")))
+            .secondary(R.string.action_close)
+            .primary(R.string.readers_warning_open, org.gasapp.app.components.GasAppDialog.Tone.Danger) {
+                runCatching { startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+            }
+            .show()
+    }
+
     override fun onStart() {
         super.onStart()
+        warnAboutScreenReaders()
         // Приложение открыто: уведомление «есть новое» больше не нужно.
         NotifySetup.onAppOpened(this)
 

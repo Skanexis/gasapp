@@ -117,6 +117,9 @@ class WebAppActivity : AppCompatActivity() {
         header.addView(titles, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         root.addView(header)
 
+        // 🔐 Остатки прошлого окна (процесс убит до onDestroy) — до загрузки.
+        forgetSiteData(this)
+
         val frame = FrameLayout(this)
         web = WebView(this).apply {
             setBackgroundColor(ContextCompat.getColor(context, R.color.bg_base))
@@ -129,6 +132,10 @@ class WebAppActivity : AppCompatActivity() {
             settings.mediaPlaybackRequiresUserGesture = true
             settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
             settings.safeBrowsingEnabled = false
+            // 🔐 Страницы не кешируются на диск: кеш WebView — открытые
+            // файлы в каталоге приложения, переживающие закрытие окна.
+            settings.cacheMode = android.webkit.WebSettings.LOAD_NO_CACHE
+            settings.setGeolocationEnabled(false)
             webViewClient = Client()
         }
         frame.addView(web, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -256,11 +263,13 @@ class WebAppActivity : AppCompatActivity() {
     override fun onDestroy() {
         if (::web.isInitialized) {
             web.stopLoading()
+            web.clearCache(true)
+            web.clearHistory()
+            web.clearFormData()
             web.destroy()
         }
-        // 🔐 Куки и хранилище сайтов — только на время окна.
-        CookieManager.getInstance().removeAllCookies(null)
-        WebStorage.getInstance().deleteAllData()
+        // 🔐 Куки, хранилище и кеш сайтов — только на время окна.
+        forgetSiteData(this)
         if (proxied && WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
             ProxyController.getInstance().clearProxyOverride(ContextCompat.getMainExecutor(this)) {}
         }
@@ -276,6 +285,26 @@ class WebAppActivity : AppCompatActivity() {
 
         /** Предел данных `sendData` (как у ядра). */
         private const val MAX_DATA_BYTES = 4096
+
+        /**
+         * 🔐 Стирает всё, что WebView оставил о сайтах: куки, хранилище,
+         * базы форм и дисковый кеш. Вызывается при открытии и закрытии
+         * окна и при стирании аккаунта.
+         */
+        fun forgetSiteData(context: Context) {
+            runCatching {
+                CookieManager.getInstance().removeAllCookies(null)
+                CookieManager.getInstance().flush()
+            }
+            runCatching { WebStorage.getInstance().deleteAllData() }
+            runCatching {
+                android.webkit.WebViewDatabase.getInstance(context).clearHttpAuthUsernamePassword()
+            }
+            runCatching {
+                java.io.File(context.cacheDir, "WebView").deleteRecursively()
+                java.io.File(context.cacheDir, "org.chromium.android_webview").deleteRecursively()
+            }
+        }
 
         fun open(context: Context, url: String, initData: String, bot: String, messageId: String) {
             context.startActivity(

@@ -23,6 +23,20 @@ struct BotsScreen: View {
     @State private var deleting: String?
     /// Подключённый бот, которого просят перенести, — ждёт подтверждения.
     @State private var moving: String?
+    /// 🔐 Действие с токеном ждёт PIN: показать строку или выдать перенос.
+    @State private var pinFor: PinAction?
+    @Environment(AppModel.self) private var model
+
+    enum PinAction: Identifiable {
+        case show(FfiBot)
+        case move(String)
+        var id: String {
+            switch self {
+            case let .show(bot): "show:" + bot.username
+            case let .move(name): "move:" + name
+            }
+        }
+    }
     @State private var working = false
     @FocusState private var nameFocused: Bool
 
@@ -129,10 +143,15 @@ struct BotsScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await load(refresh: true) }
         .sheet(item: $token) { token in BotTokenSheet(token: token) }
+        // 🔐 С токеном переноса тот, кому достался разблокированный телефон,
+        // увёл бы бота на свою машину — поэтому сначала PIN.
+        .sheet(item: $pinFor) { action in
+            PinConfirmSheet(title: L10n.t("Токен бота", "Bot token", "Token del bot")) { pin in passPin(action, pin) }
+        }
         .alert(L10n.t("Перенести @\(moving ?? "") на новую машину?", "Move @\(moving ?? "") to a new machine?", "Spostare @\(moving ?? "") su una nuova macchina?"),
                isPresented: Binding(get: { moving != nil }, set: { if !$0 { moving = nil } })) {
             Button(L10n.t("Получить токен переноса", "Get a transfer token", "Ottieni il token di trasferimento")) {
-                if let moving { create(moving, transfer: true) }
+                if let moving { pinFor = .move(moving) }
                 moving = nil
             }
             Button(L10n.t("Отмена", "Cancel", "Annulla"), role: .cancel) { moving = nil }
@@ -188,7 +207,7 @@ struct BotsScreen: View {
     @ViewBuilder
     private func botActions(_ bot: FfiBot) -> some View {
         if bot.tokenSaved {
-            Button { showToken(bot) } label: {
+            Button { pinFor = .show(bot) } label: {
                 Label(L10n.t("Показать токен", "Show token", "Mostra token"), systemImage: "eye")
             }
         }
@@ -214,6 +233,22 @@ struct BotsScreen: View {
         return L10n.t("Переносится · токен ещё \(minutes) мин",
                       "Moving · token valid \(minutes) min",
                       "In trasferimento · token valido \(minutes) min")
+    }
+
+    private func passPin(_ action: PinAction, _ pin: [UInt8]) {
+        Task {
+            switch await Reauth.verify(pin: pin) {
+            case .ok:
+                switch action {
+                case let .show(bot): showToken(bot)
+                case let .move(name): create(name, transfer: true)
+                }
+            case .wiped:
+                model.didWipe()
+            case let .refused(text):
+                error = text
+            }
+        }
     }
 
     /// Строка токена — из зашифрованной базы этого телефона, без сети.

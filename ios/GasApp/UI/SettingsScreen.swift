@@ -20,6 +20,7 @@ struct SettingsScreen: View {
     @State private var askPinForBiometric = false
     @State private var autoLock = AppModel.autoLockSeconds
     @State private var presence = false
+    @State private var blockScreenshots = ScreenshotGuard.shared.enabled
     @State private var presenceLoaded = false
     /// Общий таймер исчезающих сообщений, секунды (0 — выключен).
     @State private var defaultTimer: UInt32 = 0
@@ -245,6 +246,22 @@ struct SettingsScreen: View {
                                    detail: L10n.t("Для всех чатов. В чате можно поставить своё",
                                                   "For all chats. A chat can have its own",
                                                   "Per tutte le chat. Una chat può avere il suo"))
+                    }
+                    Toggle(isOn: Binding(
+                        get: { blockScreenshots },
+                        set: { value in
+                            blockScreenshots = value
+                            ScreenshotGuard.shared.setEnabled(value)
+                            if let messenger = try? CoreStore.shared.current() {
+                                Task { _ = try? await Background.run { try messenger.setSettingBool(key: ScreenshotGuard.settingKey, enabled: value) } }
+                            }
+                        }
+                    )) {
+                        SettingRow(icon: "eye.slash.fill", color: .indigo,
+                                   title: L10n.t("Запрет снимков экрана", "Block screenshots", "Blocca screenshot"),
+                                   detail: L10n.t("Скриншоты, запись экрана и ИИ-ассистенты видят пустой экран",
+                                                  "Screenshots, screen recording and AI assistants see a blank screen",
+                                                  "Screenshot, registrazione e assistenti IA vedono uno schermo vuoto"))
                     }
                     Toggle(isOn: $presence) {
                         SettingRow(icon: "eye.fill", color: .teal, title: L10n.t("Показывать, что я в сети", "Show when I’m online", "Mostra quando sono online"))

@@ -718,6 +718,7 @@
     <string name="reauth_recovery">Ключ восстановления</string>
     <string name="reauth_delete_account">Удаление аккаунта</string>
     <string name="reauth_weaken">Отключение защиты</string>
+    <string name="reauth_bot_token">Токен бота</string>
     <string name="reauth_network">Подключение без Tor</string>
     <string name="recovery_wrong_key">Это не ключ ваших копий. Введите записанный ключ восстановления или создайте новый.</string>
     <string name="onboarding_error_pin_simple">Слишком простой PIN: такие пробуют первыми. Выберите другой.</string>
@@ -1135,4 +1136,13 @@
     <string name="appoint_admin_done">@%1$s — администратор</string>
     <string name="appoint_admin_unconfirmed">Ключ собеседника не сверен. Напишите ему или сверьте код безопасности — и назначьте снова.</string>
     <string name="media_files">Медиа и файлы</string>
+    <string name="screen_recording_warning">Экран записывается. Включите «Запрет снимков» в разделе «Приватность», чтобы переписка не попала в запись.</string>
+    <string name="security_check_readers">Никто не читает экран</string>
+    <string name="security_check_readers_hint">Может читать переписку: %1$s. Так работают шпионские программы и ИИ-агенты, «управляющие телефоном». Выключите незнакомое.</string>
+    <string name="security_check_readers_hint_hidden">Может читать экран других приложений: %1$s. От GasApp оно скрыто (Android 14+), но незнакомое лучше выключить.</string>
+    <string name="security_check_keyboard">Системная клавиатура</string>
+    <string name="security_check_keyboard_hint">Всё, что вы набираете, проходит через клавиатуру «%1$s». Не доверяете ей — переключитесь на системную клавиатуру телефона.</string>
+    <string name="readers_warning_title">Приложение может читать переписку</string>
+    <string name="readers_warning_body">%1$s может читать то, что на экране, — и переписку GasApp (эта версия Android не умеет её скрыть). Так работают шпионские программы и ИИ-агенты. Если вы не включали это сами — выключите.</string>
+    <string name="readers_warning_open">Открыть настройки</string>
 </resources>

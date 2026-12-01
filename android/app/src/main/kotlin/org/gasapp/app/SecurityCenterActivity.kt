@@ -281,6 +281,12 @@ class SecurityCenterActivity : AppCompatActivity() {
                 fix = { openSystemSecuritySettings() },
             ),
 
+            // 🔐 Кто может читать экран и набор в обход приложения:
+            // службы специальных возможностей (шпионские программы,
+            // ИИ-агенты) и сторонняя клавиатура (см. ScreenReaders).
+            readersCheck(),
+            keyboardCheck(),
+
             // ⚠️ Признаки root. Проверка эвристическая, и её
             // отрицательный ответ ничего не гарантирует — так и
             // написано в подписи строки.
@@ -302,6 +308,39 @@ class SecurityCenterActivity : AppCompatActivity() {
             // 🔐 Подпись APK (RESILIENCE-2.1): пересобранная копия
             // подписана чужим ключом.
             signatureCheck(attestation),
+        )
+    }
+
+    private fun readersCheck(): Check {
+        val services = org.gasapp.app.core.ScreenReaders.accessibilityServices(this)
+        return Check(
+            label = R.string.security_check_readers,
+            passed = services.isEmpty(),
+            detail = services.takeIf { it.isNotEmpty() }?.let {
+                getString(
+                    if (org.gasapp.app.core.ScreenReaders.servicesSeeGasApp) {
+                        R.string.security_check_readers_hint
+                    } else {
+                        R.string.security_check_readers_hint_hidden
+                    },
+                    it.joinToString(", "),
+                )
+            },
+            fix = {
+                runCatching { startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+            },
+        )
+    }
+
+    private fun keyboardCheck(): Check {
+        val keyboard = org.gasapp.app.core.ScreenReaders.thirdPartyKeyboard(this)
+        return Check(
+            label = R.string.security_check_keyboard,
+            passed = keyboard == null,
+            detail = keyboard?.let { getString(R.string.security_check_keyboard_hint, it) },
+            fix = {
+                runCatching { startActivity(android.content.Intent(android.provider.Settings.ACTION_INPUT_METHOD_SETTINGS)) }
+            },
         )
     }
 

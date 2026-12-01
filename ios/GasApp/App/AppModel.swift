@@ -102,6 +102,8 @@ final class AppModel {
     /// После успешного PIN или регистрации.
     func didUnlock() {
         phase = .unlocked
+        // 🔐 Запрет снимков — по настройке из базы (по умолчанию включён).
+        ScreenshotGuard.shared.load()
         // Токен пушей подписывается ключом устройства — он доступен
         // только сейчас, при открытой базе.
         Push.shared.sync()
@@ -130,6 +132,7 @@ final class AppModel {
         // блокировки.
         AttachmentCache.shared.clear()
         ChatCache.shared.clear()
+        PhotoStore.shared.clear()
         // 🔐 Голосовое: запись стирается, проигрыватель замолкает — запертое
         // приложение не пишет и не играет (аудит 2026-11-28).
         VoiceRecorder.shared.discard()
@@ -142,6 +145,7 @@ final class AppModel {
     func didWipe() {
         AttachmentCache.shared.clear()
         ChatCache.shared.clear()
+        PhotoStore.shared.clear()
         VoiceRecorder.shared.discard()
         VoicePlayer.shared.stop()
         Inbox.shared.stop()

@@ -76,6 +76,34 @@ import org.gasapp.app.BuildConfig
  * поэтому, в отличие от фильтра касаний, мера стоит на всех экранах.
  *
  * ⚠️ На Android 13 и ниже такой пометки нет, и защиты тоже.
+ *
+ * # ИИ-ассистенты, автозаполнение, «умные» функции системы
+ *
+ * 🔐 Кроме пикселей и служб доступности, текст экрана уходит ещё тремя
+ * путями — их закрывает [hideFromSystemReaders] на каждом окне:
+ *
+ * * **Ассистент** («Что на экране», Gemini, Circle to Search) получает
+ *   снимок и дерево элементов. Для окна с `FLAG_SECURE` система не отдаёт
+ *   ни того, ни другого (`AssistStructure`: «secure window … should also
+ *   not copy out its view hierarchy for Assist»). Без флага — отдаёт,
+ *   поэтому настройка «Запрет снимков» включена по умолчанию.
+ * * **Служба автозаполнения** (любой менеджер паролей, в том числе
+ *   поддельный) получает дерево окна при фокусе на поле — с текстом
+ *   переписки вокруг, и `FLAG_SECURE` этого не отменяет. Окно целиком
+ *   исключено из автозаполнения.
+ * * **Захват содержимого** (Android 11+: системная «интеллектуальная»
+ *   служба, локальные ИИ-функции) — окно целиком исключено.
+ *
+ * И **чужие накрывающие окна** (Android 12+) прячутся, пока окно GasApp
+ * на экране: шпионская «плашка» поверх переписки не нарисуется и не
+ * подставит кнопку под палец.
+ *
+ * # Запись экрана
+ *
+ * С `FLAG_SECURE` запись экрана (и скрытая, через MediaProjection), и
+ * трансляция получают чёрный кадр. Если человек выключил запрет снимков,
+ * на Android 15+ приложение предупреждает, когда экран начинают
+ * записывать ([watchRecording]).
  */
 object SecureWindow {
 
@@ -100,7 +128,39 @@ object SecureWindow {
             setSecure(activity)
         } else {
             activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            watchRecording(activity)
         }
+    }
+
+    /**
+     * Запрет снимков выключен — предупредить, когда экран начинают
+     * записывать (Android 15+, `addScreenRecordingCallback`).
+     */
+    private fun watchRecording(activity: Activity) {
+        if (Build.VERSION.SDK_INT < 35) return
+        val owner = activity as? androidx.lifecycle.LifecycleOwner ?: return
+        val manager = activity.windowManager
+        val callback = java.util.function.Consumer<Int> { state ->
+            if (state == WindowManager.SCREEN_RECORDING_STATE_VISIBLE) {
+                org.gasapp.app.components.GasAppToast.show(
+                    activity,
+                    org.gasapp.app.R.string.screen_recording_warning,
+                    org.gasapp.app.components.GasAppToast.Tone.Warning,
+                )
+            }
+        }
+        owner.lifecycle.addObserver(object : androidx.lifecycle.DefaultLifecycleObserver {
+            override fun onStart(owner: androidx.lifecycle.LifecycleOwner) {
+                runCatching {
+                    val now = manager.addScreenRecordingCallback(activity.mainExecutor, callback)
+                    callback.accept(now)
+                }
+            }
+
+            override fun onStop(owner: androidx.lifecycle.LifecycleOwner) {
+                runCatching { manager.removeScreenRecordingCallback(callback) }
+            }
+        })
     }
 
     /**
@@ -130,6 +190,22 @@ object SecureWindow {
     fun hideFromNonToolAccessibility(window: Window?) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             window?.decorView?.setAccessibilityDataSensitive(View.ACCESSIBILITY_DATA_SENSITIVE_YES)
+        }
+        hideFromSystemReaders(window)
+    }
+
+    /**
+     * 🔐 Окно — не для автозаполнения, захвата содержимого и чужих
+     * накрывающих окон (подробности — в описании объекта).
+     */
+    fun hideFromSystemReaders(window: Window?) {
+        val root = window?.decorView ?: return
+        root.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            root.importantForContentCapture = View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching { window.setHideOverlayWindows(true) }
         }
     }
 

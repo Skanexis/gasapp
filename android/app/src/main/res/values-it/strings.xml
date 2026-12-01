@@ -578,6 +578,7 @@ Non hai GasApp? Il link ti mostra dove scaricarla.</string>
     <string name="reauth_recovery">Chiave di recupero</string>
     <string name="reauth_delete_account">Elimina account</string>
     <string name="reauth_weaken">Disattivare una protezione</string>
+    <string name="reauth_bot_token">Token del bot</string>
     <string name="reauth_network">Connetti senza Tor</string>
     <string name="recovery_wrong_key">Questa non è la chiave dei tuoi backup. Inserisci la chiave di recupero che hai scritto o creane una nuova.</string>
     <string name="onboarding_error_pin_simple">Questo PIN è troppo facile da indovinare: PIN come questo vengono provati per primi. Scegline un altro.</string>
@@ -989,4 +990,13 @@ Non hai GasApp? Il link ti mostra dove scaricarla.</string>
     <string name="appoint_admin_done">@%1$s è ora admin</string>
     <string name="appoint_admin_unconfirmed">La chiave del contatto non è verificata. Scrivigli o confronta il numero di sicurezza, poi riprova.</string>
     <string name="media_files">Media e file</string>
+    <string name="screen_recording_warning">Lo schermo è in registrazione. Attiva «Blocca screenshot» in Privacy perché le chat non vengano registrate.</string>
+    <string name="security_check_readers">Nessuna app legge lo schermo</string>
+    <string name="security_check_readers_hint">Può leggere le tue chat: %1$s. Spyware e agenti IA che “controllano il telefono” funzionano così. Disattiva ciò che non riconosci.</string>
+    <string name="security_check_readers_hint_hidden">Può leggere lo schermo di altre app: %1$s. GasApp è nascosta (Android 14+), ma disattiva ciò che non riconosci.</string>
+    <string name="security_check_keyboard">Tastiera di sistema</string>
+    <string name="security_check_keyboard_hint">Tutto ciò che scrivi passa dalla tastiera «%1$s». Se non ti fidi, passa alla tastiera di sistema del telefono.</string>
+    <string name="readers_warning_title">Un’app può leggere le tue chat</string>
+    <string name="readers_warning_body">%1$s può leggere ciò che è sullo schermo, comprese le chat di GasApp (questa versione di Android non può nasconderle). Spyware e agenti IA funzionano così. Se non l’hai attivato tu, disattivalo.</string>
+    <string name="readers_warning_open">Apri impostazioni</string>
 </resources>

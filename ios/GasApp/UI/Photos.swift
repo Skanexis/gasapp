@@ -54,6 +54,16 @@ final class PhotoStore {
         }
     }
 
+    /// 🔐 Забыть всё разобранное — при блокировке и стирании.
+    func clear() {
+        chats = [:]
+        own = nil
+        channels = [:]
+        chatHashes = [:]
+        channelKeys = [:]
+        loadingChannels = []
+    }
+
     /// Отпечаток разобранного фото по чату: не сменилось — не разбирать.
     @ObservationIgnored private var chatHashes: [String: Int] = [:]
 

@@ -673,6 +673,7 @@ No GasApp yet? The link shows where to get it.</string>
     <string name="reauth_recovery">Recovery key</string>
     <string name="reauth_delete_account">Delete account</string>
     <string name="reauth_weaken">Turn off a protection</string>
+    <string name="reauth_bot_token">Bot token</string>
     <string name="reauth_network">Connect without Tor</string>
     <string name="recovery_wrong_key">This is not the key of your backups. Enter the recovery key you wrote down, or create a new one.</string>
     <string name="onboarding_error_pin_simple">This PIN is too easy to guess: such PINs are tried first. Choose another one.</string>
@@ -1082,4 +1083,13 @@ No GasApp yet? The link shows where to get it.</string>
     <string name="appoint_admin_done">@%1$s is now an admin</string>
     <string name="appoint_admin_unconfirmed">This contact’s key isn’t verified. Message them or compare the safety number, then try again.</string>
     <string name="media_files">Media and files</string>
+    <string name="screen_recording_warning">The screen is being recorded. Turn on “Block screenshots” in Privacy so chats are not captured.</string>
+    <string name="security_check_readers">No apps reading the screen</string>
+    <string name="security_check_readers_hint">Can read your chats: %1$s. Spyware and AI agents that “control the phone” work this way. Turn off what you don’t recognise.</string>
+    <string name="security_check_readers_hint_hidden">Can read the screen of other apps: %1$s. GasApp is hidden from them (Android 14+), but turn off what you don’t recognise.</string>
+    <string name="security_check_keyboard">System keyboard</string>
+    <string name="security_check_keyboard_hint">Everything you type passes through the keyboard “%1$s”. If you don’t trust it, switch to the phone’s system keyboard.</string>
+    <string name="readers_warning_title">An app can read your chats</string>
+    <string name="readers_warning_body">%1$s can read what is on the screen, including GasApp chats (this Android version cannot hide them). Spyware and AI agents work this way. If you didn’t turn it on yourself, turn it off.</string>
+    <string name="readers_warning_open">Open settings</string>
 </resources>

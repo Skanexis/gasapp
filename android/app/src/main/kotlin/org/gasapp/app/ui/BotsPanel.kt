@@ -32,6 +32,10 @@ import uniffi.gasapp.FfiException
  * и не использована, — её можно открыть снова. В буфер она уходит через
  * защищённое копирование; диалог с токеном закрыт от снимков экрана.
  *
+ * 🔐 «Показать токен» и перенос — только после PIN ([Reauth]): с токеном
+ * переноса тот, кому достался разблокированный телефон, увёл бы бота на
+ * свою машину, а прежняя отключилась бы.
+ *
  * Новый токен для подключённого бота — **перенос** на новую машину:
  * программа бота заводит новые ключи, прежняя машина отключается, у
  * собеседников меняется ключ бота.
@@ -74,7 +78,9 @@ class BotsPanel(
     private fun showActions(bot: FfiBot) {
         val sheet = GasAppSheet.on(activity, activity.getString(R.string.bots_row, bot.username))
         if (bot.tokenSaved) {
-            sheet.action(activity.getString(R.string.bots_show_token), R.drawable.ic_key) { revealToken(bot) }
+            sheet.action(activity.getString(R.string.bots_show_token), R.drawable.ic_key) {
+                org.gasapp.app.core.Reauth.require(activity, R.string.reauth_bot_token) { revealToken(bot) }
+            }
         }
         if (bot.pending) {
             sheet.action(activity.getString(R.string.bots_new_token), R.drawable.ic_key) { issue(bot.username, transfer = false) }
@@ -144,7 +150,9 @@ class BotsPanel(
             .title(activity.getString(R.string.bots_move_title, bot))
             .message(R.string.bots_move_body)
             .secondary()
-            .primary(R.string.bots_move_action, GasAppDialog.Tone.Danger) { issue(bot, transfer = true) }
+            .primary(R.string.bots_move_action, GasAppDialog.Tone.Danger) {
+                org.gasapp.app.core.Reauth.require(activity, R.string.reauth_bot_token) { issue(bot, transfer = true) }
+            }
             .show()
     }
 

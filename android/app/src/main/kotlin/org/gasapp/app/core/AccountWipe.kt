@@ -90,6 +90,10 @@ object AccountWipe {
 
         runCatching { PinAttempts.forget(context) }
 
+        // 🔐 Следы мини-приложений: куки, хранилище и кеш WebView.
+        runCatching { org.gasapp.app.WebAppActivity.forgetSiteData(context) }
+        runCatching { File(context.dataDir, "app_webview").deleteRecursively() }
+
         // 🔐 Шифроблобы File Vault — в filesDir/vault, каталогом, и прежде
         // списком ниже не покрывались: экран обещал удалить «файлы»,
         // а блобы переживали удаление аккаунта. Они зашифрованы, но
