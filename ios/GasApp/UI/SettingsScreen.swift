@@ -34,7 +34,7 @@ struct SettingsScreen: View {
         case enter, repeatPin
         var id: String { rawValue }
     }
-    @State private var lockOnUsb = true
+    @State private var lockOnUsb = false
     @State private var presenceLoaded = false
     /// Общий таймер исчезающих сообщений, секунды (0 — выключен).
     @State private var defaultTimer: UInt32 = 0
@@ -301,7 +301,9 @@ struct SettingsScreen: View {
                     )) {
                         SettingRow(icon: "cable.connector", color: .teal,
                                    title: L10n.t("Запирать при подключении кабеля", "Lock when a cable is connected", "Blocca quando si collega un cavo"),
-                                   detail: L10n.t("Так подключают криминалистические комплексы; запирает и зарядка", "Forensic tools connect this way; charging locks too", "Gli strumenti forensi si collegano così; blocca anche la ricarica"))
+                                   detail: L10n.t("Так подключают криминалистические комплексы. iOS не отличает компьютер от зарядки — запирает и зарядка",
+                                                  "Forensic tools connect this way. iOS cannot tell a computer from a charger, so charging locks too",
+                                                  "Gli strumenti forensi si collegano così. iOS non distingue un computer da un caricatore: blocca anche la ricarica"))
                     }
                     Toggle(isOn: Binding(get: { maxProtection }, set: { confirmMax = $0 })) {
                         SettingRow(icon: "lock.shield.fill", color: .red,
@@ -559,7 +561,7 @@ struct SettingsScreen: View {
         updateTorStatus()
         presence = (try? await Background.run { try messenger.presenceSharingEnabled() }) ?? false
         lockOnScreenOff = (try? await Background.run { try messenger.settingBool(key: AppModel.lockOnScreenOffKey, fallback: true) }) ?? true
-        lockOnUsb = (try? await Background.run { try messenger.settingBool(key: AppModel.lockOnUsbKey, fallback: true) }) ?? true
+        lockOnUsb = (try? await Background.run { try messenger.settingBool(key: AppModel.lockOnUsbKey, fallback: false) }) ?? false
         defaultTimer = (try? await Background.run { try messenger.defaultDisappearingTimer() }) ?? 0
         presenceLoaded = true
         premium = (try? await Background.run { try messenger.premiumCached() }) ?? false

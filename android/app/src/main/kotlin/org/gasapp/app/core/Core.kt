@@ -254,8 +254,38 @@ object Core {
 
             current.getOrNull()?.let { opened ->
                 retireLegacy(context)
+                settleProtection(context, guarded = TeeKey.isGuarded(context))
                 establishVaultVerifier(opened, pin, salt)
                 return opened
+            }
+
+            // 🔐 Смена «Максимальной защиты» прервана (процесс убит между
+            // перешифровкой и отметкой режима): база — под ключом другого
+            // режима. Пробуется он, отметка выравнивается — иначе верный PIN
+            // выглядел бы неверным и вёл к стиранию.
+            val guarded = TeeKey.isGuarded(context)
+            val otherExists = if (guarded) TeeKey.exists() else TeeKey.guardedExists()
+            if (otherExists) {
+                val other = runCatching {
+                    val response = TeeKey.respond(context, stretched, guarded = !guarded)
+                    try {
+                        deriveStorageKeyTee(stretched, salt, response)
+                    } finally {
+                        response.fill(0)
+                    }
+                }.getOrNull()
+                val reopened = other?.let { otherKey ->
+                    try {
+                        runCatching { open(context, otherKey) }.getOrNull()
+                    } finally {
+                        otherKey.fill(0)
+                    }
+                }
+                if (reopened != null) {
+                    settleProtection(context, guarded = !guarded)
+                    establishVaultVerifier(reopened, pin, salt)
+                    return reopened
+                }
             }
 
             // Новой базы старые схемы не касаются: отказ — настоящий.
@@ -336,28 +366,50 @@ object Core {
                 oldKey.fill(0)
             }
 
-            if (on) TeeKey.createGuarded()
-            val newResponse = TeeKey.respond(context, stretched, guarded = on)
-            val newKey = deriveStorageKeyTee(stretched, salt, newResponse)
-            newResponse.fill(0)
+            // Включение: отметка — до перешифровки, чтобы вход после
+            // прерванной смены спросил подтверждение и смог попробовать оба
+            // ключа (см. [unlock]); не удалось — всё откатывается.
+            if (on) {
+                TeeKey.createGuarded()
+                TeeKey.setGuarded(context, true)
+            }
             try {
-                messenger.rekeyStorage(newKey)
-                openedKey.remember(newKey)
-            } finally {
-                newKey.fill(0)
+                val newResponse = TeeKey.respond(context, stretched, guarded = on)
+                val newKey = deriveStorageKeyTee(stretched, salt, newResponse)
+                newResponse.fill(0)
+                try {
+                    messenger.rekeyStorage(newKey)
+                    openedKey.remember(newKey)
+                } finally {
+                    newKey.fill(0)
+                }
+            } catch (failure: Exception) {
+                if (on) TeeKey.destroyGuarded(context)
+                throw failure
             }
 
             // Ключ в конверте биометрии — прежний: открыть базу он уже не может.
             runCatching { BiometricUnlock.disable(context) }
-            if (on) {
-                TeeKey.setGuarded(context, true)
-                TeeKey.destroyPlain(context)
-            } else {
-                TeeKey.destroyGuarded(context)
-            }
+            // Сначала отметка, потом удаление прежнего ключа: убитый между
+            // ними процесс оставит лишний ключ, а не неоткрываемую базу
+            // (вход пробует оба — см. [unlock]).
+            settleProtection(context, guarded = on)
             return true
         } finally {
             stretched.fill(0)
+        }
+    }
+
+    /** База открылась ключом режима [guarded]: отметка — по нему, ключ другого режима — прочь. */
+    private fun settleProtection(context: Context, guarded: Boolean) {
+        runCatching {
+            if (guarded) {
+                TeeKey.setGuarded(context, true)
+                if (TeeKey.exists()) TeeKey.destroyPlain(context)
+            } else {
+                TeeKey.setGuarded(context, false)
+                if (TeeKey.guardedExists()) TeeKey.destroyGuarded(context)
+            }
         }
     }
 

@@ -124,6 +124,11 @@ def main() -> int:
     check = "--check" in sys.argv
     c = load()
     problems = validate(c)
+    # 🔐 Выпускная сборка — только с закреплённым ключом улик (аудит
+    # 2026-11-28, S-4): без него телефон верит первому ключу от узла.
+    if "--release" in sys.argv and not c.get("EVIDENCE_KEY"):
+        problems.append("EVIDENCE_KEY пуст — выпуск без закреплённого ключа улик запрещён "
+                        "(gasapp-server-admin evidence-public-key, ОБНОВЛЕНИЕ-1.3.md §9)")
     if problems:
         print("release.conf:\n  • " + "\n  • ".join(problems), file=sys.stderr)
         return 1

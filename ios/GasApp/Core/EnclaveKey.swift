@@ -47,6 +47,15 @@ enum EnclaveKey {
     /// ключу. Пароль iPhone снят — ключ уничтожается системой.
     private static let guardedTag = Data("org.gasapp.messenger.storage-key.guarded".utf8)
 
+    /// Есть ли обычный ключ (без подтверждения владельцем).
+    static var plainExists: Bool {
+        #if canImport(Security)
+        return loadKey(tag, reason: nil) != nil
+        #else
+        return testKey != nil
+        #endif
+    }
+
     /// Включена ли «Максимальная защита».
     static var guarded: Bool {
         #if canImport(Security)

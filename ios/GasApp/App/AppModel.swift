@@ -119,12 +119,18 @@ final class AppModel {
             MainActor.assumeIsolated { AppModel.lockIfWanted(Self.lockOnScreenOffKey) }
         })
         UIDevice.current.isBatteryMonitoringEnabled = true
+        Self.lastPlugged = Self.plugged(UIDevice.current.batteryState)
         deviceObservers.append(center.addObserver(
             forName: UIDevice.batteryStateDidChangeNotification, object: nil, queue: .main
         ) { _ in
             MainActor.assumeIsolated {
-                let state = UIDevice.current.batteryState
-                if state == .charging || state == .full { AppModel.lockIfWanted(Self.lockOnUsbKey) }
+                // Только сам момент подключения кабеля: «заряжается ↔
+                // заряжен» у полной батареи — не подключение.
+                let plugged = Self.plugged(UIDevice.current.batteryState)
+                let connected = plugged && !Self.lastPlugged
+                Self.lastPlugged = plugged
+                // На iOS по умолчанию выключено: зарядку от компьютера не отличить.
+                if connected { AppModel.lockIfWanted(Self.lockOnUsbKey, fallback: false) }
             }
         })
     }
@@ -132,10 +138,16 @@ final class AppModel {
     /// Последний созданный экземпляр — для системных уведомлений.
     nonisolated(unsafe) private static weak var current: AppModel?
 
-    private static func lockIfWanted(_ key: String) {
+    nonisolated(unsafe) private static var lastPlugged = false
+
+    private static func plugged(_ state: UIDevice.BatteryState) -> Bool {
+        state == .charging || state == .full
+    }
+
+    private static func lockIfWanted(_ key: String, fallback: Bool = true) {
         guard let model = current, model.phase == .unlocked,
               let messenger = try? CoreStore.shared.current() else { return }
-        if (try? messenger.settingBool(key: key, fallback: true)) ?? true {
+        if (try? messenger.settingBool(key: key, fallback: fallback)) ?? fallback {
             model.lock()
         }
     }

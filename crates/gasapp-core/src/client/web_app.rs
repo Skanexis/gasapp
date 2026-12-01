@@ -75,7 +75,10 @@ fn origin_of(url: &str) -> Result<String> {
         .next()
         .filter(|host| !host.is_empty() && !host.contains('@'))
         .ok_or(GasAppError::Malformed)?;
-    Ok(format!("https://{}", host.to_ascii_lowercase()))
+    let host = host.to_ascii_lowercase();
+    // Порт по умолчанию источник не называет.
+    let host = host.strip_suffix(":443").unwrap_or(&host);
+    Ok(format!("https://{host}"))
 }
 
 /// Поля данных запуска в подписываемом порядке.
@@ -409,6 +412,10 @@ mod tests {
         assert_eq!(
             origin_of("https://example.org:8443").unwrap(),
             "https://example.org:8443"
+        );
+        assert_eq!(
+            origin_of("https://example.org:443/x").unwrap(),
+            "https://example.org"
         );
         assert!(origin_of("http://example.org").is_err());
         assert!(origin_of("https://u@evil.example/").is_err());

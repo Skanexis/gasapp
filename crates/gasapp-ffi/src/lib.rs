@@ -552,8 +552,9 @@ mod tests {
     #[test]
     fn protocol_downgrade_is_rejected_across_ffi() {
         assert!(check_protocol_version(0).is_err());
-        assert!(check_protocol_version(3).is_err());
+        assert!(check_protocol_version(4).is_err());
         assert_eq!(check_protocol_version(2).unwrap(), 2);
+        assert_eq!(check_protocol_version(3).unwrap(), 3);
         assert!(
             check_protocol_version(1).is_err(),
             "прежняя версия принята через FFI"

@@ -137,7 +137,7 @@ ok "$OFF"
 
 say "Настройки выпуска (tools/release.conf)"
 [ -n "$PY" ] || die "нет python3: sudo apt install -y python3"
-"$PY" "$ROOT/tools/apply-release-config.py" --check > /dev/null ||
+"$PY" "$ROOT/tools/apply-release-config.py" --check --release > /dev/null ||
   die "настройки сборки расходятся с tools/release.conf — запустите: python3 tools/apply-release-config.py"
 
 VERSION_NAME=$(conf VERSION_NAME)

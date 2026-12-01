@@ -21,6 +21,7 @@ use gasapp_types::{GasAppError, Result};
 /// use gasapp_protocol::ProtocolVersion;
 ///
 /// assert!(ProtocolVersion::parse(2).is_ok());
+/// assert!(ProtocolVersion::parse(3).is_ok());
 ///
 /// // Понижение до версии без пост-квантового ratchet невозможно.
 /// assert!(ProtocolVersion::parse(0).is_err());
@@ -29,7 +30,7 @@ use gasapp_types::{GasAppError, Result};
 /// assert!(ProtocolVersion::parse(1).is_err());
 ///
 /// // Неизвестная будущая версия тоже отвергается: мы не знаем её семантики.
-/// assert!(ProtocolVersion::parse(3).is_err());
+/// assert!(ProtocolVersion::parse(4).is_err());
 /// ```
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct ProtocolVersion(u8);
@@ -54,7 +55,11 @@ impl ProtocolVersion {
     pub const V2: Self = Self(2);
 
     /// Версия, которую отправляет этот клиент.
-    pub const CURRENT: Self = Self::V2;
+    /// Постквантовый храповик в сессиях: ML-KEM-1024 в каждой цепочке
+    /// (конверт версии 3, протокол §6.0).
+    pub const V3: Self = Self(3);
+
+    pub const CURRENT: Self = Self::V3;
 
     /// Минимальная версия, которую этот клиент готов принять.
     ///
@@ -69,7 +74,7 @@ impl ProtocolVersion {
     /// [`Self::MINIMUM_SUPPORTED`] (попытка понижения) или выше
     /// [`Self::CURRENT`] (неизвестная семантика).
     pub fn parse(raw: u8) -> Result<Self> {
-        if raw < Self::MINIMUM_SUPPORTED.0 || raw > Self::CURRENT.0 {
+        if !(Self::MINIMUM_SUPPORTED.0..=Self::CURRENT.0).contains(&raw) {
             return Err(GasAppError::UnsupportedProtocolVersion);
         }
         Ok(Self(raw))
@@ -125,7 +130,7 @@ mod tests {
     /// снисходительный разбор.
     #[test]
     fn unknown_future_versions_are_rejected() {
-        for raw in [3u8, 4, 42, 127, 255] {
+        for raw in [4u8, 42, 127, 255] {
             assert!(
                 ProtocolVersion::parse(raw).is_err(),
                 "версия {raw} не должна приниматься"
@@ -139,7 +144,7 @@ mod tests {
         let accepted: Vec<u8> = (0u8..=255)
             .filter(|v| ProtocolVersion::parse(*v).is_ok())
             .collect();
-        assert_eq!(accepted, vec![2]);
+        assert_eq!(accepted, vec![2, 3]);
     }
 
     #[test]

@@ -185,6 +185,9 @@ object TeeKey {
     /** Заведён ли ключ. */
     fun exists(): Boolean = runCatching { keyStore().containsAlias(ALIAS) }.getOrDefault(false)
 
+    /** Заведён ли ключ «Максимальной защиты». */
+    fun guardedExists(): Boolean = runCatching { keyStore().containsAlias(GUARDED_ALIAS) }.getOrDefault(false)
+
     /**
      * Где живёт ключ: StrongBox, TEE или программно — ответ системы.
      *

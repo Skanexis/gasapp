@@ -206,6 +206,9 @@ struct WebAppView: UIViewRepresentable {
         configuration.allowsInlineMediaPlayback = true
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         let controller = WKUserContentController()
+        // 🔐 WebRTC ходит по UDP мимо Tor и прокси — сайт узнал бы настоящий
+        // адрес. Отключается во всех кадрах до первого скрипта страницы.
+        controller.addUserScript(WKUserScript(source: Self.noWebRTC, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         controller.addUserScript(WKUserScript(source: Self.bridge(initData: target.initData),
                                               injectionTime: .atDocumentStart, forMainFrameOnly: true))
         controller.add(context.coordinator, name: "gasapp")
@@ -236,6 +239,19 @@ struct WebAppView: UIViewRepresentable {
     static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
         view.configuration.userContentController.removeScriptMessageHandler(forName: "gasapp")
     }
+
+    static let noWebRTC = """
+(function () {
+  ['RTCPeerConnection', 'webkitRTCPeerConnection', 'mozRTCPeerConnection', 'RTCDataChannel'].forEach(function (name) {
+    try { Object.defineProperty(window, name, { value: undefined, writable: false, configurable: false }); } catch (e) {}
+  });
+  try {
+    if (navigator.mediaDevices) {
+      Object.defineProperty(navigator, 'mediaDevices', { value: undefined, writable: false, configurable: false });
+    }
+  } catch (e) {}
+})();
+    """
 
     /// Мост для страницы. Данные запуска — строкой JSON (экранирование —
     /// JSONSerialization, не склейка).
@@ -294,12 +310,22 @@ struct WebAppView: UIViewRepresentable {
 
         init(parent: WebAppView) {
             self.parent = parent
-            origin = ("https", parent.target.url.host?.lowercased() ?? "", parent.target.url.port)
+            // Порт 443 — по умолчанию: источник страницы его не называет.
+            let port = parent.target.url.port
+            origin = ("https", parent.target.url.host?.lowercased() ?? "", port == 443 ? nil : port)
+        }
+
+        /// Камера и микрофон — сайту мини-приложения не даются.
+        func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+                     initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
+                     decisionHandler: @escaping (WKPermissionDecision) -> Void) {
+            decisionHandler(.deny)
         }
 
         private func sameOrigin(_ url: URL?) -> Bool {
             guard let url else { return false }
-            return url.scheme?.lowercased() == origin.scheme && url.host?.lowercased() == origin.host && url.port == origin.port
+            let port = url.port == 443 ? nil : url.port
+            return url.scheme?.lowercased() == origin.scheme && url.host?.lowercased() == origin.host && port == origin.port
         }
 
         // MARK: Мост

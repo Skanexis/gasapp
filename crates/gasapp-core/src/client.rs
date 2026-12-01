@@ -358,6 +358,9 @@ pub struct Client<T: Transport> {
 /// discovery: сутки.
 const DISCOVERY_FALLBACK_MILLIS: i64 = 24 * 60 * 60 * 1000;
 
+/// Сколько конвертов в одной транзакции приёма (`Client::process`).
+const RECEIVE_BATCH: usize = 16;
+
 impl<T: Transport> Client<T> {
     /// Создаёт клиент поверх транспорта и открытого хранилища.
     pub fn new(transport: T, storage: Storage) -> Self {
@@ -1498,12 +1501,16 @@ impl<T: Transport> Client<T> {
         self.process(device_id, envelopes, now, defer_acks)
     }
 
-    /// Обрабатывает пачку конвертов одной транзакцией хранилища
-    /// ([`Storage::batch`]): одна фиксация и одна точка журнала на приём,
-    /// а не по своей на каждое сохранение сессии и сообщения. Пачка после
-    /// выхода в сеть — десятки сообщений — прежде стоила сотен сбросов на
-    /// флеш-память. Падение посреди пачки откатывает её целиком: конверты
-    /// не подтверждены и придут снова, к прежнему состоянию сессий.
+    /// Обрабатывает конверты пачками по [`RECEIVE_BATCH`] — каждая одной
+    /// транзакцией хранилища ([`Storage::batch`]): одна фиксация и одна точка
+    /// журнала на пачку, а не по своей на каждое сохранение сессии и
+    /// сообщения. Пачки небольшие: пока транзакция открыта, запись с экрана
+    /// (прочитано, настройки) ждёт её.
+    ///
+    /// 🔐 Подтверждение серверу (после него конверты удаляются) уходит
+    /// **только после фиксации** пачки. Фиксация не удалась или процесс убит
+    /// раньше — конверты не подтверждены и придут снова, к прежнему
+    /// состоянию сессий; ни одно сообщение не теряется.
     fn process(
         &self,
         device_id: &str,
@@ -1511,20 +1518,46 @@ impl<T: Transport> Client<T> {
         now: Timestamp,
         defer_acks: bool,
     ) -> Result<usize> {
-        if envelopes.is_empty() {
-            return self.process_batch(device_id, envelopes, now, defer_acks);
+        let mut accepted = 0usize;
+        let mut rest = envelopes;
+        loop {
+            let tail = rest.split_off(rest.len().min(RECEIVE_BATCH));
+            let chunk = std::mem::replace(&mut rest, tail);
+            if chunk.is_empty() {
+                break;
+            }
+            let mut acked = Vec::new();
+            let outcome = self
+                .storage
+                .batch(|| self.process_batch(chunk, now, &mut acked));
+            // Пачка зафиксирована (и при ошибке посреди неё — то, что успело,
+            // сохранено): подтверждается ровно сохранённое.
+            if !acked.is_empty() {
+                if defer_acks {
+                    self.deferred_acks
+                        .lock()
+                        .map_err(|_| GasAppError::Storage)?
+                        .extend(acked);
+                } else {
+                    let (identity, _) = self.load_identity()?;
+                    self.api.acknowledge_batch(
+                        device_id,
+                        &acked,
+                        &DeviceSigner::new(&identity, now),
+                    )?;
+                }
+            }
+            accepted = accepted.saturating_add(outcome?);
         }
-        self.storage
-            .batch(|| self.process_batch(device_id, envelopes, now, defer_acks))
+        Ok(accepted)
     }
 
     #[allow(clippy::too_many_lines)]
     fn process_batch(
         &self,
-        device_id: &str,
         envelopes: Vec<EnvelopeResponse>,
         now: Timestamp,
-        defer_acks: bool,
+        saved: &mut Vec<String>,
     ) -> Result<usize> {
         let (identity, mut secrets) = self.load_identity()?;
 
@@ -2071,17 +2104,8 @@ impl<T: Transport> Client<T> {
 
         acked.extend(silenced);
         acked.extend(dropped.iter().cloned());
-        if defer_acks {
-            // Всё уже сохранено — подтверждение уйдёт следом, а сообщения
-            // покажутся сейчас.
-            self.deferred_acks
-                .lock()
-                .map_err(|_| GasAppError::Storage)?
-                .extend(acked);
-        } else {
-            self.api
-                .acknowledge_batch(device_id, &acked, &DeviceSigner::new(&identity, now))?;
-        }
+        // Подтверждение — после фиксации пачки (`process`).
+        saved.extend(acked);
 
         if !dropped.is_empty() {
             // Одно событие на приём, а не на конверт: сотня мусорных

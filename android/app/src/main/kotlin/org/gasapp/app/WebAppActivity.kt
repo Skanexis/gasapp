@@ -62,7 +62,8 @@ class WebAppActivity : AppCompatActivity() {
     private var proxied = false
     private val origin: Uri by lazy { Uri.parse(intent.getStringExtra(EXTRA_URL).orEmpty()) }
     private val originRule: String by lazy {
-        "https://" + origin.host.orEmpty() + if (origin.port > 0) ":${origin.port}" else ""
+        // Порт 443 — по умолчанию: WebView называет такой источник без порта.
+        "https://" + origin.host.orEmpty() + if (origin.port > 0 && origin.port != 443) ":${origin.port}" else ""
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -137,6 +138,12 @@ class WebAppActivity : AppCompatActivity() {
             settings.cacheMode = android.webkit.WebSettings.LOAD_NO_CACHE
             settings.setGeolocationEnabled(false)
             webViewClient = Client()
+            // Камера, микрофон и прочее — сайту мини-приложения не даются.
+            webChromeClient = object : android.webkit.WebChromeClient() {
+                override fun onPermissionRequest(request: android.webkit.PermissionRequest) {
+                    request.deny()
+                }
+            }
         }
         frame.addView(web, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         progress = ProgressBar(this).apply { isIndeterminate = true }
@@ -152,6 +159,9 @@ class WebAppActivity : AppCompatActivity() {
             fail(R.string.web_app_update_webview)
             return
         }
+        // 🔐 WebRTC ходит по UDP мимо Tor и прокси — сайт узнал бы настоящий
+        // адрес. Отключается во всех кадрах до первого скрипта страницы.
+        WebViewCompat.addDocumentStartJavaScript(web, NO_WEBRTC, setOf("*"))
         WebViewCompat.addDocumentStartJavaScript(web, bridge(intent.getStringExtra(EXTRA_INIT_DATA).orEmpty()), setOf(originRule))
         WebViewCompat.addWebMessageListener(web, "GasAppNative", setOf(originRule)) { _, message, sourceOrigin, isMainFrame, _ ->
             if (isMainFrame && sourceOrigin.toString().trimEnd('/') == originRule) {
@@ -282,6 +292,20 @@ class WebAppActivity : AppCompatActivity() {
         private const val EXTRA_INIT_DATA = "init_data"
         private const val EXTRA_BOT = "bot"
         private const val EXTRA_MESSAGE_ID = "message_id"
+
+        /** Отключение WebRTC (утечка адреса мимо Tor/прокси). */
+        private val NO_WEBRTC = """
+(function () {
+  ['RTCPeerConnection', 'webkitRTCPeerConnection', 'mozRTCPeerConnection', 'RTCDataChannel'].forEach(function (name) {
+    try { Object.defineProperty(window, name, { value: undefined, writable: false, configurable: false }); } catch (e) {}
+  });
+  try {
+    if (navigator.mediaDevices) {
+      Object.defineProperty(navigator, 'mediaDevices', { value: undefined, writable: false, configurable: false });
+    }
+  } catch (e) {}
+})();
+        """.trimIndent()
 
         /** Предел данных `sendData` (как у ядра). */
         private const val MAX_DATA_BYTES = 4096

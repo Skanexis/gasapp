@@ -95,7 +95,7 @@ workflows:
             exit 1
           fi
       - name: Настройки выпуска совпадают с tools/release.conf
-        script: python3 tools/apply-release-config.py --check
+        script: python3 tools/apply-release-config.py --check --release
       - name: Rust (версия — из rust-toolchain.toml)
         script: |
           set -euo pipefail
@@ -246,7 +246,7 @@ workflows:
             exit 1
           fi
       - name: Настройки выпуска совпадают с tools/release.conf
-        script: python3 tools/apply-release-config.py --check
+        script: python3 tools/apply-release-config.py --check --release
       - name: NDK (та же версия, что в build.gradle и Dockerfile.android)
         script: |
           set -euo pipefail

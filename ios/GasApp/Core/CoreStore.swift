@@ -124,11 +124,43 @@ final class CoreStore: @unchecked Sendable {
         var key = try [UInt8](deriveStorageKeyTee(stretched: Data(stretched), salt: salt, teeMac: Data(response)))
         defer { key.wipe() }
 
-        let opened: Messenger = try {
+        let primary: Result<Messenger, Error> = {
             lock.lock(); defer { lock.unlock() }
             close()
-            return try open(key: key)
+            return Result { try open(key: key) }
         }()
+        let opened: Messenger
+        switch primary {
+        case let .success(messenger):
+            opened = messenger
+            // Смена «Максимальной защиты» завершена: лишний обычный ключ — прочь.
+            #if canImport(Security)
+            if EnclaveKey.guarded && EnclaveKey.plainExists { EnclaveKey.destroy(guardedKey: false) }
+            #endif
+        case let .failure(error):
+            // 🔐 Смена «Максимальной защиты» прервана (приложение убито между
+            // перешифровкой и удалением прежнего ключа): база — под обычным
+            // ключом. Пробуется он, ключ режима убирается — иначе верный PIN
+            // выглядел бы неверным и вёл к стиранию.
+            #if canImport(Security)
+            guard !creating, EnclaveKey.guarded, EnclaveKey.plainExists,
+                  var other = try? EnclaveKey.respond(to: probe, create: false, guarded: false)
+            else { throw error }
+            defer { other.wipe() }
+            var otherKey = try [UInt8](deriveStorageKeyTee(stretched: Data(stretched), salt: salt, teeMac: Data(other)))
+            defer { otherKey.wipe() }
+            let fallback: Messenger? = {
+                lock.lock(); defer { lock.unlock() }
+                close()
+                return try? open(key: otherKey)
+            }()
+            guard let fallback else { throw error }
+            EnclaveKey.destroy(guardedKey: true)
+            opened = fallback
+            #else
+            throw error
+            #endif
+        }
         // Проверочное значение хранилища файлов — тем же PIN, что открыл
         // базу (как `Core.establishVaultVerifier` на Android): хранилище
         // сверяет с ним PIN, а не открывает файлы наугад. Сбой не мешает

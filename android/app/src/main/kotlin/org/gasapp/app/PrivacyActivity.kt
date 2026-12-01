@@ -274,7 +274,18 @@ class PrivacyActivity : AppCompatActivity() {
             shown?.setBusy(true)
             if (first == null) {
                 lifecycleScope.launch {
-                    val sameAsMain = withContext(Dispatchers.IO) {
+                    // «Максимальная защита»: ключ сверки — только сразу после
+                    // подтверждения владельцем.
+                    if (org.gasapp.app.core.TeeKey.isGuarded(this@PrivacyActivity) &&
+                        !org.gasapp.app.core.DeviceAuth.confirm(this@PrivacyActivity)
+                    ) {
+                        pin.fill(0)
+                        shown?.setBusy(false)
+                        pad.setEnabled(true)
+                        shown?.showError(R.string.max_protection_needed)
+                        return@launch
+                    }
+                    val check = withContext(Dispatchers.IO) {
                         runCatching {
                             val key = Core.deriveKey(this@PrivacyActivity, pin)
                             try {
@@ -282,9 +293,17 @@ class PrivacyActivity : AppCompatActivity() {
                             } finally {
                                 key.fill(0)
                             }
-                        }.getOrDefault(true)
+                        }
                     }
                     shown?.setBusy(false)
+                    // Сверить не удалось — это не «совпадает», а сбой.
+                    if (check.isFailure) {
+                        pin.fill(0)
+                        pad.setEnabled(true)
+                        shown?.showError(R.string.max_protection_failed)
+                        return@launch
+                    }
+                    val sameAsMain = check.getOrDefault(true)
                     if (sameAsMain) {
                         pin.fill(0)
                         pad.showWrong()

@@ -99,6 +99,20 @@ fn validate(button: &Button) -> Result<()> {
             .chars()
             .any(|symbol| symbol.is_control() || is_deceptive(symbol));
 
+    // Мини-приложение — только на порту 443: вход Tor для сайтов пускает
+    // лишь его, и источник моста считается без порта.
+    if let ButtonAction::WebApp(url) = &button.action {
+        let host = url
+            .strip_prefix("https://")
+            .unwrap_or_default()
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or_default();
+        if host.rsplit_once(':').is_some_and(|(_, port)| port != "443") {
+            return Err(GasAppError::Malformed);
+        }
+    }
+
     let action_ok = match &button.action {
         ButtonAction::Callback(data) => data.len() <= MAX_DATA_BYTES,
         // 🔐 Только https и только печатные знаки ASCII: иная схема
@@ -341,6 +355,7 @@ mod tests {
             "javascript:alert(1)",
             "https://аpp.example.org",
             "https://bank.example@evil.example/",
+            "https://app.example.org:8443/",
         ] {
             assert!(
                 Keyboard {
