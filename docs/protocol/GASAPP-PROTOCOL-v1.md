@@ -43,8 +43,9 @@ GasApp is a secure messaging protocol designed to provide:
 
 The protocol combines:
 - PQXDH (Post-Quantum Extended Diffie-Hellman) for initial key exchange
-- Double Ratchet for synchronous communication
-- SPQR (Sparse Post-Quantum Ratchet) for asynchronous/post-quantum security
+- Double Ratchet for the conversation that follows
+- SPQR (Sparse Post-Quantum Ratchet) — specified and implemented in
+  `gasapp-protocol::spqr`, **not yet wired into sessions** (§6)
 
 ## 2. Protocol Overview
 
@@ -52,9 +53,12 @@ The GasApp protocol operates in phases:
 
 1. **Initial Key Exchange (PQXDH)**: Establishes a shared secret using a combination of classical X25519 Diffie-Hellman and ML-KEM-1024 key encapsulation mechanism.
 
-2. **Ratchet Phase**: After the initial exchange, the protocol uses a combination of:
-   - Double Ratchet (X25519 + HMAC-SHA-256) for synchronous messages
-   - SPQR (ML-KEM-768 + X25519 + HMAC-SHA-256) for asynchronous messages
+2. **Ratchet Phase**: After the initial exchange, sessions run the Double
+   Ratchet (X25519 + HMAC-SHA-256). Its root chain starts from the PQXDH
+   secret, so an adversary recording traffic today must break the one
+   ML-KEM-1024 encapsulation of the session to read it later; DH steps alone
+   are not enough. SPQR (§6), which re-injects ML-KEM secrets during the
+   conversation, is not yet wired in.
 
 3. **Message Encryption**: Messages are encrypted using AES-256-GCM with keys derived from the ratchet state.
 
@@ -64,7 +68,8 @@ GasApp v1.0 uses the following cryptographic primitives:
 
 - **X25519**: Elliptic curve Diffie-Hellman over Curve25519
 - **ML-KEM-1024**: Module-Lattice-Based Key-Encapsulation Mechanism (NIST FIPS 203)
-- **ML-KEM-768**: Module-Lattice-Based Key-Encapsulation Mechanism (NIST FIPS 203) - used in SPQR
+- **ML-KEM-768**: Module-Lattice-Based Key-Encapsulation Mechanism (NIST FIPS 203) — device-link
+  envelope (§9, multi-device) and the not-yet-wired SPQR (§6)
 - **ML-DSA-65**: Module-Lattice-Based Digital Signature Algorithm (NIST FIPS 204) — the
   post-quantum half of the identity (§4.4); deterministic signing with a
   domain context string
