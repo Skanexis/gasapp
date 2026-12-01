@@ -52,6 +52,10 @@ struct RootView: View {
             // экран записывается или транслируется (AirPlay, запись экрана).
             // Листы и алерты закрывает окно PrivacyShield; эта — запасная,
             // на случай, если окну не нашлось сцены.
+            if model.phase == .unlocked && Inbox.shared.mustUpdate {
+                UpdateRequiredScreen()
+            }
+
             if model.coverVisible || isCaptured {
                 PrivacyCover()
             }
@@ -90,6 +94,37 @@ struct PrivacyCover: View {
                     .font(GasFont.display(28))
                     .foregroundStyle(GasAppColor.textPrimary)
             }
+        }
+    }
+}
+
+/// Обязательное обновление: сервер ответил `426`. Сообщения не теряются —
+/// они ждут на сервере и придут в новой версии.
+struct UpdateRequiredScreen: View {
+    var body: some View {
+        ZStack {
+            GasAppColor.bgBase.ignoresSafeArea()
+            VStack(spacing: 18) {
+                Image(systemName: "arrow.down.app.fill")
+                    .font(.system(size: 56))
+                    .foregroundStyle(GasAppColor.accent)
+                Text(L10n.t("Обновите GasApp", "Update GasApp", "Aggiorna GasApp"))
+                    .font(GasFont.display(26))
+                    .foregroundStyle(GasAppColor.textPrimary)
+                Text(L10n.t("Эта версия устарела: сервер требует новый, более защищённый протокол шифрования. Сообщения ждут вас на сервере и придут после обновления.",
+                            "This version is out of date: the server now requires a newer, more secure encryption protocol. Messages are waiting for you on the server and will arrive once you update.",
+                            "Questa versione è obsoleta: il server richiede un protocollo di cifratura più nuovo e sicuro. I messaggi ti aspettano sul server e arriveranno dopo l’aggiornamento."))
+                    .font(GasFont.text(16))
+                    .foregroundStyle(GasAppColor.textSecondary)
+                    .multilineTextAlignment(.center)
+                GoldButton(title: L10n.t("Открыть App Store", "Open the App Store", "Apri l’App Store")) {
+                    if let url = URL(string: "itms-apps://search.itunes.apple.com/WebObjects/MZSearch.woa/wa/search?media=software&term=GasApp") {
+                        UIApplication.shared.open(url)
+                    }
+                }
+                .frame(maxWidth: 320)
+            }
+            .padding(32)
         }
     }
 }

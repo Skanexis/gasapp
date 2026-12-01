@@ -19,6 +19,9 @@ final class Inbox {
     /// Растёт при каждом новом приёме: экраны перечитывают данные.
     private(set) var revision = 0
     private(set) var lastError: String?
+    /// Сервер требует новую версию приложения (ответ `426`): переписка
+    /// стоит, пока человек не обновится — сообщения ждут на сервере.
+    private(set) var mustUpdate = false
 
     private var loop: Task<Void, Never>?
 
@@ -191,6 +194,11 @@ final class Inbox {
                 }
             }
         } catch {
+            if updateRequired() {
+                mustUpdate = true
+                interval = Self.slowInterval
+                return
+            }
             network.requestFailed()
             failuresInRow += 1
             // Один сбой через Tor — обычное дело (цепочка перестроилась):

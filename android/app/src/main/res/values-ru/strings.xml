@@ -1145,4 +1145,7 @@
     <string name="readers_warning_title">Приложение может читать переписку</string>
     <string name="readers_warning_body">%1$s может читать то, что на экране, — и переписку GasApp (эта версия Android не умеет её скрыть). Так работают шпионские программы и ИИ-агенты. Если вы не включали это сами — выключите.</string>
     <string name="readers_warning_open">Открыть настройки</string>
+    <string name="update_required_title">Обновите GasApp</string>
+    <string name="update_required_body">Эта версия устарела: сервер требует новый, более защищённый протокол шифрования. Сообщения ждут вас на сервере и придут после обновления.</string>
+    <string name="update_required_action">Обновить</string>
 </resources>

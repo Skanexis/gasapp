@@ -75,6 +75,21 @@ const HEADER_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 
 /// Настраивает подтверждение почты: чем отправлять письма и — только
 /// для тестов — постоянный код.
+/// Обязательное обновление: клиенты старше `GASAPP_MIN_CLIENT_PROTOCOL`
+/// получают 426. По умолчанию выключено (0): включают в день, когда новая
+/// версия уже в App Store и Google Play, — иначе прежним приложениям не на
+/// что обновиться (ОБНОВЛЕНИЕ-1.3.md).
+fn configure_update_gate(state: &mut AppState) {
+    state.min_client_protocol = std::env::var("GASAPP_MIN_CLIENT_PROTOCOL")
+        .ok()
+        .and_then(|value| value.trim().parse().ok())
+        .unwrap_or(0);
+    tracing::info!(
+        min_client_protocol = state.min_client_protocol,
+        "наименьшая версия протокола клиента"
+    );
+}
+
 fn configure_email(state: &mut AppState, mailer: Option<gasapp_server_api::email::CommandMailer>) {
     // Боевой отправитель писем. Без него (только при явном
     // GASAPP_ALLOW_INSECURE) остаётся отправитель по умолчанию,
@@ -201,6 +216,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let mut state = AppState::with_nodes(pool.clone(), limiter_salt, cluster_nodes);
+
+    configure_update_gate(&mut state);
 
     configure_email(&mut state, mailer);
 

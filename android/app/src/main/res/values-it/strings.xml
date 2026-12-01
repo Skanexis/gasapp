@@ -999,4 +999,7 @@ Non hai GasApp? Il link ti mostra dove scaricarla.</string>
     <string name="readers_warning_title">Un’app può leggere le tue chat</string>
     <string name="readers_warning_body">%1$s può leggere ciò che è sullo schermo, comprese le chat di GasApp (questa versione di Android non può nasconderle). Spyware e agenti IA funzionano così. Se non l’hai attivato tu, disattivalo.</string>
     <string name="readers_warning_open">Apri impostazioni</string>
+    <string name="update_required_title">Aggiorna GasApp</string>
+    <string name="update_required_body">Questa versione è obsoleta: il server richiede un protocollo di cifratura più nuovo e sicuro. I messaggi ti aspettano sul server e arriveranno dopo l’aggiornamento.</string>
+    <string name="update_required_action">Aggiorna</string>
 </resources>

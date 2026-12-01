@@ -291,6 +291,7 @@ class ChatListActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        org.gasapp.app.core.UpdateGate.check(this)
         warnAboutScreenReaders()
         // Приложение открыто: уведомление «есть новое» больше не нужно.
         NotifySetup.onAppOpened(this)
@@ -365,6 +366,9 @@ class ChatListActivity : AppCompatActivity() {
                             runCatching { Core.messenger().sendDeliveryReceipts(System.currentTimeMillis()) }
                         }
                     }
+
+                    // Сервер требует новую версию (426) — экран обновления.
+                    if (!fetched) org.gasapp.app.core.UpdateGate.check(this@ChatListActivity)
 
                     // Перечитывается всегда, а не только при новых
                     // сообщениях: приём меняет и статусы, и запросы.

@@ -44,8 +44,8 @@ GasApp is a secure messaging protocol designed to provide:
 The protocol combines:
 - PQXDH (Post-Quantum Extended Diffie-Hellman) for initial key exchange
 - Double Ratchet for the conversation that follows
-- SPQR (Sparse Post-Quantum Ratchet) — specified and implemented in
-  `gasapp-protocol::spqr`, **not yet wired into sessions** (§6)
+- a post-quantum ratchet: ML-KEM-1024 braided into every chain of the
+  Double Ratchet (§6.0, since 1.3)
 
 ## 2. Protocol Overview
 
@@ -54,11 +54,10 @@ The GasApp protocol operates in phases:
 1. **Initial Key Exchange (PQXDH)**: Establishes a shared secret using a combination of classical X25519 Diffie-Hellman and ML-KEM-1024 key encapsulation mechanism.
 
 2. **Ratchet Phase**: After the initial exchange, sessions run the Double
-   Ratchet (X25519 + HMAC-SHA-256). Its root chain starts from the PQXDH
-   secret, so an adversary recording traffic today must break the one
-   ML-KEM-1024 encapsulation of the session to read it later; DH steps alone
-   are not enough. SPQR (§6), which re-injects ML-KEM secrets during the
-   conversation, is not yet wired in.
+   Ratchet (X25519 + HMAC-SHA-256) with ML-KEM-1024 braided into every new
+   chain (§6.0): each root step mixes a DH output and an ML-KEM shared
+   secret, so recorded traffic needs X25519 **and** every chain's ML-KEM
+   step broken.
 
 3. **Message Encryption**: Messages are encrypted using AES-256-GCM with keys derived from the ratchet state.
 
@@ -251,19 +250,56 @@ receiver, so an unauthenticated header would let an attacker alter the
 message number and force the receiver to derive and store an arbitrary
 number of skipped keys.
 
-## 6. SPQR Ratchet
+## 6. Post-Quantum Ratchet
 
-> ⚠️ **Implementation status (2026-09): specified and implemented in
-> `gasapp-protocol::spqr`, not wired into sessions.** The session layer
-> (`gasapp-core::session`) calls `RatchetState::encrypt` / `decrypt`, which
-> pass no post-quantum component; every message key is `MK_classic` alone.
-> The guarantee in §6.3 — "it is never left without one" — does not hold
-> in the current client.
->
-> What still holds: the Double Ratchet is seeded from the PQXDH secret,
-> which includes ML-KEM-1024, so recorded traffic cannot be decrypted by
-> breaking X25519 alone. What is missing: post-compromise recovery against
-> a quantum adversary, which is what SPQR epochs provide.
+### 6.0. In sessions since 1.3: ML-KEM-1024 braided into the DH ratchet
+
+Since envelope version 3 (§7, client 1.3, 2026-12) every **new sending
+chain** of the Double Ratchet carries, in its header (§5, header v2):
+
+```text
+ratchet_key(32) ‖ previous(4) ‖ number(4) ‖ flags(1)
+  ‖ [ML-KEM-1024 ciphertext (1568), flag 0x01]
+  ‖ [ML-KEM-1024 encapsulation key (1568), flag 0x02]
+```
+
+* **ciphertext** — an encapsulation under the encapsulation key the peer
+  published on its latest chain;
+* **encapsulation key** — fresh, generated for this chain; the peer
+  encapsulates under it in its next chain.
+
+Every message of one chain carries the same values; the whole header is the
+AEAD associated data. Root steps become hybrid whenever a shared secret is
+present:
+
+```text
+RK', CK = HKDF-SHA-256(salt=RK, IKM = DH ‖ ML-KEM-ss)["GASAPP_DR_v2_ROOT_PQ"]
+RK', CK = HKDF-SHA-256(salt=RK, IKM = DH)["GASAPP_DR_v1_ROOT"]      (no ciphertext)
+```
+
+The receiver decapsulates in its *receiving* step; the sender encapsulates
+in its *sending* step. The Double Ratchet already alternates chains, so the
+two parties can never start KEM steps simultaneously and no epoch
+bookkeeping is needed: skipped message keys are stored as before. Reading a
+session recorded today requires breaking X25519 **and** the ML-KEM-1024
+step of every chain, not one initial encapsulation.
+
+Sessions created before 1.3 upgrade in place: the first 1.3 message
+publishes an encapsulation key; the peer's next chain encapsulates under
+it, and from then on every step is hybrid. Version-2 envelopes queued
+before the update are decrypted with the 40-byte header (no PQ part).
+
+Cost: up to 3136 bytes per message (both fields) on top of the padded
+content. The server sees only the sealed envelope's length; whether a chain
+carries a ciphertext (it does not only for the very first chain of a
+session) changes that length by a fixed 1568 bytes — no more than the
+existing initial-message distinction reveals. The mandatory-update gate (`x-gasapp-protocol: 3`, server
+responds `426`) keeps clients that cannot parse version 3 from fetching
+their queues until they update.
+
+The sparse SPQR described below (§6.1–6.4) remains in
+`gasapp-protocol::spqr` as the specification of a lower-bandwidth variant;
+it is not used by sessions.
 
 The SPQR (Sparse Post-Quantum Ratchet) extends the Double Ratchet with post-quantum security by incorporating ML-KEM-768.
 
@@ -1077,7 +1113,7 @@ as instantaneous.
 
 ### 10.3. Quantum Resistance
 
-> ⚠️ Implementation status (2026-09): SPQR is not wired into sessions (§6).
+> Since 1.3 the post-quantum ratchet of §6.0 is in sessions.
 > What holds today: the Double Ratchet is seeded from the PQXDH secret, so
 > recorded traffic is not decrypted by breaking X25519 alone. What does not
 > hold: post-compromise recovery against a quantum adversary.

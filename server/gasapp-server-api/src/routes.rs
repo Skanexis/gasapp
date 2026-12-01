@@ -44,6 +44,10 @@ use crate::{
 
 /// Состояние, разделяемое обработчиками.
 pub struct AppState {
+    /// Наименьшая версия протокола клиента (`x-gasapp-protocol`); старшим
+    /// клиентам — `426 Upgrade Required` (обязательное обновление, см.
+    /// [`crate::upgrade`]). 0 — не проверять (тесты, прежние узлы).
+    pub min_client_protocol: u8,
     /// Пул соединений с Postgres.
     pub pool: PgPool,
     /// Ограничитель discovery — против перебора username.
@@ -220,6 +224,7 @@ impl AppState {
     ) -> Self {
         Self {
             certificate_key,
+            min_client_protocol: 0,
             pool,
             discovery_limiter: Mutex::new(RateLimiter::new(rate_limit::per_node(
                 rate_limit::DISCOVERY_PER_MINUTE,
@@ -944,6 +949,12 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             crate::authz::verify_signed_request,
+        ))
+        // Обязательное обновление: старым клиентам — 426 (`upgrade`).
+        // `layer` — снаружи всего, до подписи и разбора тела.
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::upgrade::require_protocol,
         ))
         .with_state(state)
 }

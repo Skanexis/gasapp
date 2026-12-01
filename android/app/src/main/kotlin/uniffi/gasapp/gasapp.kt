@@ -1174,6 +1174,8 @@ internal open class UniffiVTableCallbackInterfaceHttpTransport(
 
 
 
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -1266,6 +1268,8 @@ fun uniffi_gasapp_checksum_func_safety_number_qr(
 fun uniffi_gasapp_checksum_func_start_embedded_tor(
 ): Short
 fun uniffi_gasapp_checksum_func_stop_embedded_tor(
+): Short
+fun uniffi_gasapp_checksum_func_update_required(
 ): Short
 fun uniffi_gasapp_checksum_func_validate_proxy(
 ): Short
@@ -2115,6 +2119,8 @@ fun uniffi_gasapp_fn_func_start_embedded_tor(`settings`: RustBuffer.ByValue,unif
 ): Short
 fun uniffi_gasapp_fn_func_stop_embedded_tor(uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
+fun uniffi_gasapp_fn_func_update_required(uniffi_out_err: UniffiRustCallStatus, 
+): Byte
 fun uniffi_gasapp_fn_func_validate_proxy(`proxy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Byte
 fun uniffi_gasapp_fn_func_validate_recovery_key(`text`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2362,6 +2368,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_func_stop_embedded_tor() != 48495.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_gasapp_checksum_func_update_required() != 42322.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_func_validate_proxy() != 1415.toShort()) {
@@ -15312,6 +15321,19 @@ public object FfiConverterSequenceSequenceTypeFfiMessageButton: FfiConverterRust
         _status)
 }
     
+    
+
+        /**
+         * Сервер требует обновить приложение (ответил `426`): платформа
+         * показывает экран «Обновите GasApp» вместо переписки.
+         */ fun `updateRequired`(): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_func_update_required(
+        _status)
+}
+    )
+    }
     
 
         /**

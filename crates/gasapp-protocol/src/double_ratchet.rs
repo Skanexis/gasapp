@@ -51,6 +51,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     keys::SessionState,
+    mlkem::{MlKem1024PrivateKey, MlKem1024PublicKey},
     spqr,
     x25519::{X25519PrivateKey, X25519PublicKey},
     MAX_SKIPPED_CHAINS, MAX_SKIPPED_MESSAGE_KEYS, SKIPPED_KEY_TTL_DAYS,
@@ -73,6 +74,20 @@ const MESSAGE_STEP: &[u8] = &[0x01];
 /// Метка HKDF для обновления корневого ключа при шаге DH-храповика.
 const ROOT_KDF_INFO: &[u8] = b"GASAPP_DR_v1_ROOT";
 
+/// Метка HKDF для гибридного шага: выход DH ‖ общий секрет ML-KEM-1024.
+/// Своя метка — ключи гибридного и классического шага не совпадут
+/// никогда, даже при равном выходе DH.
+const PQ_ROOT_KDF_INFO: &[u8] = b"GASAPP_DR_v2_ROOT_PQ";
+
+/// Флаг заголовка v2: в нём шифротекст ML-KEM под ключ собеседника.
+const PQ_HAS_CIPHERTEXT: u8 = 0b01;
+
+/// Флаг заголовка v2: в нём новый открытый ключ ML-KEM отправителя.
+const PQ_HAS_PUBLIC: u8 = 0b10;
+
+/// Сериализованное состояние: метка расширения с постквантовой частью.
+const STATE_PQ_EXTENSION: u8 = 0x01;
+
 /// Метка HKDF для вывода nonce AEAD из message key.
 const NONCE_KDF_INFO: &[u8] = b"GASAPP_DR_v1_NONCE";
 
@@ -93,7 +108,7 @@ const SKIPPED_KEY_TTL_MILLIS: i64 = (SKIPPED_KEY_TTL_DAYS as i64) * 24 * 60 * 60
 /// Не будь он аутентифицирован, посредник менял бы номер сообщения, заставляя
 /// получателя вычислять и запоминать произвольное число пропущенных ключей —
 /// и подмена не обнаружилась бы, потому что тег AEAD её не покрывает.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 struct Header {
     /// Публичный ratchet-ключ отправителя.
     ratchet_key: PublicKeyBytes,
@@ -102,24 +117,58 @@ struct Header {
     previous_length: u32,
     /// Номер сообщения в текущей цепочке, начиная с нуля.
     number: u32,
+    /// Постквантовая часть цепочки (формат v2); `None` — прежний формат.
+    pq: Option<PqHeader>,
+}
+
+/// Постквантовая часть заголовка — одинакова у всех сообщений цепочки.
+///
+/// 🔐 Это и есть постквантовый храповик: каждая новая цепочка несёт
+/// шифротекст ML-KEM-1024 под последний открытый ключ собеседника и новый
+/// свой открытый ключ. Общий секрет подмешивается в корневой ключ вместе
+/// с выходом DH ([`kdf_root`]). Чередование цепочек Double Ratchet само
+/// задаёт очерёдность обмена — двух одновременных шагов не бывает.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct PqHeader {
+    /// Шифротекст ML-KEM-1024 под ключ, опубликованный собеседником.
+    ciphertext: Option<Vec<u8>>,
+    /// Новый открытый ключ ML-KEM-1024 отправителя.
+    public: Option<Vec<u8>>,
 }
 
 impl Header {
-    /// Сериализует заголовок в 40 байт.
-    fn to_bytes(self) -> [u8; HEADER_LEN] {
-        let mut out = [0u8; HEADER_LEN];
-        let (key_part, counters) = out.split_at_mut(32);
-        let (previous, number) = counters.split_at_mut(4);
+    /// Сериализует заголовок: 40 байт и постквантовая часть (v2).
+    fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(HEADER_LEN.saturating_add(1 + 2 * 1568));
+        out.extend_from_slice(self.ratchet_key.as_bytes());
+        out.extend_from_slice(&self.previous_length.to_be_bytes());
+        out.extend_from_slice(&self.number.to_be_bytes());
 
-        key_part.copy_from_slice(self.ratchet_key.as_bytes());
-        previous.copy_from_slice(&self.previous_length.to_be_bytes());
-        number.copy_from_slice(&self.number.to_be_bytes());
+        if let Some(pq) = &self.pq {
+            let flags = (if pq.ciphertext.is_some() {
+                PQ_HAS_CIPHERTEXT
+            } else {
+                0
+            }) | (if pq.public.is_some() {
+                PQ_HAS_PUBLIC
+            } else {
+                0
+            });
+            out.push(flags);
+            if let Some(ciphertext) = &pq.ciphertext {
+                out.extend_from_slice(ciphertext);
+            }
+            if let Some(public) = &pq.public {
+                out.extend_from_slice(public);
+            }
+        }
 
         out
     }
 
-    /// Разбирает заголовок из недоверенных байт.
-    fn parse(bytes: &[u8]) -> Result<Self> {
+    /// Разбирает заголовок из недоверенных байт; `hybrid` — формат v2.
+    /// Возвращает заголовок и его длину.
+    fn parse(bytes: &[u8], hybrid: bool) -> Result<(Self, usize)> {
         let raw = bytes.get(..HEADER_LEN).ok_or(GasAppError::Malformed)?;
         let (key_part, counters) = raw.split_at(32);
         let (previous, number) = counters.split_at(4);
@@ -128,11 +177,44 @@ impl Header {
         let previous: [u8; 4] = previous.try_into().map_err(|_| GasAppError::Malformed)?;
         let number: [u8; 4] = number.try_into().map_err(|_| GasAppError::Malformed)?;
 
-        Ok(Self {
-            ratchet_key: PublicKeyBytes::new(key),
-            previous_length: u32::from_be_bytes(previous),
-            number: u32::from_be_bytes(number),
-        })
+        let mut length = HEADER_LEN;
+        let pq = if hybrid {
+            let flags = *bytes.get(length).ok_or(GasAppError::Malformed)?;
+            if flags & !(PQ_HAS_CIPHERTEXT | PQ_HAS_PUBLIC) != 0 {
+                return Err(GasAppError::Malformed);
+            }
+            length = length.saturating_add(1);
+            let mut take = |present: bool, size: usize| -> Result<Option<Vec<u8>>> {
+                if !present {
+                    return Ok(None);
+                }
+                let end = length.checked_add(size).ok_or(GasAppError::Malformed)?;
+                let part = bytes
+                    .get(length..end)
+                    .ok_or(GasAppError::Malformed)?
+                    .to_vec();
+                length = end;
+                Ok(Some(part))
+            };
+            let ciphertext = take(
+                flags & PQ_HAS_CIPHERTEXT != 0,
+                MlKem1024PublicKey::CIPHERTEXT_LEN,
+            )?;
+            let public = take(flags & PQ_HAS_PUBLIC != 0, MlKem1024PublicKey::LEN)?;
+            Some(PqHeader { ciphertext, public })
+        } else {
+            None
+        };
+
+        Ok((
+            Self {
+                ratchet_key: PublicKeyBytes::new(key),
+                previous_length: u32::from_be_bytes(previous),
+                number: u32::from_be_bytes(number),
+                pq,
+            },
+            length,
+        ))
     }
 }
 
@@ -172,6 +254,13 @@ pub struct RatchetState {
     previous_sending_length: u32,
     /// Ключи пропущенных сообщений.
     skipped: HashMap<SkippedKeyId, SkippedKey>,
+    /// Наш ключ ML-KEM-1024, открытая часть которого идёт в заголовках
+    /// текущей цепочки отправки; им расшифровывается шифротекст следующей
+    /// цепочки собеседника.
+    our_kem: Option<MlKem1024PrivateKey>,
+    /// Шифротекст ML-KEM под ключ собеседника — в заголовках текущей
+    /// цепочки отправки.
+    send_kem_ciphertext: Option<Vec<u8>>,
 }
 
 // Неполнота этого `Debug` — требование, а не упущение: поля с ключевым
@@ -206,7 +295,9 @@ impl RatchetState {
     ) -> Result<Self> {
         let our_ratchet = X25519PrivateKey::generate(rng);
         let dh = Zeroizing::new(our_ratchet.diffie_hellman(their_ratchet)?);
-        let (root_key, sending_chain) = kdf_root(shared_secret, &dh)?;
+        // Первая цепочка: постквантовая часть — уже в `shared_secret` (PQXDH);
+        // своего ключа ML-KEM собеседник ещё не видел.
+        let (root_key, sending_chain) = kdf_root(shared_secret, &dh, None)?;
 
         Ok(Self {
             root_key: Secret::new(root_key),
@@ -218,6 +309,8 @@ impl RatchetState {
             received_count: 0,
             previous_sending_length: 0,
             skipped: HashMap::new(),
+            our_kem: Some(MlKem1024PrivateKey::generate(rng)),
+            send_kem_ciphertext: None,
         })
     }
 
@@ -238,6 +331,8 @@ impl RatchetState {
             received_count: 0,
             previous_sending_length: 0,
             skipped: HashMap::new(),
+            our_kem: None,
+            send_kem_ciphertext: None,
         }
     }
 
@@ -286,10 +381,21 @@ impl RatchetState {
         let (next_chain, classic_key) = kdf_chain(chain.expose_secret())?;
         let message_key = mix(&classic_key, post_quantum)?;
 
+        // Сессия из прежней версии: своего ключа ML-KEM ещё нет — он
+        // заводится сейчас и идёт в заголовках с этого сообщения. Собеседник
+        // инкапсулирует под него в своей следующей цепочке.
+        if self.our_kem.is_none() {
+            self.our_kem = Some(MlKem1024PrivateKey::generate(&mut rand_core::OsRng));
+        }
+
         let header = Header {
             ratchet_key: self.our_ratchet.public_key().as_bytes(),
             previous_length: self.previous_sending_length,
             number: self.sent_count,
+            pq: Some(PqHeader {
+                ciphertext: self.send_kem_ciphertext.clone(),
+                public: self.our_kem.as_ref().map(|key| key.public_key().as_bytes()),
+            }),
         };
         let header_bytes = header.to_bytes();
 
@@ -300,7 +406,7 @@ impl RatchetState {
         self.sending_chain = Some(Secret::new(next_chain));
         self.sent_count = self.sent_count.saturating_add(1);
 
-        let mut out = Vec::with_capacity(HEADER_LEN.saturating_add(payload.len()));
+        let mut out = Vec::with_capacity(header_bytes.len().saturating_add(payload.len()));
         out.extend_from_slice(&header_bytes);
         out.extend_from_slice(&payload);
 
@@ -325,6 +431,17 @@ impl RatchetState {
         self.decrypt_hybrid(ciphertext, None, now)
     }
 
+    /// Расшифровывает сообщение прежнего формата (заголовок 40 байт, без
+    /// постквантовой части) — из конвертов версии 2, отправленных до
+    /// обновления и ждавших в очереди.
+    ///
+    /// # Errors
+    ///
+    /// Те же, что у [`RatchetState::decrypt`].
+    pub fn decrypt_legacy(&mut self, ciphertext: &Ciphertext, now: Timestamp) -> Result<Plaintext> {
+        self.decrypt_inner(ciphertext, false, None, now)
+    }
+
     /// Расшифровывает сообщение, подмешивая пост-квантовый секрет.
     ///
     /// Зеркало [`RatchetState::encrypt_hybrid`]: та же комбинация обеих
@@ -340,9 +457,19 @@ impl RatchetState {
         post_quantum: Option<&[u8; 32]>,
         now: Timestamp,
     ) -> Result<Plaintext> {
+        self.decrypt_inner(ciphertext, true, post_quantum, now)
+    }
+
+    fn decrypt_inner(
+        &mut self,
+        ciphertext: &Ciphertext,
+        hybrid: bool,
+        post_quantum: Option<&[u8; 32]>,
+        now: Timestamp,
+    ) -> Result<Plaintext> {
         let bytes = ciphertext.as_bytes();
-        let header = Header::parse(bytes)?;
-        let payload = bytes.get(HEADER_LEN..).ok_or(GasAppError::Malformed)?;
+        let (header, header_length) = Header::parse(bytes, hybrid)?;
+        let payload = bytes.get(header_length..).ok_or(GasAppError::Malformed)?;
         let header_bytes = header.to_bytes();
 
         self.expire_skipped(now);
@@ -362,7 +489,7 @@ impl RatchetState {
 
         if is_new_ratchet {
             self.skip_to(header.previous_length, now)?;
-            self.dh_ratchet(&their_ratchet, now)?;
+            self.dh_ratchet(&their_ratchet, header.pq.as_ref(), now)?;
         }
 
         // Случай 3: обычное сообщение текущей цепочки. Всё, что до него, —
@@ -447,6 +574,19 @@ impl RatchetState {
             out.extend_from_slice(&entry.stored_at.as_millis().to_be_bytes());
         }
 
+        // Расширение: постквантовая часть храповика. Прежние состояния
+        // кончаются на пропущенных ключах — и читаются без него.
+        out.push(STATE_PQ_EXTENSION);
+        let pq_flags =
+            u8::from(self.our_kem.is_some()) | (u8::from(self.send_kem_ciphertext.is_some()) << 1);
+        out.push(pq_flags);
+        if let Some(key) = self.our_kem.as_ref() {
+            out.extend_from_slice(key.expose_secret());
+        }
+        if let Some(ciphertext) = self.send_kem_ciphertext.as_ref() {
+            out.extend_from_slice(ciphertext);
+        }
+
         SessionState::from_serialized(Secret::new(out))
     }
 
@@ -510,6 +650,29 @@ impl RatchetState {
             );
         }
 
+        // Постквантовая часть — у состояний, записанных этой версией.
+        let (our_kem, send_kem_ciphertext) = if reader.is_empty() {
+            (None, None)
+        } else {
+            if reader.take_byte()? != STATE_PQ_EXTENSION {
+                return Err(GasAppError::Malformed);
+            }
+            let flags = reader.take_byte()?;
+            let our_kem = if flags & 0b01 != 0 {
+                Some(MlKem1024PrivateKey::from_seed(
+                    reader.take_array::<{ crate::mlkem::SEED_LEN }>()?,
+                ))
+            } else {
+                None
+            };
+            let ciphertext = if flags & 0b10 != 0 {
+                Some(reader.take_array::<1568>()?.to_vec())
+            } else {
+                None
+            };
+            (our_kem, ciphertext)
+        };
+
         Ok(Self {
             root_key: Secret::new(root_key),
             sending_chain,
@@ -520,6 +683,8 @@ impl RatchetState {
             received_count,
             previous_sending_length,
             skipped,
+            our_kem,
+            send_kem_ciphertext,
         })
     }
 
@@ -618,12 +783,32 @@ impl RatchetState {
     /// цепочка отправки. Именно двойное обновление даёт post-compromise
     /// security — утёкшее состояние перестаёт подходить, как только каждая
     /// сторона сделала по шагу.
-    fn dh_ratchet(&mut self, their_ratchet: &X25519PublicKey, now: Timestamp) -> Result<()> {
+    fn dh_ratchet(
+        &mut self,
+        their_ratchet: &X25519PublicKey,
+        pq: Option<&PqHeader>,
+        now: Timestamp,
+    ) -> Result<()> {
         self.their_ratchet = Some(*their_ratchet);
 
-        // Цепочка приёма — на нашем текущем ключе.
+        // Цепочка приёма — на нашем текущем ключе. Если собеседник
+        // инкапсулировал под наш ключ ML-KEM, его секрет входит в шаг:
+        // без него корень не вывести, даже зная выход DH.
+        let kem_receive = match pq.and_then(|pq| pq.ciphertext.as_deref()) {
+            Some(ciphertext) => Some(Zeroizing::new(
+                self.our_kem
+                    .as_ref()
+                    .ok_or(GasAppError::Crypto)?
+                    .decapsulate(ciphertext)?,
+            )),
+            None => None,
+        };
         let dh_receive = Zeroizing::new(self.our_ratchet.diffie_hellman(their_ratchet)?);
-        let (root_key, receiving_chain) = kdf_root(self.root_key.expose_secret(), &dh_receive)?;
+        let (root_key, receiving_chain) = kdf_root(
+            self.root_key.expose_secret(),
+            &dh_receive,
+            kem_receive.as_deref(),
+        )?;
         self.root_key = Secret::new(root_key);
         self.receiving_chain = Some(Secret::new(receiving_chain));
         self.received_count = 0;
@@ -638,11 +823,25 @@ impl RatchetState {
         // конкретное значение ключа.
         let new_ratchet = X25519PrivateKey::generate(&mut rand_core::OsRng);
         let dh_send = Zeroizing::new(new_ratchet.diffie_hellman(their_ratchet)?);
-        let (root_key, sending_chain) = kdf_root(self.root_key.expose_secret(), &dh_send)?;
+
+        // Наша новая цепочка — с инкапсуляцией под свежий ключ ML-KEM
+        // собеседника (если он его прислал) и с нашим новым ключом.
+        let (kem_send, kem_ciphertext) = match pq.and_then(|pq| pq.public.as_deref()) {
+            Some(public) => {
+                let (shared, ciphertext) =
+                    MlKem1024PublicKey::from_bytes(public)?.encapsulate(&mut rand_core::OsRng);
+                (Some(Zeroizing::new(shared)), Some(ciphertext))
+            }
+            None => (None, None),
+        };
+        let (root_key, sending_chain) =
+            kdf_root(self.root_key.expose_secret(), &dh_send, kem_send.as_deref())?;
 
         self.root_key = Secret::new(root_key);
         self.sending_chain = Some(Secret::new(sending_chain));
         self.our_ratchet = new_ratchet;
+        self.send_kem_ciphertext = kem_ciphertext;
+        self.our_kem = Some(MlKem1024PrivateKey::generate(&mut rand_core::OsRng));
         self.previous_sending_length = self.sent_count;
         self.sent_count = 0;
 
@@ -697,12 +896,32 @@ impl RatchetState {
 /// Прежний корень выступает солью, выход DH — входным материалом. Так новый
 /// корень зависит и от всей истории сессии, и от свежего DH: компрометация
 /// одного из двух не раскрывает результат.
-fn kdf_root(root_key: &[u8; 32], dh: &[u8; 32]) -> Result<([u8; 32], [u8; 32])> {
-    let hkdf = Hkdf::<Sha256>::new(Some(root_key), dh);
+fn kdf_root(
+    root_key: &[u8; 32],
+    dh: &[u8; 32],
+    kem: Option<&[u8; 32]>,
+) -> Result<([u8; 32], [u8; 32])> {
     let mut output = Zeroizing::new([0u8; 64]);
 
-    hkdf.expand(ROOT_KDF_INFO, output.as_mut_slice())
-        .map_err(|_| GasAppError::Crypto)?;
+    match kem {
+        // 🔐 Гибридный шаг: `ikm = DH ‖ ML-KEM`. Противнику нужны обе
+        // половины — X25519 падает перед квантовым компьютером, решётки —
+        // возможно, перед новой атакой; вместе — нет.
+        Some(kem) => {
+            let mut ikm = Zeroizing::new([0u8; 64]);
+            let (dh_part, kem_part) = ikm.split_at_mut(32);
+            dh_part.copy_from_slice(dh);
+            kem_part.copy_from_slice(kem);
+            Hkdf::<Sha256>::new(Some(root_key), ikm.as_slice())
+                .expand(PQ_ROOT_KDF_INFO, output.as_mut_slice())
+                .map_err(|_| GasAppError::Crypto)?;
+        }
+        None => {
+            Hkdf::<Sha256>::new(Some(root_key), dh)
+                .expand(ROOT_KDF_INFO, output.as_mut_slice())
+                .map_err(|_| GasAppError::Crypto)?;
+        }
+    }
 
     let (root, chain) = output.split_at(32);
     let root: [u8; 32] = root.try_into().map_err(|_| GasAppError::Crypto)?;
@@ -765,6 +984,11 @@ impl<'a> Reader<'a> {
         self.offset = end;
 
         slice.try_into().map_err(|_| GasAppError::Malformed)
+    }
+
+    /// Прочитано ли всё.
+    const fn is_empty(&self) -> bool {
+        self.offset >= self.bytes.len()
     }
 
     /// Считывает один байт.
@@ -885,7 +1109,142 @@ mod tests {
             received_count: state.received_count,
             previous_sending_length: state.previous_sending_length,
             skipped: HashMap::new(),
+            our_kem: state
+                .our_kem
+                .as_ref()
+                .map(|key| MlKem1024PrivateKey::from_seed(*key.expose_secret())),
+            send_kem_ciphertext: state.send_kem_ciphertext.clone(),
         }
+    }
+
+    /// Сообщение прежнего формата (заголовок 40 байт) — как его слала
+    /// версия 1.2.
+    fn encrypt_legacy(state: &mut RatchetState, text: &[u8]) -> Ciphertext {
+        let chain = state.sending_chain.as_ref().unwrap();
+        let (next_chain, message_key) = kdf_chain(chain.expose_secret()).unwrap();
+        let header = Header {
+            ratchet_key: state.our_ratchet.public_key().as_bytes(),
+            previous_length: state.previous_sending_length,
+            number: state.sent_count,
+            pq: None,
+        };
+        let header_bytes = header.to_bytes();
+        let payload = seal(&message_key, text, &header_bytes).unwrap();
+        state.sending_chain = Some(Secret::new(next_chain));
+        state.sent_count = state.sent_count.saturating_add(1);
+        let mut out = header_bytes;
+        out.extend_from_slice(&payload);
+        Ciphertext::new(out)
+    }
+
+    /// 🔐 Каждая новая цепочка несёт инкапсуляцию ML-KEM-1024 под ключ
+    /// собеседника: после полного круга заголовки содержат и шифротекст,
+    /// и новый ключ, и переписка идёт дальше.
+    #[test]
+    fn every_chain_carries_an_ml_kem_step() {
+        let (mut alice, mut bob) = session_pair();
+
+        let first = encrypt(&mut alice, b"1");
+        let (header, _) = Header::parse(first.as_bytes(), true).unwrap();
+        let pq = header.pq.unwrap();
+        assert!(
+            pq.ciphertext.is_none(),
+            "первой цепочке инкапсулировать не подо что"
+        );
+        assert_eq!(pq.public.unwrap().len(), MlKem1024PublicKey::LEN);
+        bob.decrypt(&first, now()).unwrap();
+
+        for round in 0..4 {
+            let reply = encrypt(&mut bob, b"reply");
+            let (header, _) = Header::parse(reply.as_bytes(), true).unwrap();
+            let pq = header.pq.unwrap();
+            assert_eq!(
+                pq.ciphertext.unwrap().len(),
+                MlKem1024PublicKey::CIPHERTEXT_LEN,
+                "круг {round}"
+            );
+            assert!(pq.public.is_some());
+            assert_eq!(alice.decrypt(&reply, now()).unwrap().expose(), b"reply");
+
+            let next = encrypt(&mut alice, b"next");
+            let (header, _) = Header::parse(next.as_bytes(), true).unwrap();
+            assert!(header.pq.unwrap().ciphertext.is_some());
+            assert_eq!(bob.decrypt(&next, now()).unwrap().expose(), b"next");
+        }
+    }
+
+    /// 🔐 Знать всё классическое состояние (корень, цепочки, ключи X25519)
+    /// недостаточно: после следующего шага нужен ещё закрытый ключ ML-KEM.
+    /// Так выглядит противник, сломавший X25519 квантовым компьютером, но
+    /// не ML-KEM.
+    #[test]
+    fn classical_state_alone_cannot_follow_the_pq_step() {
+        let (mut alice, mut bob) = session_pair();
+        bob.decrypt(&encrypt(&mut alice, b"hi"), now()).unwrap();
+
+        // Противник: точная копия Алисы, кроме ключа ML-KEM.
+        let mut eve = snapshot(&alice);
+        eve.our_kem = Some(MlKem1024PrivateKey::generate(&mut OsRng));
+
+        let reply = encrypt(&mut bob, b"secret");
+        assert!(eve.decrypt(&reply, now()).is_err());
+        assert_eq!(alice.decrypt(&reply, now()).unwrap().expose(), b"secret");
+    }
+
+    /// Сессия из 1.2: сообщения прежнего формата из очереди читаются, а
+    /// после обновления обеих сторон переписка переходит на постквантовый
+    /// храповик без новой сессии.
+    #[test]
+    fn a_legacy_session_upgrades_in_place() {
+        let (mut alice, mut bob) = session_pair();
+        // Состояние 1.2: без постквантовой части.
+        alice.our_kem = None;
+        let old = encrypt_legacy(&mut alice, b"from 1.2");
+        let restored = RatchetState::deserialize(&bob.serialize()).unwrap();
+        bob = restored;
+        assert_eq!(
+            bob.decrypt_legacy(&old, now()).unwrap().expose(),
+            b"from 1.2"
+        );
+
+        // Боб уже на 1.3: его цепочка — с новым ключом ML-KEM, без
+        // шифротекста (Алиса ключа не публиковала).
+        let reply = encrypt(&mut bob, b"from 1.3");
+        let (header, _) = Header::parse(reply.as_bytes(), true).unwrap();
+        assert!(header.pq.as_ref().unwrap().ciphertext.is_none());
+        assert_eq!(alice.decrypt(&reply, now()).unwrap().expose(), b"from 1.3");
+
+        // Дальше — полный гибрид в обе стороны.
+        let back = encrypt(&mut alice, b"hybrid");
+        let (header, _) = Header::parse(back.as_bytes(), true).unwrap();
+        assert!(header.pq.unwrap().ciphertext.is_some());
+        assert_eq!(bob.decrypt(&back, now()).unwrap().expose(), b"hybrid");
+        let again = encrypt(&mut bob, b"both ways");
+        assert_eq!(alice.decrypt(&again, now()).unwrap().expose(), b"both ways");
+    }
+
+    /// Постквантовая часть переживает запись в базу; прежнее состояние
+    /// (без расширения) читается.
+    #[test]
+    fn pq_state_survives_serialization() {
+        let (mut alice, mut bob) = session_pair();
+        bob.decrypt(&encrypt(&mut alice, b"a"), now()).unwrap();
+        let reply = encrypt(&mut bob, b"b");
+
+        let mut alice = RatchetState::deserialize(&alice.serialize()).unwrap();
+        assert_eq!(alice.decrypt(&reply, now()).unwrap().expose(), b"b");
+        let next = encrypt(&mut alice, b"c");
+        let mut bob = RatchetState::deserialize(&bob.serialize()).unwrap();
+        assert_eq!(bob.decrypt(&next, now()).unwrap().expose(), b"c");
+
+        // Без расширения — прежний формат.
+        let mut legacy = bob.serialize().serialized().expose_secret().clone();
+        let extension =
+            2 + crate::mlkem::SEED_LEN + bob.send_kem_ciphertext.as_ref().map_or(0, Vec::len);
+        legacy.truncate(legacy.len().saturating_sub(extension));
+        let state =
+            RatchetState::deserialize(&SessionState::from_serialized(Secret::new(legacy))).unwrap();
+        assert!(state.our_kem.is_none());
     }
 
     #[test]

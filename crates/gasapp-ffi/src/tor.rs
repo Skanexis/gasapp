@@ -383,3 +383,10 @@ pub fn close_tor_web_port() {
         }
     });
 }
+
+/// Сервер требует обновить приложение (ответил `426`): платформа
+/// показывает экран «Обновите GasApp» вместо переписки.
+#[uniffi::export]
+pub fn update_required() -> bool {
+    gasapp_net::client::update_required()
+}

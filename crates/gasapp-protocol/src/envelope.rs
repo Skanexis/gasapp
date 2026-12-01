@@ -46,7 +46,15 @@ use crate::keys::PreKeyId;
 /// версии 2 те же, что у версии 1, но рукопожатие другое (PQXDH v2).
 /// Без смены номера конверт прежней сборки разбирался бы и молча
 /// не расшифровывался.
-pub const ENVELOPE_VERSION: u8 = crate::ProtocolVersion::CURRENT.as_u8();
+///
+/// Версия 3 — постквантовый храповик в сессиях: шифротекст Double Ratchet
+/// несёт в заголовке шифротекст и открытый ключ ML-KEM-1024
+/// (`double_ratchet`, заголовок v2). Отправляется только она.
+pub const ENVELOPE_VERSION: u8 = 3;
+
+/// Прежняя версия конверта (храповик без постквантовой части). Только
+/// принимается — из очередей, накопленных до обновления.
+pub const LEGACY_ENVELOPE_VERSION: u8 = 2;
 
 /// Тип конверта: инициация сессии.
 const KIND_INITIAL: u8 = 1;
@@ -178,12 +186,27 @@ impl Envelope {
     /// одну ошибку намеренно: подробный разбор причины отказа
     /// подсказывал бы атакующему, как подобрать корректный конверт.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        Self::from_bytes_versioned(bytes).map(|(envelope, _)| envelope)
+    }
+
+    /// Разбирает конверт и сообщает, нового ли он формата (версия 3):
+    /// от этого зависит разбор шифротекста храповика.
+    ///
+    /// # Errors
+    ///
+    /// Те же, что у [`Envelope::from_bytes`].
+    pub fn from_bytes_versioned(bytes: &[u8]) -> Result<(Self, bool)> {
         let mut reader = Reader::new(bytes);
 
-        if reader.take_u8()? != ENVELOPE_VERSION {
-            return Err(GasAppError::Malformed);
-        }
+        let hybrid = match reader.take_u8()? {
+            ENVELOPE_VERSION => true,
+            LEGACY_ENVELOPE_VERSION => false,
+            _ => return Err(GasAppError::Malformed),
+        };
+        Self::parse_body(&mut reader).map(|envelope| (envelope, hybrid))
+    }
 
+    fn parse_body(reader: &mut Reader<'_>) -> Result<Self> {
         match reader.take_u8()? {
             KIND_INITIAL => {
                 let identity_key = PublicKeyBytes::new(reader.take_array::<KEY_LEN>()?);

@@ -141,7 +141,36 @@ pub struct ApiClient<T: Transport> {
     transport: T,
 }
 
+/// Заголовок с версией протокола клиента (`x-gasapp-protocol`).
+pub const PROTOCOL_HEADER: &str = "x-gasapp-protocol";
+
+/// Версия протокола этого клиента: постквантовый храповик в сессиях,
+/// конверт версии 3. Узел, требующий большей, отвечает `426`.
+pub const CLIENT_PROTOCOL: u8 = 3;
+
+/// Сервер ответил `426 Upgrade Required`: приложение устарело.
+static UPDATE_REQUIRED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Требует ли сервер обновить приложение (был ответ `426`).
+#[must_use]
+pub fn update_required() -> bool {
+    UPDATE_REQUIRED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 impl<T: Transport> ApiClient<T> {
+    /// Отправляет запрос с версией протокола клиента и запоминает
+    /// требование обновиться (`426`).
+    fn dispatch(&self, mut request: HttpRequest) -> Result<HttpResponse> {
+        request
+            .headers
+            .push((PROTOCOL_HEADER.to_owned(), CLIENT_PROTOCOL.to_string()));
+        let response = self.transport.execute(&request)?;
+        if response.status == 426 {
+            UPDATE_REQUIRED.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        Ok(response)
+    }
+
     /// Создаёт клиент поверх транспорта.
     pub const fn new(transport: T) -> Self {
         Self { transport }
@@ -441,7 +470,7 @@ impl<T: Transport> ApiClient<T> {
         let headers =
             crate::auth::signature_headers(signer, Method::Post.as_str(), &path, &payload)?;
 
-        let response = self.transport.execute(&HttpRequest {
+        let response = self.dispatch(HttpRequest {
             method: Method::Post,
             path,
             body: None,
@@ -1809,7 +1838,7 @@ impl<T: Transport> ApiClient<T> {
         headers: Vec<(String, String)>,
         anonymous: bool,
     ) -> Result<HttpResponse> {
-        let response = self.transport.execute(&HttpRequest {
+        let response = self.dispatch(HttpRequest {
             method,
             path,
             body,
@@ -1839,7 +1868,7 @@ impl<T: Transport> ApiClient<T> {
     /// [`GasAppError::Network`] при сбое соединения;
     /// [`GasAppError::Malformed`] — сервер вернул не адрес.
     pub fn upload_attachment(&self, payload: Vec<u8>, pow_nonce: u64) -> Result<String> {
-        let response = self.transport.execute(&HttpRequest {
+        let response = self.dispatch(HttpRequest {
             method: Method::Post,
             path: "/v1/attachments/blob".to_owned(),
             body: None,
@@ -1942,6 +1971,8 @@ fn check_status(response: &HttpResponse) -> Result<()> {
         422 => Err(GasAppError::EmailTaken),
         // 423 — аккаунт заморожен либо заблокирован оператором.
         423 => Err(GasAppError::AccountRestricted),
+        // 426 — приложение устарело: сервер требует новую версию протокола.
+        426 => Err(GasAppError::UnsupportedProtocolVersion),
         // 429 и 5xx лечатся повтором, поэтому попадают в очередь.
         429 | 500..=599 => Err(GasAppError::Network),
         _ => Err(GasAppError::Malformed),

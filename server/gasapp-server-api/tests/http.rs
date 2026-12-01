@@ -2445,3 +2445,37 @@ async fn a_report_carries_a_reason_and_sealed_evidence() {
         .await
         .unwrap();
 }
+
+/// Обязательное обновление: узел с наименьшей версией протокола
+/// отвечает старым клиентам `426`, новым — как обычно; сокет
+/// уведомлений и `/health` не проверяются.
+#[tokio::test]
+async fn old_clients_are_told_to_update() {
+    let shared = require_state!();
+    let Ok(mut state) = Arc::try_unwrap(shared) else {
+        panic!("состояние ещё используется");
+    };
+    state.min_client_protocol = gasapp_server_api::upgrade::CURRENT_CLIENT_PROTOCOL;
+    let state = Arc::new(state);
+
+    let send = |version: Option<&'static str>, uri: &'static str| {
+        let state = Arc::clone(&state);
+        async move {
+            let mut request = Request::builder().method("GET").uri(uri);
+            if let Some(version) = version {
+                request = request.header(gasapp_server_api::upgrade::PROTOCOL_HEADER, version);
+            }
+            gasapp_server_api::router(state)
+                .oneshot(request.body(Body::empty()).unwrap())
+                .await
+                .unwrap()
+                .status()
+        }
+    };
+
+    let path = "/v1/keys/00000000-0000-0000-0000-000000000000/count";
+    assert_eq!(send(None, path).await, StatusCode::UPGRADE_REQUIRED);
+    assert_eq!(send(Some("2"), path).await, StatusCode::UPGRADE_REQUIRED);
+    assert_ne!(send(Some("3"), path).await, StatusCode::UPGRADE_REQUIRED);
+    assert_ne!(send(None, "/health").await, StatusCode::UPGRADE_REQUIRED);
+}

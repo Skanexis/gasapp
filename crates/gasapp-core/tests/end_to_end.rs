@@ -129,6 +129,8 @@ struct ServerState {
     /// **отправил**: подпись под запросом видна только здесь —
     /// в ответе её нет, и её отсутствие выглядело бы как успех.
     requests: Vec<(String, Vec<(String, String)>)>,
+    /// Был запрос без `x-gasapp-protocol: 3`.
+    protocol_headers_missing: bool,
 
     /// После скольких успешных подтверждений доставки сервер начинает
     /// отвечать 500 — сбой посреди пачки.
@@ -1755,9 +1757,21 @@ impl Transport for FakeServer {
         let mut state = self.state.borrow_mut();
         let path = request.path.as_str();
 
-        state
-            .requests
-            .push((request.path.clone(), request.headers.clone()));
+        // Версия протокола — у каждого запроса (обязательное обновление);
+        // она одна у всех клиентов этой версии и о человеке ничего не
+        // говорит. Проверки «анонимный запрос — без заголовков» смотрят
+        // на остальные.
+        state.protocol_headers_missing |= !request
+            .headers
+            .iter()
+            .any(|(name, value)| name == "x-gasapp-protocol" && value == "3");
+        let identifying: Vec<(String, String)> = request
+            .headers
+            .iter()
+            .filter(|(name, _)| name != "x-gasapp-protocol")
+            .cloned()
+            .collect();
+        state.requests.push((request.path.clone(), identifying));
 
         if state.sends_refused
             && request.method == Method::Post
@@ -3646,6 +3660,41 @@ fn alice_and_bob(
     confirm_pair(&alice, "alice", &bob, "bob");
 
     (alice, bob, alice_device, bob_device)
+}
+
+/// 🔐 Каждый запрос называет версию протокола (обязательное обновление:
+/// узел отвечает `426` старым клиентам), а переписка идёт конвертами
+/// версии 3 с постквантовым храповиком.
+#[test]
+fn every_request_names_the_protocol_and_sessions_are_post_quantum() {
+    let server = FakeServer::new();
+    let dir = tempfile::tempdir().expect("каталог");
+    let (alice, bob, alice_device, bob_device) = alice_and_bob(&server, &dir);
+
+    for round in 0..3 {
+        alice
+            .send_message("bob", &format!("к Бобу {round}"), now(), &mut OsRng)
+            .expect("отправка");
+        bob.receive_messages(&bob_device, now()).expect("приём");
+        bob.send_message("alice", &format!("к Алисе {round}"), now(), &mut OsRng)
+            .expect("ответ");
+        alice.receive_messages(&alice_device, now()).expect("приём");
+    }
+
+    assert!(
+        !server.state.borrow().protocol_headers_missing,
+        "запрос без версии протокола"
+    );
+    let texts: Vec<String> = alice
+        .messages(
+            &alice.contacts().expect("контакты")[0].chat_id.expect("чат"),
+            50,
+        )
+        .expect("переписка")
+        .into_iter()
+        .map(|message| message.text)
+        .collect();
+    assert!(texts.iter().any(|text| text == "к Алисе 2"), "{texts:?}");
 }
 
 /// Две галочки: принявший сообщение подтверждает доставку — но не в

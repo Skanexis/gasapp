@@ -1092,4 +1092,7 @@ No GasApp yet? The link shows where to get it.</string>
     <string name="readers_warning_title">An app can read your chats</string>
     <string name="readers_warning_body">%1$s can read what is on the screen, including GasApp chats (this Android version cannot hide them). Spyware and AI agents work this way. If you didn’t turn it on yourself, turn it off.</string>
     <string name="readers_warning_open">Open settings</string>
+    <string name="update_required_title">Update GasApp</string>
+    <string name="update_required_body">This version is out of date: the server now requires a newer, more secure encryption protocol. Messages are waiting for you on the server and will arrive once you update.</string>
+    <string name="update_required_action">Update</string>
 </resources>

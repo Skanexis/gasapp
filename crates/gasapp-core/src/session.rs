@@ -185,7 +185,10 @@ pub fn receive(
     raw_envelope: &[u8],
     now: Timestamp,
 ) -> Result<IncomingMessage> {
-    match Envelope::from_bytes(raw_envelope)? {
+    // Версия конверта решает формат храповика: 3 — с постквантовой частью
+    // в заголовке, 2 — прежний, из очередей до обновления.
+    let (envelope, hybrid) = Envelope::from_bytes_versioned(raw_envelope)?;
+    match envelope {
         Envelope::Initial {
             identity_key,
             ephemeral_key,
@@ -204,12 +207,18 @@ pub fn receive(
             kem_pre_key_id,
             kem_one_time,
             &payload,
+            hybrid,
             now,
         ),
         Envelope::Message { payload } => {
             let state = session.ok_or(GasAppError::SessionNotFound)?;
             let mut ratchet = RatchetState::deserialize(state)?;
-            let plaintext = ratchet.decrypt(&gasapp_types::Ciphertext::new(payload), now)?;
+            let ciphertext = gasapp_types::Ciphertext::new(payload);
+            let plaintext = if hybrid {
+                ratchet.decrypt(&ciphertext, now)?
+            } else {
+                ratchet.decrypt_legacy(&ciphertext, now)?
+            };
 
             Ok(IncomingMessage {
                 plaintext,
@@ -235,6 +244,7 @@ fn accept_initial(
     kem_pre_key_id: PreKeyId,
     kem_one_time: bool,
     payload: &[u8],
+    hybrid: bool,
     now: Timestamp,
 ) -> Result<IncomingMessage> {
     // Приватная часть одноразового предключа ищется по идентификатору,
@@ -278,6 +288,7 @@ fn accept_initial(
             ephemeral_key,
             kem_ciphertext,
             payload,
+            hybrid,
             now,
         ) {
             Ok((plaintext, ratchet)) => {
@@ -313,6 +324,7 @@ fn try_accept(
     ephemeral_key: &PublicKeyBytes,
     kem_ciphertext: &[u8],
     payload: &[u8],
+    hybrid: bool,
     now: Timestamp,
 ) -> Result<(gasapp_types::Plaintext, RatchetState)> {
     let shared = pqxdh::respond(
@@ -332,7 +344,12 @@ fn try_accept(
     let our_ratchet = X25519PrivateKey::from_bytes(signed_pre_key.expose_secret())?;
     let mut ratchet = RatchetState::accept(shared.expose_secret(), our_ratchet);
 
-    let plaintext = ratchet.decrypt(&gasapp_types::Ciphertext::new(payload.to_vec()), now)?;
+    let ciphertext = gasapp_types::Ciphertext::new(payload.to_vec());
+    let plaintext = if hybrid {
+        ratchet.decrypt(&ciphertext, now)?
+    } else {
+        ratchet.decrypt_legacy(&ciphertext, now)?
+    };
 
     Ok((plaintext, ratchet))
 }
