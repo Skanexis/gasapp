@@ -74,6 +74,8 @@ enum Reauth {
             PinAttempts.reset()
             return .ok
         case false?:
+            // 🔐 PIN под принуждением и в повторной проверке — стирание.
+            if (try? await Background.run({ CoreStore.shared.isDuress(pin: copy) })) == true { return .wiped }
             if PinAttempts.shouldWipe { return .wiped }
             return .refused(L10n.t("PIN не подошёл", "Wrong PIN", "PIN errato"))
         case nil:

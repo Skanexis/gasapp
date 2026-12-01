@@ -60,6 +60,8 @@ class PrivacyActivity : AppCompatActivity() {
 
         bindPresence()
         bindScreenshots()
+        bindDeviceLocks()
+        bindDuress()
         bindBiometric()
         bindWipe()
         bindAutoLock()
@@ -112,6 +114,132 @@ class PrivacyActivity : AppCompatActivity() {
      * сделанный между двумя состояниями, попал бы в систему. Проще
      * и честнее — применять при создании экрана.
      */
+    /**
+     * 🔐 Запирание по событиям телефона: экран погас, подключён компьютер.
+     * Выключение — ослабление, только по PIN.
+     */
+    private fun bindDeviceLocks() {
+        for ((id, key, label, hint) in listOf(
+            Quad(R.id.privacy_lock_screen_off, Settings.LOCK_ON_SCREEN_OFF, R.string.privacy_lock_screen_off, R.string.privacy_lock_screen_off_hint),
+            Quad(R.id.privacy_lock_usb, Settings.LOCK_ON_USB, R.string.privacy_lock_usb, R.string.privacy_lock_usb_hint),
+        )) {
+            lateinit var toggle: SettingsToggle
+            toggle = SettingsToggle.bind(
+                root = findViewById(id),
+                label = label,
+                hint = hint,
+                icon = R.drawable.ic_lock,
+                checked = readBool(key, default = true),
+            ) { wanted ->
+                if (wanted) return@bind writeBool(key, true)
+                weakenAfterPin { if (writeBool(key, false)) toggle.isChecked = false }
+                false
+            }
+        }
+    }
+
+    private data class Quad(val id: Int, val key: String, val label: Int, val hint: Int)
+
+    /** 🔐 PIN под принуждением (`Duress`): задать, сменить, убрать — по PIN. */
+    private fun bindDuress() {
+        SettingsRow.bind(
+            root = findViewById(R.id.privacy_duress),
+            label = R.string.privacy_duress,
+            value = getString(
+                if (org.gasapp.app.core.Duress.isSet(this)) R.string.privacy_duress_on else R.string.privacy_duress_off,
+            ),
+            icon = R.drawable.ic_trash,
+            onClick = {
+                Reauth.require(this, R.string.privacy_duress) {
+                    if (org.gasapp.app.core.Duress.isSet(this)) offerDuressRemoval() else explainDuress()
+                }
+            },
+        )
+    }
+
+    private fun explainDuress() {
+        GasAppDialog(this)
+            .title(R.string.privacy_duress)
+            .message(R.string.privacy_duress_body)
+            .secondary()
+            .primary(R.string.privacy_duress_set) { askDuress(null) }
+            .show()
+    }
+
+    private fun offerDuressRemoval() {
+        GasAppDialog(this)
+            .title(R.string.privacy_duress)
+            .message(R.string.privacy_duress_body)
+            .secondary(R.string.privacy_duress_remove) {
+                org.gasapp.app.core.Duress.clear(this)
+                bindDuress()
+            }
+            .primary(R.string.privacy_duress_change) { askDuress(null) }
+            .show()
+    }
+
+    /** Новый PIN под принуждением: дважды и не совпадает с основным. */
+    private fun askDuress(first: ByteArray?) {
+        val view = layoutInflater.inflate(R.layout.dialog_pin, null)
+        var shown: GasAppDialog.Shown? = null
+        PinPad(view) { pad ->
+            val pin = pad.take()
+            pad.setEnabled(false)
+            shown?.setBusy(true)
+            if (first == null) {
+                lifecycleScope.launch {
+                    val sameAsMain = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val key = Core.deriveKey(this@PrivacyActivity, pin)
+                            try {
+                                Core.keyOpensStorage(key)
+                            } finally {
+                                key.fill(0)
+                            }
+                        }.getOrDefault(true)
+                    }
+                    shown?.setBusy(false)
+                    if (sameAsMain) {
+                        pin.fill(0)
+                        pad.showWrong()
+                        pad.setEnabled(true)
+                        shown?.showError(R.string.privacy_duress_same)
+                    } else {
+                        shown?.dismiss()
+                        askDuress(pin)
+                    }
+                }
+            } else {
+                val same = first.contentEquals(pin)
+                first.fill(0)
+                if (!same) {
+                    pin.fill(0)
+                    shown?.dismiss()
+                    GasAppToast.show(this, R.string.privacy_duress_mismatch, GasAppToast.Tone.Error)
+                } else {
+                    lifecycleScope.launch {
+                        withContext(Dispatchers.IO) {
+                            try {
+                                org.gasapp.app.core.Duress.set(this@PrivacyActivity, pin)
+                            } finally {
+                                pin.fill(0)
+                            }
+                        }
+                        shown?.dismiss()
+                        GasAppToast.show(this@PrivacyActivity, R.string.privacy_duress_saved, GasAppToast.Tone.Success)
+                        bindDuress()
+                    }
+                }
+            }
+        }
+        shown = GasAppDialog(this)
+            .title(if (first == null) R.string.privacy_duress_enter else R.string.privacy_duress_repeat)
+            .content(view)
+            .secondary()
+            .alwaysSecure()
+            .show()
+    }
+
     private fun bindScreenshots() {
         lateinit var toggle: SettingsToggle
 

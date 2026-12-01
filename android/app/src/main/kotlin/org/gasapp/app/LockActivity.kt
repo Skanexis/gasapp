@@ -469,6 +469,18 @@ class LockActivity : AppCompatActivity() {
             // бы мессенджер с неверным ключом.
             Core.close()
 
+            // 🔐 PIN под принуждением: тихо стереть и открыться как
+            // только что установленное приложение.
+            if (opened.exceptionOrNull() is org.gasapp.app.core.Duress.Triggered) {
+                withContext(Dispatchers.IO) { AccountWipe.wipe(app) }
+                startActivity(
+                    Intent(app, OnboardingActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
+                )
+                if (!isFinishing && !isDestroyed) finish()
+                return@launch
+            }
+
             // 🔐 Ключ Keystore не ответил: PIN ни с чем не сверялся.
             // Это не неверная попытка — она не считается, не ведёт к
             // стиранию, и экран говорит, что случилось на самом деле.

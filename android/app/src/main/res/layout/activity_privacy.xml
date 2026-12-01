@@ -66,6 +66,18 @@
                 <include
                     android:id="@+id/privacy_screenshots"
                     layout="@layout/item_settings_toggle" />
+
+                <include
+                    android:id="@+id/privacy_lock_screen_off"
+                    layout="@layout/item_settings_toggle" />
+
+                <include
+                    android:id="@+id/privacy_lock_usb"
+                    layout="@layout/item_settings_toggle" />
+
+                <include
+                    android:id="@+id/privacy_duress"
+                    layout="@layout/item_settings_row" />
             </org.gasapp.app.components.GasAppGroup>
 
             <!--

@@ -114,6 +114,9 @@ final class CoreStore: @unchecked Sendable {
         var stretched = try [UInt8](deriveStorageKey(pin: Data(pin), salt: salt))
         defer { stretched.wipe() }
 
+        // 🔐 PIN под принуждением — не вход, а стирание (`Duress`).
+        if !creating && Duress.matches(stretched: stretched) { throw Duress.Triggered() }
+
         let probe = try enclaveProbePoint(stretched: Data(stretched), salt: salt)
         var response = try EnclaveKey.respond(to: probe, create: creating)
         defer { response.wipe() }
@@ -134,6 +137,24 @@ final class CoreStore: @unchecked Sendable {
         let pinCopy = Data(pin)
         Background.detach { try? opened.establishVaultVerifier(pin: pinCopy, salt: salt) }
         return opened
+    }
+
+    /// Метка PIN под принуждением (`Duress`) — та же растяжка, что у ключа.
+    func duressTag(pin: [UInt8]) throws -> Data {
+        let salt: Data = try {
+            lock.lock(); defer { lock.unlock() }
+            return try self.salt(create: false)
+        }()
+        var stretched = try [UInt8](deriveStorageKey(pin: Data(pin), salt: salt))
+        defer { stretched.wipe() }
+        return Duress.tag(stretched: stretched)
+    }
+
+    /// Совпадает ли PIN с PIN под принуждением.
+    func isDuress(pin: [UInt8]) -> Bool {
+        guard Duress.isSet, let tag = try? duressTag(pin: pin) else { return false }
+        guard let stored = SecureStore.data("duress.tag"), stored.count == tag.count else { return false }
+        return zip(stored, tag).reduce(UInt8(0)) { $0 | ($1.0 ^ $1.1) } == 0
     }
 
     /// 🔐 Ключ базы из PIN — без открытия: только для включения Face ID.

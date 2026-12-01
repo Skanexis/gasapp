@@ -118,6 +118,13 @@ struct LockScreen: View {
             do {
                 let copy = pin
                 opened = try await Background.run { try CoreStore.shared.unlock(pin: copy) }
+            } catch is Duress.Triggered {
+                // 🔐 PIN под принуждением: тихо стереть и открыться как
+                // только что установленное приложение.
+                pin.wipe()
+                working = false
+                model.didWipe()
+                return
             } catch EnclaveKey.Failure.unavailable {
                 // 🔐 Ключа Enclave нет (приложение восстановили из копии
                 // на другой телефон): эта база здесь не откроется ничем.

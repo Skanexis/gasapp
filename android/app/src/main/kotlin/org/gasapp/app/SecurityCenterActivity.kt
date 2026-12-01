@@ -287,6 +287,20 @@ class SecurityCenterActivity : AppCompatActivity() {
             readersCheck(),
             keyboardCheck(),
 
+            // 🔐 Отладка по USB: так телефон читают «доверенным» компьютером.
+            Check(
+                label = R.string.security_check_adb,
+                passed = runCatching {
+                    android.provider.Settings.Global.getInt(contentResolver, android.provider.Settings.Global.ADB_ENABLED, 0) == 0
+                }.getOrDefault(true),
+                detail = getString(R.string.security_check_adb_hint),
+                fix = {
+                    runCatching {
+                        startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
+                    }
+                },
+            ),
+
             // ⚠️ Признаки root. Проверка эвристическая, и её
             // отрицательный ответ ничего не гарантирует — так и
             // написано в подписи строки.

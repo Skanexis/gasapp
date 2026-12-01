@@ -1095,4 +1095,22 @@ No GasApp yet? The link shows where to get it.</string>
     <string name="update_required_title">Update GasApp</string>
     <string name="update_required_body">This version is out of date: the server now requires a newer, more secure encryption protocol. Messages are waiting for you on the server and will arrive once you update.</string>
     <string name="update_required_action">Update</string>
+    <string name="privacy_lock_screen_off">Lock when the screen turns off</string>
+    <string name="privacy_lock_screen_off_hint">A phone taken just after use does not keep chats open in memory</string>
+    <string name="privacy_lock_usb">Lock when connected to a computer</string>
+    <string name="privacy_lock_usb_hint">Forensic tools connect over USB; charging alone does not lock</string>
+    <string name="security_check_adb">USB debugging is off</string>
+    <string name="security_check_adb_hint">With USB debugging on, a computer this phone trusts can read and control it. Turn it off in Developer options.</string>
+    <string name="privacy_duress">PIN under duress</string>
+    <string name="privacy_duress_on">On</string>
+    <string name="privacy_duress_off">Off</string>
+    <string name="privacy_duress_body">A second PIN for when you are forced to open GasApp. Entering it silently erases chats, keys and files on this phone, and GasApp opens as if just installed. Choose one you will not type by mistake.</string>
+    <string name="privacy_duress_set">Set a PIN</string>
+    <string name="privacy_duress_change">Change</string>
+    <string name="privacy_duress_remove">Remove</string>
+    <string name="privacy_duress_enter">New PIN under duress</string>
+    <string name="privacy_duress_repeat">Repeat the PIN</string>
+    <string name="privacy_duress_same">It must differ from your main PIN</string>
+    <string name="privacy_duress_mismatch">The PINs did not match</string>
+    <string name="privacy_duress_saved">PIN under duress set</string>
 </resources>

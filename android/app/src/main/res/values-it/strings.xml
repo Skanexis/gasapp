@@ -1002,4 +1002,22 @@ Non hai GasApp? Il link ti mostra dove scaricarla.</string>
     <string name="update_required_title">Aggiorna GasApp</string>
     <string name="update_required_body">Questa versione è obsoleta: il server richiede un protocollo di cifratura più nuovo e sicuro. I messaggi ti aspettano sul server e arriveranno dopo l’aggiornamento.</string>
     <string name="update_required_action">Aggiorna</string>
+    <string name="privacy_lock_screen_off">Blocca quando lo schermo si spegne</string>
+    <string name="privacy_lock_screen_off_hint">Un telefono preso subito dopo l’uso non tiene le chat aperte in memoria</string>
+    <string name="privacy_lock_usb">Blocca se collegato a un computer</string>
+    <string name="privacy_lock_usb_hint">Gli strumenti forensi si collegano via USB; la sola ricarica non blocca</string>
+    <string name="security_check_adb">Debug USB disattivato</string>
+    <string name="security_check_adb_hint">Con il debug USB attivo, un computer di cui il telefono si fida può leggerlo e controllarlo. Disattivalo nelle Opzioni sviluppatore.</string>
+    <string name="privacy_duress">PIN sotto coercizione</string>
+    <string name="privacy_duress_on">Attivo</string>
+    <string name="privacy_duress_off">No</string>
+    <string name="privacy_duress_body">Un secondo PIN per quando ti costringono ad aprire GasApp. Cancella in silenzio chat, chiavi e file su questo telefono, e GasApp si apre come appena installata. Scegline uno che non digiterai per sbaglio.</string>
+    <string name="privacy_duress_set">Imposta un PIN</string>
+    <string name="privacy_duress_change">Cambia</string>
+    <string name="privacy_duress_remove">Rimuovi</string>
+    <string name="privacy_duress_enter">Nuovo PIN sotto coercizione</string>
+    <string name="privacy_duress_repeat">Ripeti il PIN</string>
+    <string name="privacy_duress_same">Deve essere diverso dal PIN principale</string>
+    <string name="privacy_duress_mismatch">I PIN non coincidono</string>
+    <string name="privacy_duress_saved">PIN sotto coercizione impostato</string>
 </resources>

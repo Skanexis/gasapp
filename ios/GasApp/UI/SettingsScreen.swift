@@ -21,6 +21,18 @@ struct SettingsScreen: View {
     @State private var autoLock = AppModel.autoLockSeconds
     @State private var presence = false
     @State private var blockScreenshots = ScreenshotGuard.shared.enabled
+    @State private var lockOnScreenOff = true
+    /// PIN под принуждением: меню (задать/сменить/убрать) и шаги ввода.
+    @State private var duressMenu = false
+    @State private var duressStep: DuressStep?
+    @State private var duressFirst: [UInt8]?
+    @State private var duressSet = Duress.isSet
+
+    enum DuressStep: String, Identifiable {
+        case enter, repeatPin
+        var id: String { rawValue }
+    }
+    @State private var lockOnUsb = true
     @State private var presenceLoaded = false
     /// Общий таймер исчезающих сообщений, секунды (0 — выключен).
     @State private var defaultTimer: UInt32 = 0
@@ -48,6 +60,8 @@ struct SettingsScreen: View {
     /// защиту на потом.
     enum ReauthStep: Identifiable {
         case disableWipe
+        case duress
+        case disableDeviceLock(String)
         case autoLock(Int)
         case export
         case delete
@@ -55,6 +69,8 @@ struct SettingsScreen: View {
         var id: String {
             switch self {
             case .disableWipe: return "wipe"
+            case .duress: return "duress"
+            case let .disableDeviceLock(key): return "device:" + key
             case let .autoLock(seconds): return "lock\(seconds)"
             case .export: return "export"
             case .delete: return "delete"
@@ -63,7 +79,8 @@ struct SettingsScreen: View {
 
         var title: String {
             switch self {
-            case .disableWipe, .autoLock: return L10n.t("Отключение защиты", "Turn off a protection", "Disattivare una protezione")
+            case .disableWipe, .autoLock, .disableDeviceLock: return L10n.t("Отключение защиты", "Turn off a protection", "Disattivare una protezione")
+            case .duress: return L10n.t("PIN под принуждением", "PIN under duress", "PIN sotto coercizione")
             case .export: return L10n.t("Выгрузка переписки", "Export your messages", "Esporta i tuoi messaggi")
             case .delete: return L10n.t("Удаление аккаунта", "Delete account", "Elimina account")
             }
@@ -263,6 +280,29 @@ struct SettingsScreen: View {
                                                   "Screenshots, screen recording and AI assistants see a blank screen",
                                                   "Screenshot, registrazione e assistenti IA vedono uno schermo vuoto"))
                     }
+                    // 🔐 Запирание по событиям телефона: включить — сразу,
+                    // выключить — по PIN (ослабление защиты).
+                    Toggle(isOn: Binding(
+                        get: { lockOnScreenOff },
+                        set: { value in if value { setDeviceLock(AppModel.lockOnScreenOffKey, true) } else { reauth = .disableDeviceLock(AppModel.lockOnScreenOffKey) } }
+                    )) {
+                        SettingRow(icon: "lock.iphone", color: .blue,
+                                   title: L10n.t("Запирать при блокировке телефона", "Lock when the phone locks", "Blocca quando il telefono si blocca"),
+                                   detail: L10n.t("Отобранный телефон не держит переписку открытой", "A seized phone does not keep chats open", "Un telefono sequestrato non tiene le chat aperte"))
+                    }
+                    Toggle(isOn: Binding(
+                        get: { lockOnUsb },
+                        set: { value in if value { setDeviceLock(AppModel.lockOnUsbKey, true) } else { reauth = .disableDeviceLock(AppModel.lockOnUsbKey) } }
+                    )) {
+                        SettingRow(icon: "cable.connector", color: .teal,
+                                   title: L10n.t("Запирать при подключении кабеля", "Lock when a cable is connected", "Blocca quando si collega un cavo"),
+                                   detail: L10n.t("Так подключают криминалистические комплексы; запирает и зарядка", "Forensic tools connect this way; charging locks too", "Gli strumenti forensi si collegano così; blocca anche la ricarica"))
+                    }
+                    Button { reauth = .duress } label: {
+                        SettingRow(icon: "exclamationmark.lock.fill", color: .red,
+                                   title: L10n.t("PIN под принуждением", "PIN under duress", "PIN sotto coercizione"),
+                                   detail: duressSet ? L10n.t("Задан", "On", "Attivo") : L10n.t("Нет", "Off", "No"))
+                    }
                     Toggle(isOn: $presence) {
                         SettingRow(icon: "eye.fill", color: .teal, title: L10n.t("Показывать, что я в сети", "Show when I’m online", "Mostra quando sono online"))
                     }
@@ -390,6 +430,27 @@ struct SettingsScreen: View {
         .sheet(item: $reauth) { step in
             PinConfirmSheet(title: step.title) { pin in passReauth(step, pin: pin) }
         }
+        .sheet(item: $duressStep) { step in
+            PinConfirmSheet(title: step == .enter
+                            ? L10n.t("Новый PIN под принуждением", "New PIN under duress", "Nuovo PIN sotto coercizione")
+                            : L10n.t("Повторите PIN", "Repeat the PIN", "Ripeti il PIN")) { pin in duressEntered(step, pin) }
+        }
+        .confirmationDialog(L10n.t("PIN под принуждением", "PIN under duress", "PIN sotto coercizione"),
+                            isPresented: $duressMenu, titleVisibility: .visible) {
+            Button(duressSet ? L10n.t("Сменить", "Change", "Cambia") : L10n.t("Задать PIN", "Set a PIN", "Imposta un PIN")) {
+                Task { try? await Task.sleep(for: .milliseconds(400)); duressStep = .enter }
+            }
+            if duressSet {
+                Button(L10n.t("Убрать", "Remove", "Rimuovi"), role: .destructive) {
+                    Duress.clear()
+                    duressSet = false
+                }
+            }
+        } message: {
+            Text(L10n.t("Второй PIN на случай, если вас заставляют открыть GasApp. Он тихо стирает переписку, ключи и файлы на этом телефоне, и GasApp открывается как только что установленный. Выберите такой, который не наберёте случайно.",
+                        "A second PIN for when you are forced to open GasApp. It silently erases chats, keys and files on this phone, and GasApp opens as if just installed. Choose one you will not type by mistake.",
+                        "Un secondo PIN per quando ti costringono ad aprire GasApp. Cancella in silenzio chat, chiavi e file su questo telefono, e GasApp si apre come appena installata. Scegline uno che non digiterai per sbaglio."))
+        }
         .alert(L10n.t("Стирать данные после 10 неверных PIN?", "Erase data after 10 wrong PINs?", "Cancellare i dati dopo 10 PIN errati?"), isPresented: $confirmWipe) {
             Button(L10n.t("Включить", "Turn on", "Attiva"), role: .destructive) {
                 PinAttempts.wipeEnabled = true
@@ -469,6 +530,8 @@ struct SettingsScreen: View {
         currentProxy = state?.1
         updateTorStatus()
         presence = (try? await Background.run { try messenger.presenceSharingEnabled() }) ?? false
+        lockOnScreenOff = (try? await Background.run { try messenger.settingBool(key: AppModel.lockOnScreenOffKey, fallback: true) }) ?? true
+        lockOnUsb = (try? await Background.run { try messenger.settingBool(key: AppModel.lockOnUsbKey, fallback: true) }) ?? true
         defaultTimer = (try? await Background.run { try messenger.defaultDisappearingTimer() }) ?? 0
         presenceLoaded = true
         premium = (try? await Background.run { try messenger.premiumCached() }) ?? false
@@ -483,6 +546,10 @@ struct SettingsScreen: View {
                 case .disableWipe:
                     PinAttempts.wipeEnabled = false
                     wipeAfterTen = false
+                case let .disableDeviceLock(key):
+                    setDeviceLock(key, false)
+                case .duress:
+                    duressMenu = true
                 case let .autoLock(seconds):
                     autoLock = seconds
                     AppModel.autoLockSeconds = seconds
@@ -497,6 +564,50 @@ struct SettingsScreen: View {
                 error = text
             }
         }
+    }
+
+    /// Шаги ввода: новый PIN (не основной), затем повтор.
+    private func duressEntered(_ step: DuressStep, _ pin: [UInt8]) {
+        var pin = pin
+        switch step {
+        case .enter:
+            let copy = pin
+            pin.wipe()
+            Task {
+                let isMain = (try? await Background.run { () -> Bool in
+                    var key = try CoreStore.shared.deriveKey(pin: copy)
+                    defer { key.wipe() }
+                    return CoreStore.shared.keyOpensStorage(key)
+                }) ?? true
+                if isMain {
+                    error = L10n.t("PIN под принуждением должен отличаться от основного", "It must differ from your main PIN", "Deve essere diverso dal PIN principale")
+                    return
+                }
+                duressFirst = copy
+                try? await Task.sleep(for: .milliseconds(400))
+                duressStep = .repeatPin
+            }
+        case .repeatPin:
+            defer { pin.wipe(); duressFirst?.wipe(); duressFirst = nil }
+            guard let first = duressFirst, first == pin else {
+                error = L10n.t("PIN не совпали", "The PINs did not match", "I PIN non coincidono")
+                return
+            }
+            let copy = pin
+            Task {
+                if let tag = try? await Background.run({ try CoreStore.shared.duressTag(pin: copy) }), Duress.set(tag: tag) {
+                    duressSet = true
+                    error = nil
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                }
+            }
+        }
+    }
+
+    private func setDeviceLock(_ key: String, _ value: Bool) {
+        if key == AppModel.lockOnScreenOffKey { lockOnScreenOff = value } else { lockOnUsb = value }
+        guard let messenger = try? CoreStore.shared.current() else { return }
+        Task { _ = try? await Background.run { try messenger.setSettingBool(key: key, enabled: value) } }
     }
 
     private func setPresence(_ value: Bool) {

@@ -97,10 +97,52 @@ final class AppModel {
         phase = CoreStore.shared.hasAccount ? .locked : .onboarding
         // 🔐 Недописанные голосовые прошлых сеансов (аудит 2026-11-28).
         VoiceRecorder.sweepLeftovers()
+        watchDevice()
+    }
+
+    /// Ключи настроек запирания по событиям телефона — общие с Android.
+    static let lockOnScreenOffKey = "lock_on_screen_off"
+    static let lockOnUsbKey = "lock_on_usb"
+
+    private var deviceObservers: [NSObjectProtocol] = []
+
+    /// 🔐 Телефон заблокирован (экран погас с паролем) или подключён
+    /// кабель — запереть **сейчас**: изъятый «только что разблокированным»
+    /// телефон не держит ключ базы в памяти. Кабелем подключают и
+    /// криминалистические комплексы; у iOS нет способа отличить их от
+    /// зарядки, поэтому настройка запирает при любом подключении.
+    private func watchDevice() {
+        let center = NotificationCenter.default
+        deviceObservers.append(center.addObserver(
+            forName: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil, queue: .main
+        ) { _ in
+            MainActor.assumeIsolated { AppModel.lockIfWanted(Self.lockOnScreenOffKey) }
+        })
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        deviceObservers.append(center.addObserver(
+            forName: UIDevice.batteryStateDidChangeNotification, object: nil, queue: .main
+        ) { _ in
+            MainActor.assumeIsolated {
+                let state = UIDevice.current.batteryState
+                if state == .charging || state == .full { AppModel.lockIfWanted(Self.lockOnUsbKey) }
+            }
+        })
+    }
+
+    /// Последний созданный экземпляр — для системных уведомлений.
+    nonisolated(unsafe) private static weak var current: AppModel?
+
+    private static func lockIfWanted(_ key: String) {
+        guard let model = current, model.phase == .unlocked,
+              let messenger = try? CoreStore.shared.current() else { return }
+        if (try? messenger.settingBool(key: key, fallback: true)) ?? true {
+            model.lock()
+        }
     }
 
     /// После успешного PIN или регистрации.
     func didUnlock() {
+        Self.current = self
         phase = .unlocked
         // 🔐 Запрет снимков — по настройке из базы (по умолчанию включён).
         ScreenshotGuard.shared.load()

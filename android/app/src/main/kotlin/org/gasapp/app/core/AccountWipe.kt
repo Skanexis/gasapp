@@ -89,6 +89,7 @@ object AccountWipe {
         runCatching { VoiceRecorder.sweep(context) }
 
         runCatching { PinAttempts.forget(context) }
+        runCatching { Duress.clear(context) }
 
         // 🔐 Следы мини-приложений: куки, хранилище и кеш WebView.
         runCatching { org.gasapp.app.WebAppActivity.forgetSiteData(context) }

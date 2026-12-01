@@ -246,6 +246,9 @@ object Core {
         val stretched = deriveStorageKey(pin, salt)
 
         try {
+            // 🔐 PIN под принуждением — не вход, а стирание (`Duress`).
+            if (Duress.matches(context, stretched)) throw Duress.Triggered()
+
             val key = teeKey(context, stretched, salt)
             val current = runCatching { open(context, key) }
 

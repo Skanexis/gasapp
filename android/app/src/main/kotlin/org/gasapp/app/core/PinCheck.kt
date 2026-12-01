@@ -76,6 +76,12 @@ object PinCheck {
                 return Outcome.Correct
             }
 
+            // 🔐 PIN под принуждением и в повторной проверке — стирание.
+            if (runCatching { Duress.matchesPin(app, pin) }.getOrDefault(false)) {
+                AccountWipe.wipe(app)
+                return Outcome.Wiped
+            }
+
             if (PinAttempts.shouldWipe(failures, PinAttempts.wipeEnabled(app))) {
                 AccountWipe.wipe(app)
                 return Outcome.Wiped

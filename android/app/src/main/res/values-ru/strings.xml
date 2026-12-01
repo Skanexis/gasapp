@@ -1148,4 +1148,22 @@
     <string name="update_required_title">Обновите GasApp</string>
     <string name="update_required_body">Эта версия устарела: сервер требует новый, более защищённый протокол шифрования. Сообщения ждут вас на сервере и придут после обновления.</string>
     <string name="update_required_action">Обновить</string>
+    <string name="privacy_lock_screen_off">Запирать, когда гаснет экран</string>
+    <string name="privacy_lock_screen_off_hint">Телефон, отобранный сразу после использования, не держит переписку открытой в памяти</string>
+    <string name="privacy_lock_usb">Запирать при подключении к компьютеру</string>
+    <string name="privacy_lock_usb_hint">Криминалистические комплексы подключаются по USB; простая зарядка не запирает</string>
+    <string name="security_check_adb">Отладка по USB выключена</string>
+    <string name="security_check_adb_hint">С включённой отладкой по USB компьютер, которому телефон доверяет, может читать его и управлять им. Выключите её в «Параметрах разработчика».</string>
+    <string name="privacy_duress">PIN под принуждением</string>
+    <string name="privacy_duress_on">Задан</string>
+    <string name="privacy_duress_off">Нет</string>
+    <string name="privacy_duress_body">Второй PIN на случай, если вас заставляют открыть GasApp. Он тихо стирает переписку, ключи и файлы на этом телефоне, и GasApp открывается как только что установленный. Выберите такой, который не наберёте случайно.</string>
+    <string name="privacy_duress_set">Задать PIN</string>
+    <string name="privacy_duress_change">Сменить</string>
+    <string name="privacy_duress_remove">Убрать</string>
+    <string name="privacy_duress_enter">Новый PIN под принуждением</string>
+    <string name="privacy_duress_repeat">Повторите PIN</string>
+    <string name="privacy_duress_same">Он должен отличаться от основного PIN</string>
+    <string name="privacy_duress_mismatch">PIN не совпали</string>
+    <string name="privacy_duress_saved">PIN под принуждением задан</string>
 </resources>

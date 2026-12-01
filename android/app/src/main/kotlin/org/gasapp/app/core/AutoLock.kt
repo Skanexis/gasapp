@@ -106,7 +106,66 @@ object AutoLock : Application.ActivityLifecycleCallbacks {
 
     fun install(application: Application) {
         application.registerActivityLifecycleCallbacks(this)
+        watchDevice(application)
     }
+
+    /** Запереть при следующем показе экрана, сколько бы ни прошло. */
+    @Volatile
+    private var forceLock = false
+
+    /**
+     * 🔐 Экран погас или подключён компьютер — запереть **сейчас**, а не
+     * через минуту автоблокировки.
+     *
+     * Изъятие телефона силовыми структурами чаще всего — «отобрали из рук»
+     * или «лежал рядом, только что разблокированный». Пока GasApp открыт
+     * или не дождался автоблокировки, ключ базы — в памяти процесса, и
+     * комплекс, вытягивающий память, его получил бы. Экран погас — ключ
+     * забыт, экраны с перепиской закрыты, буфер стёрт.
+     */
+    private fun watchDevice(application: Application) {
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(context: android.content.Context, intent: android.content.Intent) {
+                val wanted = when (intent.action) {
+                    android.content.Intent.ACTION_SCREEN_OFF -> setting(Settings.LOCK_ON_SCREEN_OFF)
+                    USB_STATE -> intent.getBooleanExtra("configured", false) && setting(Settings.LOCK_ON_USB)
+                    else -> false
+                }
+                if (wanted) lockNow(context.applicationContext)
+            }
+        }
+        val filter = android.content.IntentFilter().apply {
+            addAction(android.content.Intent.ACTION_SCREEN_OFF)
+            addAction(USB_STATE)
+        }
+        runCatching {
+            androidx.core.content.ContextCompat.registerReceiver(
+                application,
+                receiver,
+                filter,
+                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+        }
+    }
+
+    /** Настройка из открытой базы; закрыта или не читается — «да». */
+    private fun setting(key: String): Boolean =
+        runCatching { Core.messenger().settingBool(key, true) }.getOrDefault(true)
+
+    /** 🔐 Запирает сразу: ключ забыт, экраны с данными закрыты. */
+    fun lockNow(context: android.content.Context) {
+        if (!Core.isUnlocked) return
+        scheduled?.let(handler::removeCallbacks)
+        scheduled = null
+        Core.close()
+        SecureClipboard.clear(context)
+        stopVoice()
+        finishDataScreens()
+        forceLock = true
+    }
+
+    /** Системное событие состояния USB (подключение к компьютеру). */
+    private const val USB_STATE = "android.hardware.usb.action.USB_STATE"
 
     /**
      * Забывает отлучку: «приложение на переднем плане, в фон не уходило».
@@ -133,6 +192,15 @@ object AutoLock : Application.ActivityLifecycleCallbacks {
         // Возвращение раньше срока отменяет отложенное забывание.
         scheduled?.let(handler::removeCallbacks)
         scheduled = null
+
+        // Заперто по событию устройства (экран погас, USB) — экран входа
+        // при первом же показе, без порога.
+        if (forceLock && visible == 1) {
+            forceLock = false
+            backgroundedAt = 0L
+            lock(activity)
+            return
+        }
 
         if (visible > 1 || backgroundedAt == 0L) {
             return
