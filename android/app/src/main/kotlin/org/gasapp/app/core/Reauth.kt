@@ -94,6 +94,17 @@ object Reauth {
             dialog?.setBusy(true)
 
             AppScope.launch {
+                // 🔐 «Максимальная защита»: ключ — только после подтверждения
+                // владельцем телефона.
+                if (TeeKey.isGuarded(activity) && (activity as? androidx.fragment.app.FragmentActivity)
+                        ?.let { DeviceAuth.confirm(it) } != true
+                ) {
+                    pin.fill(0)
+                    dialog?.setBusy(false)
+                    pad.setEnabled(true)
+                    dialog?.showError(R.string.max_protection_needed)
+                    return@launch
+                }
                 val outcome = withContext(Dispatchers.IO) { PinCheck.verify(activity, pin) }
                 val shown = dialog
 

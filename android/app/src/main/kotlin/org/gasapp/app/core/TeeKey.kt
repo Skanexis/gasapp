@@ -82,12 +82,18 @@ object TeeKey {
      *   хуже, чем отказ открыть.
      */
     @Synchronized
-    fun respond(context: Context, stretched: ByteArray): ByteArray {
+    fun respond(context: Context, stretched: ByteArray, guarded: Boolean = isGuarded(context)): ByteArray {
         val key = try {
-            existing() ?: run {
-                if (marker(context).exists()) throw KeyUnavailable(lost = true)
+            if (guarded) {
+                // 🔐 Ключ «Максимальной защиты» сам не заводится: пропал
+                // (снята блокировка экрана) — база под ним потеряна.
+                keyStore().getKey(GUARDED_ALIAS, null) as? SecretKey ?: throw KeyUnavailable(lost = true)
+            } else {
+                existing() ?: run {
+                    if (marker(context).exists()) throw KeyUnavailable(lost = true)
 
-                generate().also { runCatching { marker(context).createNewFile() } }
+                    generate().also { runCatching { marker(context).createNewFile() } }
+                }
             }
         } catch (failure: KeyUnavailable) {
             throw failure
@@ -114,6 +120,67 @@ object TeeKey {
 
     /** Отметка «ключ уже создавался» — вне резервных копий, как и база. */
     private fun marker(context: Context) = java.io.File(context.noBackupFilesDir, MARKER)
+
+    // --- Максимальная защита ---------------------------------------------
+    //
+    // 🔐 Второй ключ, который Keystore применяет только в течение
+    // [GUARDED_WINDOW_SECONDS] после подтверждения владельцем телефона
+    // (сильная биометрия или пароль устройства). Попытки пароля устройства
+    // ограничивает сам Gatekeeper/TEE с растущими задержками: комплекс,
+    // получивший выполнение кода на изъятом телефоне, больше не перебирает
+    // наш PIN обращениями к ключу — каждое требует пароля телефона.
+
+    private fun guardedMarker(context: Context) = java.io.File(context.noBackupFilesDir, GUARDED_MARKER)
+
+    /** Включена ли «Максимальная защита». */
+    fun isGuarded(context: Context): Boolean = guardedMarker(context).exists()
+
+    /** Доступна ли на этом телефоне (Android 11+ и блокировка экрана задана). */
+    fun guardSupported(context: Context): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            (context.getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager)?.isDeviceSecure == true
+
+    /** Создаёт ключ «Максимальной защиты» (прежний — удаляется). */
+    fun createGuarded() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) throw KeyUnavailable(lost = false)
+        runCatching { keyStore().deleteEntry(GUARDED_ALIAS) }
+        fun make(strongBox: Boolean): SecretKey {
+            val builder = KeyGenParameterSpec.Builder(GUARDED_ALIAS, KeyProperties.PURPOSE_SIGN)
+                .setKeySize(KEY_BITS)
+                .setUserAuthenticationRequired(true)
+                .setUserAuthenticationParameters(
+                    GUARDED_WINDOW_SECONDS,
+                    KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL,
+                )
+                .setInvalidatedByBiometricEnrollment(false)
+                .setIsStrongBoxBacked(strongBox)
+            return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256, PROVIDER)
+                .apply { init(builder.build()) }
+                .generateKey()
+        }
+        runCatching { make(strongBox = true) }.getOrElse { make(strongBox = false) }
+    }
+
+    /** Отмечает режим (после успешной перешифровки базы). */
+    fun setGuarded(context: Context, on: Boolean) {
+        if (on) {
+            DurableFile.write(guardedMarker(context), byteArrayOf(1))
+        } else {
+            guardedMarker(context).delete()
+        }
+    }
+
+    /** Удаляет ключ «Максимальной защиты». */
+    fun destroyGuarded(context: Context) {
+        runCatching { keyStore().deleteEntry(GUARDED_ALIAS) }
+        guardedMarker(context).delete()
+    }
+
+    /** Удаляет обычный ключ (база уже под ключом «Максимальной защиты»). */
+    fun destroyPlain(context: Context) {
+        runCatching { keyStore().deleteEntry(ALIAS) }
+        marker(context).delete()
+    }
 
     /** Заведён ли ключ. */
     fun exists(): Boolean = runCatching { keyStore().containsAlias(ALIAS) }.getOrDefault(false)
@@ -143,6 +210,8 @@ object TeeKey {
      * вызывать только при стирании аккаунта.
      */
     fun destroy(context: Context) {
+        runCatching { keyStore().deleteEntry(GUARDED_ALIAS) }
+        guardedMarker(context).delete()
         keyStore().deleteEntry(ALIAS)
         marker(context).delete()
     }
@@ -196,6 +265,11 @@ object TeeKey {
     private const val PROVIDER = "AndroidKeyStore"
     private const val ALIAS = "gasapp_storage_tee_v3"
     private const val MARKER = "storage_tee_v3.created"
+    private const val GUARDED_ALIAS = "gasapp_storage_tee_guarded"
+    private const val GUARDED_MARKER = "storage_tee_guarded.on"
+
+    /** Сколько секунд ключ «Максимальной защиты» работает после подтверждения. */
+    private const val GUARDED_WINDOW_SECONDS = 15
 
     /** Android 15: с него флаг «только при разблокированном экране» безопасен. */
     private const val UNLOCKED_ONLY_SINCE = 35

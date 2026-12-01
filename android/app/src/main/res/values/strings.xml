@@ -1113,4 +1113,17 @@ No GasApp yet? The link shows where to get it.</string>
     <string name="privacy_duress_same">It must differ from your main PIN</string>
     <string name="privacy_duress_mismatch">The PINs did not match</string>
     <string name="privacy_duress_saved">PIN under duress set</string>
+    <string name="privacy_max_protection">Maximum protection</string>
+    <string name="privacy_max_protection_hint">Against forensic tools (Cellebrite, GrayKey): your chats open only after this phone’s fingerprint or screen lock</string>
+    <string name="privacy_max_protection_unsupported">Needs Android 11 or later and a screen lock (PIN or password) on this phone</string>
+    <string name="privacy_max_protection_body">The database key will be released by this phone’s security chip only after your fingerprint or screen lock — on every unlock, in addition to the GasApp PIN. A forensic tool that gets into a seized phone can then no longer guess your PIN: every guess needs the phone’s screen lock, and the chip itself limits those attempts.\n\n⚠️ If you remove the screen lock from this phone, Android destroys the key and your chats on this phone are lost for good. Keep a recovery key and a backup.\n\nUse a password (not a pattern or 4-digit PIN) as the phone’s screen lock.</string>
+    <string name="privacy_max_protection_off_body">The database key will no longer require the phone’s fingerprint or screen lock.</string>
+    <string name="privacy_max_protection_enable">Turn on</string>
+    <string name="privacy_max_protection_disable">Turn off</string>
+    <string name="max_protection_prompt">Confirm it’s you</string>
+    <string name="max_protection_prompt_hint">GasApp maximum protection</string>
+    <string name="max_protection_needed">Confirm with your fingerprint or the phone’s screen lock</string>
+    <string name="max_protection_on_done">Maximum protection is on</string>
+    <string name="max_protection_off_done">Maximum protection is off</string>
+    <string name="max_protection_failed">Could not change the protection — nothing was changed</string>
 </resources>

@@ -311,6 +311,56 @@ object Core {
         }
     }
 
+    /**
+     * 🔐 Включает или выключает «Максимальную защиту»: ключ базы
+     * перешифровывается под ключ Keystore, требующий подтверждения
+     * владельцем телефона ([TeeKey.createGuarded]). Вызывать сразу после
+     * подтверждения (биометрия или пароль устройства) — у ключа короткое окно.
+     *
+     * @return `false` — PIN не тот (база этим PIN не открывается).
+     */
+    @Synchronized
+    fun setMaximumProtection(context: Context, pin: ByteArray, on: Boolean): Boolean {
+        val messenger = messenger ?: return false
+        val salt = salt(context)
+        val stretched = deriveStorageKey(pin, salt)
+        try {
+            val current = TeeKey.isGuarded(context)
+            if (current == on) return true
+            val oldResponse = TeeKey.respond(context, stretched, guarded = current)
+            val oldKey = deriveStorageKeyTee(stretched, salt, oldResponse)
+            oldResponse.fill(0)
+            try {
+                if (!openedKey.matches(oldKey)) return false
+            } finally {
+                oldKey.fill(0)
+            }
+
+            if (on) TeeKey.createGuarded()
+            val newResponse = TeeKey.respond(context, stretched, guarded = on)
+            val newKey = deriveStorageKeyTee(stretched, salt, newResponse)
+            newResponse.fill(0)
+            try {
+                messenger.rekeyStorage(newKey)
+                openedKey.remember(newKey)
+            } finally {
+                newKey.fill(0)
+            }
+
+            // Ключ в конверте биометрии — прежний: открыть базу он уже не может.
+            runCatching { BiometricUnlock.disable(context) }
+            if (on) {
+                TeeKey.setGuarded(context, true)
+                TeeKey.destroyPlain(context)
+            } else {
+                TeeKey.destroyGuarded(context)
+            }
+            return true
+        } finally {
+            stretched.fill(0)
+        }
+    }
+
     /** Ключ схемы v3 из растянутого PIN. */
     private fun teeKey(context: Context, stretched: ByteArray, salt: ByteArray): ByteArray {
         val response = TeeKey.respond(context, stretched)

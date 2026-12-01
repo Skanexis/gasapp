@@ -78,6 +78,10 @@
                 <include
                     android:id="@+id/privacy_duress"
                     layout="@layout/item_settings_row" />
+
+                <include
+                    android:id="@+id/privacy_max_protection"
+                    layout="@layout/item_settings_toggle" />
             </org.gasapp.app.components.GasAppGroup>
 
             <!--

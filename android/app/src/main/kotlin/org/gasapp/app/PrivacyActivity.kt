@@ -62,6 +62,7 @@ class PrivacyActivity : AppCompatActivity() {
         bindScreenshots()
         bindDeviceLocks()
         bindDuress()
+        bindMaxProtection()
         bindBiometric()
         bindWipe()
         bindAutoLock()
@@ -139,6 +140,91 @@ class PrivacyActivity : AppCompatActivity() {
     }
 
     private data class Quad(val id: Int, val key: String, val label: Int, val hint: Int)
+
+    /**
+     * 🔐 «Максимальная защита» (против Cellebrite, GrayKey и подобных): ключ
+     * базы — только после подтверждения владельцем телефона, попытки
+     * ограничивает чип. Включение и выключение — PIN и подтверждение.
+     */
+    private fun bindMaxProtection() {
+        val supported = org.gasapp.app.core.TeeKey.guardSupported(this)
+        lateinit var toggle: SettingsToggle
+        toggle = SettingsToggle.bind(
+            root = findViewById(R.id.privacy_max_protection),
+            label = R.string.privacy_max_protection,
+            hint = if (supported) R.string.privacy_max_protection_hint else R.string.privacy_max_protection_unsupported,
+            icon = R.drawable.ic_shield,
+            checked = org.gasapp.app.core.TeeKey.isGuarded(this),
+        ) { wanted ->
+            if (!supported && wanted) return@bind false
+            GasAppDialog(this)
+                .title(R.string.privacy_max_protection)
+                .message(if (wanted) R.string.privacy_max_protection_body else R.string.privacy_max_protection_off_body)
+                .secondary()
+                .primary(if (wanted) R.string.privacy_max_protection_enable else R.string.privacy_max_protection_disable) {
+                    askPinForMaxProtection(wanted) { done -> if (done) toggle.isChecked = wanted }
+                }
+                .show()
+            false
+        }
+    }
+
+    private fun askPinForMaxProtection(on: Boolean, finished: (Boolean) -> Unit) {
+        val view = layoutInflater.inflate(R.layout.dialog_pin, null)
+        var shown: GasAppDialog.Shown? = null
+        PinPad(view) { pad ->
+            val pin = pad.take()
+            pad.setEnabled(false)
+            shown?.setBusy(true)
+            lifecycleScope.launch {
+                // Ключ «Максимальной защиты» (или он сам, при выключении)
+                // работает только сразу после подтверждения владельцем.
+                if (!org.gasapp.app.core.DeviceAuth.confirm(this@PrivacyActivity)) {
+                    pin.fill(0)
+                    shown?.setBusy(false)
+                    pad.setEnabled(true)
+                    shown?.showError(R.string.max_protection_needed)
+                    return@launch
+                }
+                val outcome = withContext(Dispatchers.IO) {
+                    try {
+                        runCatching { Core.setMaximumProtection(this@PrivacyActivity, pin, on) }
+                    } finally {
+                        pin.fill(0)
+                    }
+                }
+                shown?.setBusy(false)
+                when {
+                    outcome.getOrNull() == true -> {
+                        shown?.dismiss()
+                        GasAppToast.show(
+                            this@PrivacyActivity,
+                            if (on) R.string.max_protection_on_done else R.string.max_protection_off_done,
+                            GasAppToast.Tone.Success,
+                        )
+                        finished(true)
+                    }
+                    outcome.getOrNull() == false -> {
+                        pad.showWrong()
+                        pad.setEnabled(true)
+                        shown?.showError(R.string.lock_error_wrong)
+                    }
+                    else -> {
+                        shown?.dismiss()
+                        GasAppToast.show(this@PrivacyActivity, R.string.max_protection_failed, GasAppToast.Tone.Error)
+                        finished(false)
+                    }
+                }
+            }
+        }
+        shown = GasAppDialog(this)
+            .title(R.string.privacy_max_protection)
+            .message(R.string.reauth_body)
+            .content(view)
+            .secondary()
+            .alwaysSecure()
+            .show()
+    }
 
     /** 🔐 PIN под принуждением (`Duress`): задать, сменить, убрать — по PIN. */
     private fun bindDuress() {

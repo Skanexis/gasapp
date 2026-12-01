@@ -139,6 +139,43 @@ final class CoreStore: @unchecked Sendable {
         return opened
     }
 
+    /// 🔐 Включает или выключает «Максимальную защиту» (против Cellebrite,
+    /// GrayKey и подобных): база перешифровывается под ключ Enclave,
+    /// применимый только после Face ID или пароля iPhone. `false` — PIN не тот.
+    func setMaximumProtection(pin: [UInt8], on: Bool) throws -> Bool {
+        let current = EnclaveKey.guarded
+        if current == on { return true }
+        let salt: Data = try {
+            lock.lock(); defer { lock.unlock() }
+            return try self.salt(create: false)
+        }()
+        var stretched = try [UInt8](deriveStorageKey(pin: Data(pin), salt: salt))
+        defer { stretched.wipe() }
+        let probe = try enclaveProbePoint(stretched: Data(stretched), salt: salt)
+
+        var oldResponse = try EnclaveKey.respond(to: probe, create: false, guarded: current)
+        var oldKey = try [UInt8](deriveStorageKeyTee(stretched: Data(stretched), salt: salt, teeMac: Data(oldResponse)))
+        oldResponse.wipe()
+        defer { oldKey.wipe() }
+        guard keyOpensStorage(oldKey) else { return false }
+
+        var newResponse = try EnclaveKey.respond(to: probe, create: true, guarded: on)
+        var newKey = try [UInt8](deriveStorageKeyTee(stretched: Data(stretched), salt: salt, teeMac: Data(newResponse)))
+        newResponse.wipe()
+        defer { newKey.wipe() }
+
+        try current().rekeyStorage(newKey: Data(newKey))
+        lock.lock()
+        openedKey.remember(newKey)
+        lock.unlock()
+        // Ключ в Face ID-входе — прежний: открыть базу он уже не может.
+        Biometric.disable()
+        #if canImport(Security)
+        EnclaveKey.destroy(guardedKey: !on)
+        #endif
+        return true
+    }
+
     /// Метка PIN под принуждением (`Duress`) — та же растяжка, что у ключа.
     func duressTag(pin: [UInt8]) throws -> Data {
         let salt: Data = try {

@@ -1166,4 +1166,17 @@
     <string name="privacy_duress_same">Он должен отличаться от основного PIN</string>
     <string name="privacy_duress_mismatch">PIN не совпали</string>
     <string name="privacy_duress_saved">PIN под принуждением задан</string>
+    <string name="privacy_max_protection">Максимальная защита</string>
+    <string name="privacy_max_protection_hint">Против криминалистических комплексов (Cellebrite, GrayKey): переписка открывается только после отпечатка или блокировки экрана этого телефона</string>
+    <string name="privacy_max_protection_unsupported">Нужен Android 11 или новее и блокировка экрана (PIN или пароль) на телефоне</string>
+    <string name="privacy_max_protection_body">Ключ базы чип безопасности телефона будет выдавать только после вашего отпечатка или блокировки экрана — при каждом входе, вместе с PIN GasApp. Комплекс, проникший в изъятый телефон, больше не сможет подобрать ваш PIN: каждая попытка требует блокировки экрана телефона, а эти попытки ограничивает сам чип.\n\n⚠️ Если снять с телефона блокировку экрана, Android уничтожит ключ, и переписка на этом телефоне пропадёт навсегда. Держите ключ восстановления и резервную копию.\n\nДля блокировки экрана используйте пароль, а не графический ключ или 4 цифры.</string>
+    <string name="privacy_max_protection_off_body">Ключ базы больше не будет требовать отпечатка или блокировки экрана телефона.</string>
+    <string name="privacy_max_protection_enable">Включить</string>
+    <string name="privacy_max_protection_disable">Выключить</string>
+    <string name="max_protection_prompt">Подтвердите, что это вы</string>
+    <string name="max_protection_prompt_hint">Максимальная защита GasApp</string>
+    <string name="max_protection_needed">Подтвердите отпечатком или блокировкой экрана телефона</string>
+    <string name="max_protection_on_done">Максимальная защита включена</string>
+    <string name="max_protection_off_done">Максимальная защита выключена</string>
+    <string name="max_protection_failed">Не удалось сменить защиту — ничего не изменено</string>
 </resources>

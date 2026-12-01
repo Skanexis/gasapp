@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import Foundation
+#if canImport(LocalAuthentication)
+import LocalAuthentication
+#endif
 #if canImport(CryptoKit)
 import CryptoKit
 #endif
@@ -37,10 +40,26 @@ enum EnclaveKey {
 
     private static let tag = Data("org.gasapp.messenger.storage-key".utf8)
 
+    /// 🔐 Ключ «Максимальной защиты»: Secure Enclave применяет его только
+    /// после Face ID / Touch ID или пароля iPhone (`.userPresence`), а
+    /// попытки пароля iPhone ограничивает сам Enclave. Комплекс,
+    /// проникший в изъятый телефон, не перебирает наш PIN обращениями к
+    /// ключу. Пароль iPhone снят — ключ уничтожается системой.
+    private static let guardedTag = Data("org.gasapp.messenger.storage-key.guarded".utf8)
+
+    /// Включена ли «Максимальная защита».
+    static var guarded: Bool {
+        #if canImport(Security)
+        return loadKey(guardedTag, reason: nil) != nil
+        #else
+        return false
+        #endif
+    }
+
     /// Есть ли уже ключ (заведён при регистрации).
     static var exists: Bool {
         #if canImport(Security)
-        return loadKey() != nil
+        return loadKey(tag, reason: nil) != nil || loadKey(guardedTag, reason: nil) != nil
         #else
         return testKey != nil
         #endif
@@ -59,8 +78,21 @@ enum EnclaveKey {
     /// всё равно не открыл бы базу, а неверный PIN и потерянный ключ
     /// выглядели бы одинаково.
     static func respond(to probe: Data, create: Bool) throws -> [UInt8] {
+        try respond(to: probe, create: create, guarded: guarded)
+    }
+
+    /// То же, явно выбрав ключ: обычный или «Максимальной защиты» (для
+    /// перешифровки при включении и выключении режима).
+    static func respond(to probe: Data, create: Bool, guarded useGuarded: Bool) throws -> [UInt8] {
         #if canImport(CryptoKit) && canImport(Security)
-        guard probe.count == 65, let key = try loadKey() ?? (create ? createKey() : nil) else {
+        let found: SecKey?
+        if useGuarded {
+            found = try loadKey(guardedTag, reason: L10n.t("Открыть переписку GasApp", "Unlock your GasApp chats", "Sblocca le chat di GasApp"))
+                ?? (create ? createKey(guardedTag, guarded: true) : nil)
+        } else {
+            found = try loadKey(tag, reason: nil) ?? (create ? createKey(tag, guarded: false) : nil)
+        }
+        guard probe.count == 65, let key = found else {
             throw Failure.unavailable
         }
 
@@ -88,34 +120,55 @@ enum EnclaveKey {
     /// 🔐 Уничтожает ключ: база под ним больше не откроется ничем.
     static func destroy() {
         #if canImport(Security)
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassKey,
-            kSecAttrApplicationTag as String: tag,
-        ]
-        SecItemDelete(query as CFDictionary)
+        destroy(tag)
+        destroy(guardedTag)
         #else
         testKey = nil
         #endif
     }
 
     #if canImport(Security)
-    private static func loadKey() -> SecKey? {
+    /// Удаляет обычный ключ (база уже под ключом «Максимальной защиты»)
+    /// либо ключ режима (режим выключен).
+    static func destroy(guardedKey: Bool) {
+        destroy(guardedKey ? guardedTag : tag)
+    }
+
+    private static func destroy(_ tag: Data) {
         let query: [String: Any] = [
+            kSecClass as String: kSecClassKey,
+            kSecAttrApplicationTag as String: tag,
+        ]
+        SecItemDelete(query as CFDictionary)
+    }
+
+    private static func loadKey(_ tag: Data, reason: String?) -> SecKey? {
+        var query: [String: Any] = [
             kSecClass as String: kSecClassKey,
             kSecAttrApplicationTag as String: tag,
             kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
             kSecReturnRef as String: true,
         ]
+        #if canImport(LocalAuthentication)
+        if let reason {
+            let context = LAContext()
+            context.localizedReason = reason
+            query[kSecUseAuthenticationContext as String] = context
+        }
+        #endif
         var item: CFTypeRef?
         guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess, let item else { return nil }
         return (item as! SecKey)
     }
 
-    private static func createKey() throws -> SecKey {
+    private static func createKey(_ tag: Data, guarded: Bool) throws -> SecKey {
         var error: Unmanaged<CFError>?
         // 🔐 Только на этом устройстве и только пока оно разблокировано.
-        guard let access = SecAccessControlCreateWithFlags(
-            nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, .privateKeyUsage, &error)
+        // «Максимальная защита» — ещё и только при заданном пароле iPhone
+        // и после подтверждения владельцем при каждом применении.
+        let protection = guarded ? kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly : kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        let flags: SecAccessControlCreateFlags = guarded ? [.privateKeyUsage, .userPresence] : .privateKeyUsage
+        guard let access = SecAccessControlCreateWithFlags(nil, protection, flags, &error)
         else { throw Failure.unavailable }
 
         var privateAttributes: [String: Any] = [

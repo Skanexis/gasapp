@@ -27,6 +27,8 @@ struct SettingsScreen: View {
     @State private var duressStep: DuressStep?
     @State private var duressFirst: [UInt8]?
     @State private var duressSet = Duress.isSet
+    @State private var maxProtection = EnclaveKey.guarded
+    @State private var confirmMax: Bool?
 
     enum DuressStep: String, Identifiable {
         case enter, repeatPin
@@ -61,6 +63,7 @@ struct SettingsScreen: View {
     enum ReauthStep: Identifiable {
         case disableWipe
         case duress
+        case maxProtection(Bool)
         case disableDeviceLock(String)
         case autoLock(Int)
         case export
@@ -70,6 +73,7 @@ struct SettingsScreen: View {
             switch self {
             case .disableWipe: return "wipe"
             case .duress: return "duress"
+            case let .maxProtection(on): return "max\(on)"
             case let .disableDeviceLock(key): return "device:" + key
             case let .autoLock(seconds): return "lock\(seconds)"
             case .export: return "export"
@@ -81,6 +85,7 @@ struct SettingsScreen: View {
             switch self {
             case .disableWipe, .autoLock, .disableDeviceLock: return L10n.t("Отключение защиты", "Turn off a protection", "Disattivare una protezione")
             case .duress: return L10n.t("PIN под принуждением", "PIN under duress", "PIN sotto coercizione")
+            case .maxProtection: return L10n.t("Максимальная защита", "Maximum protection", "Protezione massima")
             case .export: return L10n.t("Выгрузка переписки", "Export your messages", "Esporta i tuoi messaggi")
             case .delete: return L10n.t("Удаление аккаунта", "Delete account", "Elimina account")
             }
@@ -298,6 +303,13 @@ struct SettingsScreen: View {
                                    title: L10n.t("Запирать при подключении кабеля", "Lock when a cable is connected", "Blocca quando si collega un cavo"),
                                    detail: L10n.t("Так подключают криминалистические комплексы; запирает и зарядка", "Forensic tools connect this way; charging locks too", "Gli strumenti forensi si collegano così; blocca anche la ricarica"))
                     }
+                    Toggle(isOn: Binding(get: { maxProtection }, set: { confirmMax = $0 })) {
+                        SettingRow(icon: "lock.shield.fill", color: .red,
+                                   title: L10n.t("Максимальная защита", "Maximum protection", "Protezione massima"),
+                                   detail: L10n.t("Против Cellebrite, GrayKey: переписка — только после Face ID или пароля iPhone",
+                                                  "Against Cellebrite, GrayKey: chats open only after Face ID or the iPhone passcode",
+                                                  "Contro Cellebrite, GrayKey: chat solo dopo Face ID o il codice dell’iPhone"))
+                    }
                     Button { reauth = .duress } label: {
                         SettingRow(icon: "exclamationmark.lock.fill", color: .red,
                                    title: L10n.t("PIN под принуждением", "PIN under duress", "PIN sotto coercizione"),
@@ -430,6 +442,22 @@ struct SettingsScreen: View {
         .sheet(item: $reauth) { step in
             PinConfirmSheet(title: step.title) { pin in passReauth(step, pin: pin) }
         }
+        .alert(L10n.t("Максимальная защита", "Maximum protection", "Protezione massima"),
+               isPresented: Binding(get: { confirmMax != nil }, set: { if !$0 { confirmMax = nil } })) {
+            Button(confirmMax == true ? L10n.t("Включить", "Turn on", "Attiva") : L10n.t("Выключить", "Turn off", "Disattiva")) {
+                if let on = confirmMax { reauth = .maxProtection(on) }
+                confirmMax = nil
+            }
+            Button(L10n.t("Отмена", "Cancel", "Annulla"), role: .cancel) { confirmMax = nil }
+        } message: {
+            Text(confirmMax == true
+                 ? L10n.t("Ключ базы Secure Enclave будет выдавать только после Face ID или пароля iPhone — при каждом входе, вместе с PIN GasApp. Комплекс, проникший в изъятый телефон, больше не подберёт ваш PIN: каждая попытка требует пароля iPhone, а их ограничивает сам Enclave.\n\n⚠️ Если снять с iPhone пароль, ключ уничтожится, и переписка на этом телефоне пропадёт навсегда. Держите ключ восстановления и копию. Пароль iPhone — буквенно-цифровой, а не 4 цифры.",
+                          "Secure Enclave will release the database key only after Face ID or the iPhone passcode — on every unlock, in addition to the GasApp PIN. A forensic tool inside a seized phone can no longer guess your PIN: every guess needs the iPhone passcode, and the Enclave limits those.\n\n⚠️ If you remove the iPhone passcode, the key is destroyed and your chats on this phone are lost for good. Keep a recovery key and a backup. Use an alphanumeric iPhone passcode, not 4 digits.",
+                          "Il Secure Enclave rilascerà la chiave del database solo dopo Face ID o il codice dell’iPhone, a ogni sblocco, oltre al PIN di GasApp. Uno strumento forense in un telefono sequestrato non potrà più indovinare il PIN: ogni tentativo richiede il codice dell’iPhone, limitato dall’Enclave.\n\n⚠️ Se rimuovi il codice dell’iPhone, la chiave viene distrutta e le chat su questo telefono vanno perse. Conserva la chiave di recupero e un backup. Usa un codice alfanumerico.")
+                 : L10n.t("Ключ базы больше не будет требовать Face ID или пароля iPhone.",
+                          "The database key will no longer require Face ID or the iPhone passcode.",
+                          "La chiave del database non richiederà più Face ID o il codice dell’iPhone."))
+        }
         .sheet(item: $duressStep) { step in
             PinConfirmSheet(title: step == .enter
                             ? L10n.t("Новый PIN под принуждением", "New PIN under duress", "Nuovo PIN sotto coercizione")
@@ -550,6 +578,8 @@ struct SettingsScreen: View {
                     setDeviceLock(key, false)
                 case .duress:
                     duressMenu = true
+                case let .maxProtection(on):
+                    setMaxProtection(on, pin: pin)
                 case let .autoLock(seconds):
                     autoLock = seconds
                     AppModel.autoLockSeconds = seconds
@@ -562,6 +592,27 @@ struct SettingsScreen: View {
                 model.didWipe()
             case let .refused(text):
                 error = text
+            }
+        }
+    }
+
+    /// Перешифровка под ключ «Максимальной защиты» (или обратно). Системный
+    /// запрос Face ID / пароля iPhone показывает сам Enclave.
+    private func setMaxProtection(_ on: Bool, pin: [UInt8]) {
+        let copy = pin
+        Task {
+            do {
+                let done = try await Background.run { try CoreStore.shared.setMaximumProtection(pin: copy, on: on) }
+                if done {
+                    maxProtection = on
+                    error = nil
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                } else {
+                    error = L10n.t("PIN не подошёл", "Wrong PIN", "PIN errato")
+                }
+            } catch {
+                self.error = L10n.t("Не удалось сменить защиту — ничего не изменено", "Could not change the protection — nothing was changed",
+                                    "Impossibile cambiare la protezione: nulla è stato modificato")
             }
         }
     }

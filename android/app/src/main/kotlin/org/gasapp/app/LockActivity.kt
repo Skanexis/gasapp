@@ -435,6 +435,22 @@ class LockActivity : AppCompatActivity() {
         // Процессная область, а не `lifecycleScope`: исход проверки
         // записывается, даже если экран пересоздан.
         AppScope.launch {
+            // 🔐 «Максимальная защита»: ключ базы выдаётся только после
+            // подтверждения владельцем телефона (попытки считает сам чип).
+            if (org.gasapp.app.core.TeeKey.isGuarded(app) &&
+                !org.gasapp.app.core.DeviceAuth.confirm(this@LockActivity)
+            ) {
+                runCatching { PinAttempts.cancelAttempt(app) }
+                pin.fill(0)
+                if (isFinishing || isDestroyed) return@launch
+                checking = false
+                error.setText(R.string.max_protection_needed)
+                error.visibility = View.VISIBLE
+                renderDots()
+                setKeypadEnabled(true)
+                return@launch
+            }
+
             val opened = withContext(Dispatchers.IO) {
                 runCatching {
                     // Argon2id считается около секунды и обязан идти

@@ -1020,4 +1020,17 @@ Non hai GasApp? Il link ti mostra dove scaricarla.</string>
     <string name="privacy_duress_same">Deve essere diverso dal PIN principale</string>
     <string name="privacy_duress_mismatch">I PIN non coincidono</string>
     <string name="privacy_duress_saved">PIN sotto coercizione impostato</string>
+    <string name="privacy_max_protection">Protezione massima</string>
+    <string name="privacy_max_protection_hint">Contro gli strumenti forensi (Cellebrite, GrayKey): le chat si aprono solo dopo l’impronta o il blocco schermo di questo telefono</string>
+    <string name="privacy_max_protection_unsupported">Servono Android 11 o successivo e un blocco schermo (PIN o password) sul telefono</string>
+    <string name="privacy_max_protection_body">Il chip di sicurezza del telefono rilascerà la chiave del database solo dopo la tua impronta o il blocco schermo, a ogni sblocco, oltre al PIN di GasApp. Uno strumento forense entrato in un telefono sequestrato non potrà più indovinare il tuo PIN: ogni tentativo richiede il blocco schermo, e il chip stesso limita quei tentativi.\n\n⚠️ Se rimuovi il blocco schermo, Android distrugge la chiave e le chat su questo telefono vanno perse per sempre. Conserva la chiave di recupero e un backup.\n\nUsa una password, non una sequenza o 4 cifre, come blocco schermo.</string>
+    <string name="privacy_max_protection_off_body">La chiave del database non richiederà più l’impronta o il blocco schermo del telefono.</string>
+    <string name="privacy_max_protection_enable">Attiva</string>
+    <string name="privacy_max_protection_disable">Disattiva</string>
+    <string name="max_protection_prompt">Conferma che sei tu</string>
+    <string name="max_protection_prompt_hint">Protezione massima di GasApp</string>
+    <string name="max_protection_needed">Conferma con l’impronta o il blocco schermo del telefono</string>
+    <string name="max_protection_on_done">Protezione massima attivata</string>
+    <string name="max_protection_off_done">Protezione massima disattivata</string>
+    <string name="max_protection_failed">Impossibile cambiare la protezione: nulla è stato modificato</string>
 </resources>
