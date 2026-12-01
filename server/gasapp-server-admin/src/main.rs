@@ -49,12 +49,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
         "watch-reports" => watch_reports().await,
         "premium" => premium().await,
         "push" => push().await,
+        "announce-update" => announce_update().await,
         "migrate" => migrate().await,
         "evidence-public-key" => evidence_public_key(),
         other => {
             eprintln!(
                 "неизвестная команда «{other}»: hash-token | serve | watch-reports | push | \
-                 migrate | evidence-public-key | premium grant|revoke <имя>"
+                 announce-update | migrate | evidence-public-key | premium grant|revoke <имя>"
             );
             std::process::exit(2);
         }
@@ -219,6 +220,36 @@ async fn premium() -> Result<(), Box<dyn Error>> {
 /// `GASAPP_APNS_KEY_ID`, `GASAPP_APNS_TEAM_ID`, `GASAPP_APNS_TOPIC`.
 /// Провайдер без ключа просто не используется.
 async fn push() -> Result<(), Box<dyn Error>> {
+    let pusher = pusher()?;
+    let pool = pool().await?;
+    pusher.run(pool).await;
+
+    Ok(())
+}
+
+/// Текст объявления об обновлении по умолчанию — на двух языках: язык
+/// устройства серверу неизвестен.
+const UPDATE_TITLE: &str = "GasApp: обновите приложение · Update required";
+const UPDATE_BODY: &str =
+    "Установите GasApp 1.3 из App Store или Google Play — без неё сообщения не приходят. \
+     Install GasApp 1.3 from the App Store or Google Play to keep receiving messages.";
+
+/// Одно объявление всем устройствам: «обновите приложение». Показывает
+/// его сама система телефона — так его увидят и прежние версии, которые
+/// сами об обновлении сказать не умеют. Текст — из `GASAPP_ANNOUNCE_TITLE`
+/// и `GASAPP_ANNOUNCE_BODY`, иначе по умолчанию.
+async fn announce_update() -> Result<(), Box<dyn Error>> {
+    let pusher = pusher()?;
+    let pool = pool().await?;
+    let title = std::env::var("GASAPP_ANNOUNCE_TITLE").unwrap_or_else(|_| UPDATE_TITLE.to_owned());
+    let body = std::env::var("GASAPP_ANNOUNCE_BODY").unwrap_or_else(|_| UPDATE_BODY.to_owned());
+    let (sent, failed) = pusher.announce(&pool, &title, &body).await;
+    println!("объявление отправлено: {sent}, не дошло: {failed}");
+
+    Ok(())
+}
+
+fn pusher() -> Result<gasapp_server_admin::push::Pusher, Box<dyn Error>> {
     use gasapp_server_admin::push::{Apns, Fcm, Pusher};
 
     let env = |name: &str| std::env::var(name).unwrap_or_default();
@@ -250,10 +281,7 @@ async fn push() -> Result<(), Box<dyn Error>> {
         "отправщик пушей запускается"
     );
 
-    let pool = pool().await?;
-    Pusher { apns, fcm }.run(pool).await;
-
-    Ok(())
+    Ok(Pusher { apns, fcm })
 }
 
 /// Уведомляет оператора о новых жалобах — для cron.

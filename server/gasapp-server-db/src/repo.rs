@@ -1183,6 +1183,25 @@ pub async fn find_push_token(
     Ok(row.map(|(provider, token)| PushToken { provider, token }))
 }
 
+/// Все токены пушей — для объявления всем устройствам
+/// (`gasapp-server-admin announce-update`).
+///
+/// # Errors
+///
+/// [`RepoError::Database`] — сбой базы.
+pub async fn all_push_tokens(pool: &PgPool) -> Result<Vec<(Uuid, PushToken)>, RepoError> {
+    let rows: Vec<(Uuid, String, String)> =
+        sqlx::query_as("SELECT device_id, provider, token FROM push_tokens")
+            .fetch_all(pool)
+            .await
+            .map_err(|_| RepoError::Database)?;
+
+    Ok(rows
+        .into_iter()
+        .map(|(device_id, provider, token)| (device_id, PushToken { provider, token }))
+        .collect())
+}
+
 /// Удаляет токен устройства.
 ///
 /// 🔐 Вызывается, когда провайдер сообщил, что токен недействителен.

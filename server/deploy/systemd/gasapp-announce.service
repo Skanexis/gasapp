@@ -1,0 +1,84 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Одно объявление всем устройствам: /etc/systemd/system/gasapp-announce.service
+# Запуск вручную: sudo systemctl start gasapp-announce (ОБНОВЛЕНИЕ-1.3.md, §13а)
+# Ставится на машину базы (рядом с админ-центром), см. docs/ops/push.md.
+#
+# Слушает в базе канал новых конвертов и просит Apple (APNs) или Google
+# (FCM) показать на телефоне «Новые сообщения» — 🔐 без текста, имени
+# и чата, не чаще раза в минуту на устройство.
+#
+# 🔐 Почему здесь, а не на узлах API: узлам интернет запрещён, а этой
+# службе он нужен только до Apple и Google. Ключи провайдеров — только
+# на этой машине.
+
+[Unit]
+Description=GasApp: one announcement to every device — "update the app" (APNs, FCM)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# 🔐 Свой пользователь, не админ-центра (аудит 2026-11-28, S-10): служба
+# ходит в интернет, и взломанная не прочтёт ни ключ улик, ни токен
+# оператора, ни учётные данные админ-центра.
+User=gasapp-push
+Group=gasapp-push
+ExecStart=/usr/local/bin/gasapp-server-admin announce-update
+Environment=NO_COLOR=1
+
+# Несекретное: GASAPP_APNS_KEY_ID, GASAPP_APNS_TEAM_ID, GASAPP_APNS_TOPIC.
+EnvironmentFile=-/etc/gasapp/push.env
+# База — сокетом, своей ролью gasapp_push: только push_tokens
+# (deploy/postgres/roles.sql).
+LoadCredential=database_url:/etc/gasapp/credentials/push_database_url
+# 🔐 Ключи провайдеров — каталогом: каждый файл в нём становится
+# учётными данными «gasapp_<имя файла>». Провайдер без файла просто
+# не используется:
+#   /etc/gasapp/credentials/push/apns_key               — .p8 Apple
+#   /etc/gasapp/credentials/push/fcm_service_account    — JSON Google
+LoadCredential=gasapp:/etc/gasapp/credentials/push
+
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+DevicePolicy=closed
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+NoExecPaths=/
+ExecPaths=/usr/local/bin/gasapp-server-admin /usr/lib /lib /lib64 /usr/lib64
+UMask=0077
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateUsers=yes
+RestrictSUIDSGID=yes
+RemoveIPC=yes
+KeyringMode=private
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources @mount @debug @cpu-emulation @obsolete
+SystemCallErrorNumber=EPERM
+
+# 🔐 Наружу — да (Apple и Google меняют адреса), внутрь кластера — нет:
+# взломанный отправщик не дотянется ни до узлов, ни до метаданных
+# облака (169.254.169.254). База — Unix-сокетом.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.64.0.0/10 fc00::/7 fe80::/10
+
+LimitCORE=0
+TasksMax=256
+

@@ -304,7 +304,33 @@ impl Apns {
         })
     }
 
+    /// Объявление всем: готовый текст, который показывает сама iOS —
+    /// без кода приложения (так его увидят и версии, которые сами не
+    /// умеют сказать «обновитесь»). 🔐 Только текст объявления, без
+    /// данных человека.
+    #[must_use]
+    pub fn announcement(title: &str, body: &str) -> serde_json::Value {
+        serde_json::json!({
+            "aps": {
+                "alert": { "title": title, "body": body },
+                "sound": "default",
+                "thread-id": "gasapp-update"
+            }
+        })
+    }
+
     async fn send(&self, token: &str, sandbox: bool) -> Result<Outcome, SendError> {
+        self.send_payload(token, sandbox, &Self::payload(), "gasapp")
+            .await
+    }
+
+    async fn send_payload(
+        &self,
+        token: &str,
+        sandbox: bool,
+        payload: &serde_json::Value,
+        collapse: &str,
+    ) -> Result<Outcome, SendError> {
         let host = if sandbox {
             &self.sandbox
         } else {
@@ -315,12 +341,12 @@ impl Apns {
             .header("apns-topic", &self.topic)
             .header("apns-push-type", "alert")
             .header("apns-priority", "10")
-            .header("apns-collapse-id", "gasapp")
+            .header("apns-collapse-id", collapse)
             .header(
                 "apns-expiration",
                 unix_now().saturating_add(TTL_SECS).to_string(),
             )
-            .body(Full::new(Bytes::from(Self::payload().to_string())))
+            .body(Full::new(Bytes::from(payload.to_string())))
             .map_err(|_| SendError::Transport)?;
 
         let (status, body) = host.send(request).await?;
@@ -479,14 +505,41 @@ impl Fcm {
         })
     }
 
+    /// Объявление всем: уведомление с готовым текстом, которое Android
+    /// показывает сам, без кода приложения (см. [`Apns::announcement`]).
+    #[must_use]
+    pub fn announcement(token: &str, title: &str, body: &str) -> serde_json::Value {
+        serde_json::json!({
+            "message": {
+                "token": token,
+                "android": {
+                    "priority": "HIGH",
+                    "ttl": format!("{TTL_SECS}s"),
+                    "collapse_key": "gasapp-update",
+                    "notification": {
+                        "title": title,
+                        "body": body,
+                        "channel_id": FCM_CHANNEL,
+                        "tag": "gasapp-update",
+                        "icon": "ic_bell"
+                    }
+                }
+            }
+        })
+    }
+
     async fn send(&self, token: &str) -> Result<Outcome, SendError> {
+        self.send_message(&Self::message(token)).await
+    }
+
+    async fn send_message(&self, message: &serde_json::Value) -> Result<Outcome, SendError> {
         let request = Request::post(format!(
             "https://fcm.googleapis.com/v1/projects/{}/messages:send",
             self.project_id
         ))
         .header("authorization", format!("Bearer {}", self.bearer().await?))
         .header("content-type", "application/json")
-        .body(Full::new(Bytes::from(Self::message(token).to_string())))
+        .body(Full::new(Bytes::from(message.to_string())))
         .map_err(|_| SendError::Transport)?;
 
         let (status, body) = self.messages.send(request).await?;
@@ -539,6 +592,56 @@ impl Pusher {
             // Без идентификаторов: только что и сколько.
             Err(error) => tracing::warn!(provider = %token.provider, %error, "пуш не отправлен"),
         }
+    }
+
+    /// Рассылает объявление всем устройствам с токеном пушей — по одному
+    /// разу. Возвращает, сколько ушло и сколько не удалось.
+    pub async fn announce(&self, pool: &PgPool, title: &str, body: &str) -> (usize, usize) {
+        let Ok(tokens) = gasapp_server_db::repo::all_push_tokens(pool).await else {
+            return (0, 0);
+        };
+        let (mut sent, mut failed) = (0usize, 0usize);
+        for (device_id, token) in tokens {
+            let outcome = match (token.provider.as_str(), &self.apns, &self.fcm) {
+                ("apns", Some(apns), _) => {
+                    apns.send_payload(
+                        &token.token,
+                        false,
+                        &Apns::announcement(title, body),
+                        "gasapp-update",
+                    )
+                    .await
+                }
+                ("apns-sandbox", Some(apns), _) => {
+                    apns.send_payload(
+                        &token.token,
+                        true,
+                        &Apns::announcement(title, body),
+                        "gasapp-update",
+                    )
+                    .await
+                }
+                ("fcm", _, Some(fcm)) => {
+                    fcm.send_message(&Fcm::announcement(&token.token, title, body))
+                        .await
+                }
+                _ => continue,
+            };
+            match outcome {
+                Ok(Outcome::Sent) => sent = sent.saturating_add(1),
+                Ok(Outcome::DeadToken) => {
+                    let _ = gasapp_server_db::repo::forget_dead_push_token(
+                        pool,
+                        device_id,
+                        &token.token,
+                    )
+                    .await;
+                    failed = failed.saturating_add(1);
+                }
+                Err(_) => failed = failed.saturating_add(1),
+            }
+        }
+        (sent, failed)
     }
 
     /// Слушает канал конвертов и будит устройства — до остановки процесса.
@@ -662,6 +765,21 @@ mod tests {
             message["message"]["android"]["notification"]["title_loc_key"],
             "notify_title"
         );
+    }
+
+    #[test]
+    fn announcements_carry_only_the_announcement() {
+        let apns = Apns::announcement("Обновите", "Установите 1.3");
+        assert_eq!(apns["aps"]["alert"]["title"], "Обновите");
+        assert_eq!(apns["aps"]["alert"]["body"], "Установите 1.3");
+        assert_eq!(apns["aps"]["thread-id"], "gasapp-update");
+        let fcm = Fcm::announcement("token", "Обновите", "Установите 1.3");
+        assert_eq!(
+            fcm["message"]["android"]["notification"]["body"],
+            "Установите 1.3"
+        );
+        assert_eq!(fcm["message"]["android"]["collapse_key"], "gasapp-update");
+        assert!(fcm["message"].get("data").is_none());
     }
 
     #[test]
