@@ -38,6 +38,8 @@ struct WebAppScreen: View {
     @State private var pendingLink: URL?
     @State private var toast: String?
     @State private var reloadToken = 0
+    /// Данные уже уходят: страница не отправит их пачкой.
+    @State private var sending = false
 
     var body: some View {
         NavigationStack {
@@ -155,14 +157,18 @@ struct WebAppScreen: View {
     /// `GasApp.WebApp.sendData`: боту — сквозным шифрованием; окно
     /// закрывается, как в Telegram.
     private func send(_ text: String) {
-        guard let messenger = try? CoreStore.shared.current() else { return }
+        // 🔐 Одна отправка за раз: страница бота, вызывающая sendData в
+        // цикле, не разошлёт от имени человека десятки сообщений.
+        guard !sending, let messenger = try? CoreStore.shared.current() else { return }
         let data = Data(text.utf8)
         guard data.count <= 4096 else {
             flash(L10n.t("Слишком много данных", "Too much data", "Troppi dati"))
             return
         }
         let id = target.messageId
+        sending = true
         Task {
+            defer { sending = false }
             do {
                 try await Background.run {
                     try messenger.sendWebAppData(messageIdText: id, data: data, nowMillis: CoreStore.nowMillis)

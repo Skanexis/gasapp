@@ -226,17 +226,25 @@ class WebAppActivity : AppCompatActivity() {
     }
 
     /** `sendData`: боту — сквозным шифрованием; окно закрывается, как в Telegram. */
+    /** Данные уже уходят: страница не отправит их пачкой. */
+    private var sending = false
+
     private fun sendData(text: String) {
+        // 🔐 Одна отправка за раз: страница бота, вызывающая sendData в
+        // цикле, не разошлёт от имени человека десятки сообщений.
+        if (sending) return
         val bytes = text.toByteArray(Charsets.UTF_8)
         if (bytes.size > MAX_DATA_BYTES) {
             GasAppToast.show(this, R.string.web_app_data_too_large, GasAppToast.Tone.Error)
             return
         }
         val messageId = intent.getStringExtra(EXTRA_MESSAGE_ID).orEmpty()
+        sending = true
         lifecycleScope.launch {
             val sent = withContext(Dispatchers.IO) {
                 runCatching { Core.messenger().sendWebAppData(messageId, bytes, System.currentTimeMillis()) }.isSuccess
             }
+            sending = false
             if (sent) finish() else GasAppToast.show(this@WebAppActivity, R.string.web_app_send_failed, GasAppToast.Tone.Error)
         }
     }

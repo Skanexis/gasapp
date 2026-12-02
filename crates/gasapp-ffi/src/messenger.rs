@@ -779,7 +779,7 @@ impl Messenger {
     /// [`FfiError::InvalidArgument`] — чат не разобран.
     pub fn mark_chat_read(&self, chat_id: String, now_millis: i64) -> Result<(), FfiError> {
         let chat = parse_chat(&chat_id)?;
-        let client = self.reader()?;
+        let client = self.writer()?;
         guard(|| client.mark_chat_read(&chat, Timestamp::from_millis(now_millis)))
     }
 
@@ -795,7 +795,7 @@ impl Messenger {
         now_millis: i64,
     ) -> Result<(), FfiError> {
         let chat = parse_chat(&chat_id)?;
-        let client = self.reader()?;
+        let client = self.writer()?;
         guard(|| client.set_chat_pinned(&chat, pinned, Timestamp::from_millis(now_millis)))
     }
 
@@ -806,7 +806,7 @@ impl Messenger {
     /// [`FfiError::InvalidArgument`] — чат не разобран.
     pub fn set_chat_muted(&self, chat_id: String, muted: bool) -> Result<(), FfiError> {
         let chat = parse_chat(&chat_id)?;
-        let client = self.reader()?;
+        let client = self.writer()?;
         guard(|| client.set_chat_muted(&chat, muted))
     }
 
@@ -852,7 +852,7 @@ impl Messenger {
         now_millis: i64,
     ) -> Result<bool, FfiError> {
         let id = parse_message_id(&message_id)?;
-        let client = self.reader()?;
+        let client = self.writer()?;
         guard(|| client.discard_failed_message(&id, Timestamp::from_millis(now_millis)))
     }
 
@@ -935,7 +935,7 @@ impl Messenger {
         let chat = parse_chat(&chat_id)?;
         let now = Timestamp::from_millis(now_millis);
         {
-            let client = self.reader()?;
+            let client = self.writer()?;
             guard(|| client.block_chat(&chat, username.as_deref(), now))?;
         }
         self.sync_block(&chat, true, now);
@@ -950,7 +950,7 @@ impl Messenger {
     pub fn unblock_chat(&self, chat_id: String) -> Result<(), FfiError> {
         let chat = parse_chat(&chat_id)?;
         {
-            let client = self.reader()?;
+            let client = self.writer()?;
             guard(|| client.unblock_chat(&chat))?;
         }
         let now = std::time::SystemTime::now()
@@ -1180,7 +1180,7 @@ impl Messenger {
     ///
     /// [`FfiError::Core`] — срок больше года либо запись не удалась.
     pub fn set_default_disappearing_timer(&self, seconds: u32) -> Result<(), FfiError> {
-        let client = self.reader()?;
+        let client = self.writer()?;
         guard(|| client.set_default_disappearing_timer((seconds > 0).then_some(seconds)))
     }
 
@@ -1256,7 +1256,7 @@ impl Messenger {
         uri: String,
         now_millis: i64,
     ) -> Result<FfiContact, FfiError> {
-        let client = self.reader()?;
+        let client = self.writer()?;
         let contact =
             guard(|| client.add_contact_from_link_local(&uri, Timestamp::from_millis(now_millis)))?;
         Ok(contact_to_ffi(&contact))
@@ -1413,7 +1413,7 @@ impl Messenger {
     ///
     /// [`FfiError::Core`] — запись не удалась.
     pub fn set_setting_bool(&self, key: String, enabled: bool) -> Result<(), FfiError> {
-        let client = self.reader()?;
+        let client = self.writer()?;
 
         guard(|| client.set_setting_bool(&key, enabled))
     }
@@ -1435,7 +1435,7 @@ impl Messenger {
     ///
     /// [`FfiError::Core`] — запись не удалась.
     pub fn set_setting_int(&self, key: String, value: i64) -> Result<(), FfiError> {
-        let client = self.reader()?;
+        let client = self.writer()?;
 
         guard(|| client.set_setting_int(&key, value))
     }
