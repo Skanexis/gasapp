@@ -10929,6 +10929,69 @@ fn deferred_acknowledgements_show_messages_first() {
     assert_eq!(server.queue_len(&bob_device), 0);
 }
 
+/// ⚡ Конверты прямо по сокету (`process_pushed`): то же, что приём
+/// очереди, без запроса за ней. Подтверждение — отложенное; тот же конверт
+/// повторно (переподключение до подтверждения) — без дубля; не тот формат и
+/// сверх предела — отказ.
+#[test]
+fn pushed_envelopes_are_received_like_the_queue() {
+    let server = FakeServer::new();
+    let dir = tempfile::tempdir().expect("каталог");
+    let (alice, bob, _alice_device, bob_device) = alice_and_bob(&server, &dir);
+
+    alice
+        .send_message("bob", "pushed", now(), &mut OsRng)
+        .expect("отправлено");
+    let queue: Vec<EnvelopeResponse> = server
+        .state
+        .borrow()
+        .queues
+        .get(&bob_device)
+        .cloned()
+        .unwrap_or_default();
+    assert!(!queue.is_empty(), "конверт ждёт на сервере");
+    let json = serde_json::json!({ "envelopes": queue, "more": false }).to_string();
+
+    let pushed = bob
+        .process_pushed(&bob_device, &json, later(1))
+        .expect("принято");
+    assert_eq!(pushed.accepted, 1);
+    assert_eq!(pushed.envelopes, queue.len());
+    assert!(!pushed.more);
+    assert_eq!(texts_of(&bob), vec!["pushed".to_owned()], "видно сразу");
+    assert!(
+        server.queue_len(&bob_device) > 0,
+        "подтверждение ещё не ушло"
+    );
+
+    let again = bob
+        .process_pushed(&bob_device, &json, later(2))
+        .expect("повтор");
+    assert_eq!(again.accepted, 0);
+    assert_eq!(texts_of(&bob), vec!["pushed".to_owned()], "без дубля");
+
+    bob.flush_acknowledgements(&bob_device, later(3))
+        .expect("подтверждено");
+    assert_eq!(server.queue_len(&bob_device), 0);
+
+    let empty = bob
+        .process_pushed(&bob_device, r#"{"envelopes":[],"more":true}"#, later(4))
+        .expect("пустая пачка");
+    assert_eq!((empty.accepted, empty.envelopes, empty.more), (0, 0, true));
+
+    assert!(bob
+        .process_pushed(&bob_device, "envelope", later(5))
+        .is_err());
+    assert!(bob
+        .process_pushed(&bob_device, r#"{"more":false}"#, later(5))
+        .is_err());
+    let huge = format!(
+        r#"{{"envelopes":[],"pad":"{}"}}"#,
+        "x".repeat(5 * 1024 * 1024)
+    );
+    assert!(bob.process_pushed(&bob_device, &huge, later(5)).is_err());
+}
+
 /// Приложение выгрузили до подтверждения приёма: сервер выдаёт те же
 /// конверты снова. Они узнаются по отметке «обработан» и подтверждаются
 /// молча — без дублей и без ложных «нечитаемых» в журнале безопасности.

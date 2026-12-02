@@ -166,8 +166,20 @@ class ChatActivity : AppCompatActivity() {
      * 🔐 Сокет общий на все экраны и закрыт, когда приложение не на
      * экране: открытый сокет — непрерывный признак присутствия,
      * видимый наблюдателю канала (см. [NotificationHub]).
+     *
+     * Пришёл прямо по сокету (`fresh`) — уже в базе: перечитать переписку
+     * без запроса. Перечитывается всегда: пришедшее могло быть кнопками
+     * бота или квитанцией, а не сообщением (см. [fetchIncoming]).
      */
-    private val onEnvelope: () -> Unit = { fetchIncoming(notified = true) }
+    private val onEnvelope: (Boolean) -> Unit = { fresh ->
+        if (fresh) {
+            buttonCache.clear()
+            reload()
+            resolvePeerUsername()
+        } else {
+            fetchIncoming(notified = true)
+        }
+    }
 
     /** Идёт ли чтение переписки; второе одновременно не запускается. */
     private var reloading = false

@@ -1176,6 +1176,10 @@ internal open class UniffiVTableCallbackInterfaceHttpTransport(
 
 
 
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -1292,6 +1296,8 @@ fun uniffi_gasapp_checksum_method_messenger_add_contact_from_link(
 fun uniffi_gasapp_checksum_method_messenger_add_contact_from_link_local(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_add_vault_file(
+): Short
+fun uniffi_gasapp_checksum_method_messenger_after_receive(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_answer_channel_join(
 ): Short
@@ -1492,6 +1498,8 @@ fun uniffi_gasapp_checksum_method_messenger_purge_expired(
 fun uniffi_gasapp_checksum_method_messenger_react_to_channel_post(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_receive_messages(
+): Short
+fun uniffi_gasapp_checksum_method_messenger_receive_pushed(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_recover_account(
 ): Short
@@ -1707,6 +1715,8 @@ fun uniffi_gasapp_fn_method_messenger_add_contact_from_link_local(`ptr`: Pointer
 ): RustBuffer.ByValue
 fun uniffi_gasapp_fn_method_messenger_add_vault_file(`ptr`: Pointer,`name`: RustBuffer.ByValue,`contents`: RustBuffer.ByValue,`location`: RustBuffer.ByValue,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_gasapp_fn_method_messenger_after_receive(`ptr`: Pointer,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
 fun uniffi_gasapp_fn_method_messenger_answer_channel_join(`ptr`: Pointer,`channelId`: RustBuffer.ByValue,`accountId`: RustBuffer.ByValue,`approve`: Byte,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_gasapp_fn_method_messenger_appoint_channel_admin(`ptr`: Pointer,`channelId`: RustBuffer.ByValue,`peerUsername`: RustBuffer.ByValue,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -1907,6 +1917,8 @@ fun uniffi_gasapp_fn_method_messenger_react_to_channel_post(`ptr`: Pointer,`chan
 ): RustBuffer.ByValue
 fun uniffi_gasapp_fn_method_messenger_receive_messages(`ptr`: Pointer,`deviceId`: RustBuffer.ByValue,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): Int
+fun uniffi_gasapp_fn_method_messenger_receive_pushed(`ptr`: Pointer,`deviceId`: RustBuffer.ByValue,`json`: RustBuffer.ByValue,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_gasapp_fn_method_messenger_recover_account(`ptr`: Pointer,`recoveryKey`: RustBuffer.ByValue,`links`: RustBuffer.ByValue,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_gasapp_fn_method_messenger_refresh_premium(`ptr`: Pointer,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -2406,6 +2418,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_gasapp_checksum_method_messenger_add_vault_file() != 5245.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_gasapp_checksum_method_messenger_after_receive() != 3119.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_gasapp_checksum_method_messenger_answer_channel_join() != 13023.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2704,6 +2719,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_method_messenger_receive_messages() != 39169.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_gasapp_checksum_method_messenger_receive_pushed() != 47214.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_method_messenger_recover_account() != 12588.toShort()) {
@@ -3806,6 +3824,19 @@ public interface MessengerInterface {
      * [`FfiError::Core`] — vault закрыт либо шифрование не удалось.
      */
     fun `addVaultFile`(`name`: kotlin.String, `contents`: kotlin.ByteArray, `location`: kotlin.String, `nowMillis`: kotlin.Long): FfiSealedVaultFile
+    
+    /**
+     * Сетевые доделки после приёма по сокету — то, что
+     * [`Messenger::receive_messages`] делает сам: история новому своему
+     * устройству, назначения администратором канала, отложенное после
+     * отправки. Платформа зовёт в фоне, когда новое уже показано. Каждый
+     * шаг идёт в сеть, только если ему есть что делать.
+     *
+     * # Errors
+     *
+     * [`FfiError::Panic`] — замок ядра отравлен.
+     */
+    fun `afterReceive`(`nowMillis`: kotlin.Long)
     
     /**
      * Одобряет заявку — передаёт заявителю ключ чтения шифротекстом
@@ -4945,6 +4976,17 @@ public interface MessengerInterface {
     fun `receiveMessages`(`deviceId`: kotlin.String, `nowMillis`: kotlin.Long): kotlin.UInt
     
     /**
+     * Конверты, присланные сервером по сокету (доставка без запроса за
+     * очередью). `more` — на сервере ждёт ещё: забрать `receive_messages`.
+     * Подтверждение — `flush_acknowledgements`, следом.
+     *
+     * # Errors
+     *
+     * [`FfiError::Core`] — формат не тот либо сбой обработки.
+     */
+    fun `receivePushed`(`deviceId`: kotlin.String, `json`: kotlin.String, `nowMillis`: kotlin.Long): FfiPushed
+    
+    /**
      * 🔐 Возвращает аккаунт на новое устройство **с прежним именем**
      * (`Client::recover_account`): копия восстанавливается в эту базу,
      * создаётся новая identity, и ключ восстановления аккаунта из копии
@@ -6012,6 +6054,29 @@ open class Messenger: Disposable, AutoCloseable, MessengerInterface
     }
     )
     }
+    
+
+    
+    /**
+     * Сетевые доделки после приёма по сокету — то, что
+     * [`Messenger::receive_messages`] делает сам: история новому своему
+     * устройству, назначения администратором канала, отложенное после
+     * отправки. Платформа зовёт в фоне, когда новое уже показано. Каждый
+     * шаг идёт в сеть, только если ему есть что делать.
+     *
+     * # Errors
+     *
+     * [`FfiError::Panic`] — замок ядра отравлен.
+     */
+    @Throws(FfiException::class)override fun `afterReceive`(`nowMillis`: kotlin.Long)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_method_messenger_after_receive(
+        it, FfiConverterLong.lower(`nowMillis`),_status)
+}
+    }
+    
     
 
     
@@ -8224,6 +8289,28 @@ open class Messenger: Disposable, AutoCloseable, MessengerInterface
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.INSTANCE.uniffi_gasapp_fn_method_messenger_receive_messages(
         it, FfiConverterString.lower(`deviceId`),FfiConverterLong.lower(`nowMillis`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Конверты, присланные сервером по сокету (доставка без запроса за
+     * очередью). `more` — на сервере ждёт ещё: забрать `receive_messages`.
+     * Подтверждение — `flush_acknowledgements`, следом.
+     *
+     * # Errors
+     *
+     * [`FfiError::Core`] — формат не тот либо сбой обработки.
+     */
+    @Throws(FfiException::class)override fun `receivePushed`(`deviceId`: kotlin.String, `json`: kotlin.String, `nowMillis`: kotlin.Long): FfiPushed {
+            return FfiConverterTypeFfiPushed.lift(
+    callWithPointer {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_method_messenger_receive_pushed(
+        it, FfiConverterString.lower(`deviceId`),FfiConverterString.lower(`json`),FfiConverterLong.lower(`nowMillis`),_status)
 }
     }
     )
@@ -11802,6 +11889,54 @@ public object FfiConverterTypeFfiPreKeyMaintenance: FfiConverterRustBuffer<FfiPr
             FfiConverterBoolean.write(value.`rotatedSigned`, buf)
             FfiConverterUInt.write(value.`addedOneTime`, buf)
             FfiConverterUInt.write(value.`remainingOneTime`, buf)
+    }
+}
+
+
+
+/**
+ * Итог приёма конвертов из сокета ([`Messenger::receive_pushed`]).
+ */
+data class FfiPushed (
+    /**
+     * Сколько сообщений принято.
+     */
+    var `accepted`: kotlin.UInt, 
+    /**
+     * Конвертов в присланном, со служебными (квитанции, кнопки бота).
+     */
+    var `envelopes`: kotlin.UInt, 
+    /**
+     * На сервере ждёт ещё — забрать очередь запросом.
+     */
+    var `more`: kotlin.Boolean
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiPushed: FfiConverterRustBuffer<FfiPushed> {
+    override fun read(buf: ByteBuffer): FfiPushed {
+        return FfiPushed(
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiPushed) = (
+            FfiConverterUInt.allocationSize(value.`accepted`) +
+            FfiConverterUInt.allocationSize(value.`envelopes`) +
+            FfiConverterBoolean.allocationSize(value.`more`)
+    )
+
+    override fun write(value: FfiPushed, buf: ByteBuffer) {
+            FfiConverterUInt.write(value.`accepted`, buf)
+            FfiConverterUInt.write(value.`envelopes`, buf)
+            FfiConverterBoolean.write(value.`more`, buf)
     }
 }
 

@@ -46,14 +46,17 @@ private const val SOCKET_CONNECT_TIMEOUT_MS = 30_000
  * забыть, и тогда пиннинг перестанет применяться молча.
  *
  * Здесь реализована та часть RFC 6455, которая нужна: рукопожатие,
- * чтение текстовых кадров и ответ на ping. Отправлять клиенту нечего,
- * поэтому исходящих кадров, кроме close и pong, нет.
+ * чтение текстовых кадров (в том числе составных и длинных) и ответ на
+ * ping. Отправлять клиенту нечего, поэтому исходящих кадров, кроме close
+ * и pong, нет.
  *
  * # Что приходит по сокету
  *
- * Одно слово: `envelope`. Ни конверта, ни отправителя, ни количества.
- * Сам конверт клиент забирает обычным запросом — так момент доставки
- * не связывается с присутствием получателя.
+ * Сами конверты (заголовок `x-gasapp-ws`): `{"envelopes":[…],"more":…}` —
+ * тот же шифр, что отдал бы запрос очереди, без круга запроса через Tor.
+ * Он уходит в [onPushed] и в системные уведомления не попадает. Сервер
+ * прежней версии присылает одно слово `envelope` — тогда [onEnvelope], и
+ * очередь забирается запросом.
  *
  * # 🔐 Рукопожатие подписывается
  *
@@ -74,6 +77,7 @@ class NotificationSocket(
     private val baseUrl: String,
     private val deviceId: String,
     private val onEnvelope: () -> Unit,
+    private val onPushed: (String) -> Unit,
 ) {
 
     @Volatile
@@ -115,7 +119,18 @@ class NotificationSocket(
                 val ceiling = if (NetworkProxy.isProxied) PROXIED_MAX_RETRY_MS else MAX_RETRY_MS
                 delay = if (clean) MIN_RETRY_MS else (delay * 2).coerceAtMost(ceiling)
 
-                runCatching { Thread.sleep(delay) }
+                // ⚡ Пауза прерывается, как только Tor стал готов: пока он
+                // подключался, попытки падали и пауза росла до 15 с — и
+                // новые сообщения ждали её уже при готовом Tor.
+                val torWasReady = EmbeddedTor.status().ready
+                val until = android.os.SystemClock.elapsedRealtime() + delay
+                while (!closedByUs && android.os.SystemClock.elapsedRealtime() < until) {
+                    runCatching { Thread.sleep(WAKE_CHECK_MS) }
+                    if (NetworkProxy.viaEmbeddedTor && !torWasReady && EmbeddedTor.status().ready) {
+                        delay = MIN_RETRY_MS
+                        break
+                    }
+                }
             }
         }.apply {
             isDaemon = true
@@ -227,6 +242,8 @@ class NotificationSocket(
             append("Connection: Upgrade\r\n")
             append("Sec-WebSocket-Key: $encodedKey\r\n")
             append("Sec-WebSocket-Version: 13\r\n")
+            // Присылать конверты, а не только уведомление о них.
+            append("$PUSH_HEADER: envelopes\r\n")
 
             auth.forEach { header ->
                 append("${header.name}: ${header.value}\r\n")
@@ -274,6 +291,9 @@ class NotificationSocket(
 
     /** Читает кадры до закрытия соединения. */
     private fun readFrames(input: InputStream, output: OutputStream) {
+        // Составное сообщение: первый кадр без FIN, дальше — продолжения.
+        var message: java.io.ByteArrayOutputStream? = null
+
         while (!closedByUs) {
             val first = input.read()
             if (first < 0) {
@@ -281,6 +301,7 @@ class NotificationSocket(
             }
 
             val opcode = first and OPCODE_MASK
+            val fin = (first and FIN_BIT) != 0
             val length = readLength(input)
 
             // Кадр от сервера не маскируется (RFC 6455), поэтому тело
@@ -295,8 +316,24 @@ class NotificationSocket(
                 read += chunk
             }
 
+            // Текст частями: копится до кадра с FIN, предел — на всё сообщение.
+            if ((opcode == OPCODE_TEXT && !fin) || opcode == OPCODE_CONTINUATION) {
+                val buffer = if (opcode == OPCODE_TEXT) {
+                    java.io.ByteArrayOutputStream().also { message = it }
+                } else {
+                    message ?: throw IOException("продолжение без начала")
+                }
+                if (buffer.size() + length > MAX_MESSAGE_BYTES) throw IOException("сообщение сокета слишком длинное")
+                buffer.write(payload)
+                if (fin) {
+                    message = null
+                    onText(buffer.toByteArray())
+                }
+                continue
+            }
+
             when (opcode) {
-                OPCODE_TEXT -> onEnvelope()
+                OPCODE_TEXT -> onText(payload)
                 OPCODE_PING -> {
                     // Управляющий кадр длиннее 125 байт запрещён RFC 6455, и
                     // ответный pong с ним не уложился бы в короткую длину.
@@ -306,6 +343,18 @@ class NotificationSocket(
                 OPCODE_CLOSE -> return
                 else -> {}
             }
+        }
+    }
+
+    /**
+     * Текстовое сообщение: конверты (JSON) — в [onPushed], прочее (слово
+     * `envelope` от сервера прежней версии) — в [onEnvelope].
+     */
+    private fun onText(payload: ByteArray) {
+        if (payload.isNotEmpty() && payload[0] == '{'.code.toByte()) {
+            onPushed(String(payload, Charsets.UTF_8))
+        } else {
+            onEnvelope()
         }
     }
 
@@ -328,9 +377,22 @@ class NotificationSocket(
                 }
                 (high shl 8) or low
             }
-            // Кадры длиннее 64 КБ по этому сокету не приходят: он
-            // передаёт одно слово. Такой кадр означает чужой протокол.
-            else -> throw IOException("кадр недопустимой длины")
+            // 64-битная длина: пачка конвертов бывает больше 64 КБ.
+            // Сверх предела — чужой протокол или атака на память.
+            else -> {
+                var long = 0L
+                repeat(EXTENDED_64_BYTES) {
+                    val byte = input.read()
+                    if (byte < 0) {
+                        throw IOException("кадр оборван")
+                    }
+                    long = (long shl 8) or byte.toLong()
+                }
+                if (long < 0 || long > MAX_MESSAGE_BYTES) {
+                    throw IOException("кадр недопустимой длины")
+                }
+                long.toInt()
+            }
         }
     }
 
@@ -357,6 +419,9 @@ class NotificationSocket(
         /** Начальная задержка переподключения. */
         const val MIN_RETRY_MS = 1_000L
 
+        /** Как часто пауза переподключения проверяет готовность Tor. */
+        const val WAKE_CHECK_MS = 200L
+
         /**
          * Потолок задержки.
          *
@@ -368,11 +433,12 @@ class NotificationSocket(
         /**
          * Таймаут чтения.
          *
-         * Больше интервала ping сервера: срабатывание таймаута
-         * при живом соединении вызывало бы переподключения на пустом
-         * месте.
+         * Больше двух интервалов ping сервера (25 с): срабатывание
+         * таймаута при живом соединении вызывало бы переподключения на
+         * пустом месте, а мёртвое соединение (оборванная цепочка Tor)
+         * замечается за минуту, а не за полторы.
          */
-        const val READ_TIMEOUT_MS = 90_000
+        const val READ_TIMEOUT_MS = 65_000
 
         /** Длина ключа рукопожатия. */
         const val WS_KEY_BYTES = 16
@@ -394,6 +460,21 @@ class NotificationSocket(
 
         /** Признак расширенной 16-битной длины. */
         const val EXTENDED_16 = 126
+
+        /** Байтов в расширенной 64-битной длине. */
+        const val EXTENDED_64_BYTES = 8
+
+        /**
+         * Предел одного сообщения сокета: пачка конвертов (сервер шлёт до
+         * ~1,3 МБ) с запасом; ядро проверяет тот же предел.
+         */
+        const val MAX_MESSAGE_BYTES = 4 * 1024 * 1024
+
+        /** Заголовок «присылай конверты» (сервер с 1.3). */
+        const val PUSH_HEADER = "x-gasapp-ws"
+
+        /** Продолжение составного сообщения. */
+        const val OPCODE_CONTINUATION = 0x0
 
         /** Текстовый кадр. */
         const val OPCODE_TEXT = 0x1

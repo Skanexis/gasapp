@@ -75,6 +75,12 @@ final class NetworkController: @unchecked Sendable {
         lock.lock()
         let chosen = proxy ?? .tor
         mode = chosen
+        // Запомнить для прогрева до PIN (`prewarmIfChosen`).
+        if case .tor = chosen {
+            _ = SecureStore.set(1, for: Self.prewarmKey, access: .afterFirstUnlock)
+        } else {
+            _ = SecureStore.set(0, for: Self.prewarmKey, access: .afterFirstUnlock)
+        }
         self.bridges = Self.clean(bridges)
         failuresInRow = 0
 
@@ -185,6 +191,22 @@ final class NetworkController: @unchecked Sendable {
         startTorLocked(restart: .force)
     }
 
+    /// Ключ: в прошлый раз выбран Tor — запускать его до PIN.
+    private static let prewarmKey = "tor.prewarm"
+
+    /// ⚡ Прогрев Tor при открытии приложения, ещё до PIN — как на Android
+    /// (`EmbeddedTor.prewarmIfChosen`): пока человек вводит PIN и считается
+    /// Argon2, Tor уже подключается, и первый запрос после входа не ждёт
+    /// цепочек. Только если в прошлый раз выбран Tor; мосты — из Keychain
+    /// (свежие от moat), база до PIN не читается. Выдаёт это лишь одно — что
+    /// приложение ходит через Tor; каталог состояния Tor выдаёт то же.
+    func prewarmIfChosen() {
+        guard SecureStore.int(Self.prewarmKey) == 1 else { return }
+        lock.lock(); defer { lock.unlock() }
+        guard mode == nil, !cached.running else { return }
+        startTorLocked(restart: .no)
+    }
+
     /// Ждёт готовности Tor не дольше `timeout` секунд.
     func awaitTor(timeout: TimeInterval, progress: @escaping @Sendable (FfiTorStatus) -> Void) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
@@ -195,7 +217,9 @@ final class NetworkController: @unchecked Sendable {
                 lock.withLock { routeThroughTor(status) }
                 return true
             }
-            try? await Task.sleep(nanoseconds: 500_000_000)
+            // ⚡ Опрос часто: готовность замечается почти сразу, а не через
+            // полсекунды (вызов — чтение состояния, дешёвый).
+            try? await Task.sleep(nanoseconds: 150_000_000)
         }
         return false
     }
@@ -306,7 +330,12 @@ final class NetworkController: @unchecked Sendable {
         if wasClosed {
             // ⚡ Прогрев: сразу запрос — цепочка и соединение с сервером
             // строятся сейчас, а не тогда, когда человек нажмёт «Отправить».
-            Task { @MainActor in Inbox.shared.hurry() }
+            // Сокет уведомлений мог «спать» в паузе после неудач, пока Tor
+            // подключался, — будить сразу: новое придёт мгновенно.
+            Task { @MainActor in
+                Inbox.shared.hurry()
+                NotificationSocket.shared.reconnectNow()
+            }
         }
     }
 

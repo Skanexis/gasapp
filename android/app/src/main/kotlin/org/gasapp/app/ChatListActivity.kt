@@ -67,9 +67,10 @@ class ChatListActivity : AppCompatActivity() {
     /**
      * Новый конверт — повод забрать очередь: так появляется чат от
      * человека, который написал впервые. Сокет общий на все экраны
-     * (см. [NotificationHub]).
+     * (см. [NotificationHub]). Пришёл прямо по сокету (`fresh`) — уже в
+     * базе: только перечитать список, без запроса.
      */
-    private val onEnvelope: () -> Unit = { syncChats() }
+    private val onEnvelope: (Boolean) -> Unit = { fresh -> if (fresh) showLocal() else syncChats() }
 
     /** Идёт ли приём очереди; второй одновременно не запускается. */
     private var syncing = false

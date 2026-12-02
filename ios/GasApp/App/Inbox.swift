@@ -219,6 +219,44 @@ final class Inbox {
         }
     }
 
+    /// ⚡ Конверты, присланные прямо по сокету (сервер с 1.3): расшифровка
+    /// и сохранение без запроса за очередью — через Tor это минус круг
+    /// запроса на каждое входящее. Подтверждение серверу и квитанции
+    /// «доставлено» — следом, в фоне: показ их не ждёт.
+    func receivePushed(_ json: String) async {
+        guard let device = CoreStore.shared.deviceId,
+              let messenger = try? CoreStore.shared.current() else { return }
+        let pushed: FfiPushed
+        do {
+            pushed = try await Background.run {
+                try messenger.receivePushed(deviceId: device, json: json, nowMillis: CoreStore.nowMillis)
+            }
+        } catch {
+            // Не разобралось — обычный приём запросом.
+            hurry()
+            return
+        }
+        serverReachable()
+        if pushed.envelopes > 0 {
+            Background.detach {
+                // Подтверждение — чтобы сервер не прислал эти же снова.
+                _ = try? messenger.flushAcknowledgements(deviceId: device, nowMillis: CoreStore.nowMillis)
+                // Две галочки собеседнику — за принятое.
+                _ = try? messenger.sendDeliveryReceipts(nowMillis: CoreStore.nowMillis)
+                _ = try? messenger.afterReceive(nowMillis: CoreStore.nowMillis)
+            }
+            if pushed.accepted > 0 {
+                photosCheckedAt = Date()
+                Task { await PhotoStore.shared.reloadChats() }
+            }
+            // Перечитать всегда: пришедшее могло быть кнопками бота или
+            // квитанцией, а не сообщением.
+            revision += 1
+        }
+        // Не уместилось в пачку — остальное запросом, сразу.
+        if pushed.more { hurry() }
+    }
+
     /// Что-то поменялось локально (отправили, приняли запрос).
     func touch() {
         revision += 1

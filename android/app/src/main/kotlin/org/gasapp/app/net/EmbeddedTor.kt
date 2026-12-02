@@ -454,7 +454,8 @@ object EmbeddedTor {
     /** Адрес моста: петля устройства (как в [NetworkProxy]). */
     private const val BRIDGE_HOST = "127.0.0.1"
 
-    private const val POLL_MS = 500L
+    // ⚡ Готовность замечается почти сразу (вызов — чтение состояния).
+    private const val POLL_MS = 150L
 
     /** Сколько «не запущен» считать перезапуском, а не остановкой. */
     private const val RESTART_GRACE_MS = 5_000L

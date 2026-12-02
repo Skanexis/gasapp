@@ -361,6 +361,23 @@ const DISCOVERY_FALLBACK_MILLIS: i64 = 24 * 60 * 60 * 1000;
 /// Сколько конвертов в одной транзакции приёма (`Client::process`).
 const RECEIVE_BATCH: usize = 16;
 
+/// Предел сообщения сокета с конвертами (`Client::process_pushed`).
+const MAX_PUSHED_BYTES: usize = 4 * 1024 * 1024;
+
+/// Предел конвертов в одном сообщении сокета.
+const MAX_PUSHED_ENVELOPES: usize = 100;
+
+/// Итог приёма конвертов, присланных по сокету ([`Client::process_pushed`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pushed {
+    /// Принято сообщений (служебные не считаются).
+    pub accepted: usize,
+    /// Конвертов в присланном — и служебных: квитанции, кнопки бота.
+    pub envelopes: usize,
+    /// На сервере ждёт ещё — забрать очередь запросом.
+    pub more: bool,
+}
+
 impl<T: Transport> Client<T> {
     /// Создаёт клиент поверх транспорта и открытого хранилища.
     pub fn new(transport: T, storage: Storage) -> Self {
@@ -1457,6 +1474,48 @@ impl<T: Transport> Client<T> {
         now: Timestamp,
     ) -> Result<usize> {
         self.process(device_id, envelopes, now, true)
+    }
+
+    /// Конверты, присланные сервером прямо по сокету (`{"envelopes":[…],
+    /// "more":bool}`): та же обработка, что у очереди, без запроса за ней.
+    /// Подтверждение — отложенное ([`Client::flush_acknowledgements`]).
+    /// Возвращает [`Pushed`]: сколько принято, сколько конвертов пришло и
+    /// ждёт ли на сервере ещё (`more` — забрать очередь запросом).
+    ///
+    /// 🔐 Сокет подписан устройством, конверты — тот же шифр, что в
+    /// очереди; повторно присланное узнаётся по отметке «обработан».
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Malformed`] — не тот формат или больше предела;
+    /// прочие — как у приёма очереди.
+    pub fn process_pushed(&self, device_id: &str, json: &str, now: Timestamp) -> Result<Pushed> {
+        if json.len() > MAX_PUSHED_BYTES {
+            return Err(GasAppError::Malformed);
+        }
+        let mut value: serde_json::Value =
+            serde_json::from_str(json).map_err(|_| GasAppError::Malformed)?;
+        let more = value
+            .get("more")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let envelopes: Vec<EnvelopeResponse> = serde_json::from_value(
+            value
+                .get_mut("envelopes")
+                .map(serde_json::Value::take)
+                .ok_or(GasAppError::Malformed)?,
+        )
+        .map_err(|_| GasAppError::Malformed)?;
+        let count = envelopes.len();
+        if count > MAX_PUSHED_ENVELOPES {
+            return Err(GasAppError::Malformed);
+        }
+        let accepted = self.process(device_id, envelopes, now, true)?;
+        Ok(Pushed {
+            accepted,
+            envelopes: count,
+            more,
+        })
     }
 
     /// Отправляет отложенные подтверждения приёма одним запросом.
@@ -3894,12 +3953,19 @@ impl<T: Transport> Client<T> {
         // Путь обязан совпадать с тем, что клиент поставит в строку
         // запроса, байт в байт: сервер подписывает `parts.uri.path()`.
         // Тела у рукопожатия нет: подписывается хеш пустого тела.
-        gasapp_net::auth::signature_headers(
+        let mut headers = gasapp_net::auth::signature_headers(
             &DeviceSigner::new(&identity, now),
             "GET",
             &format!("/v1/ws/{device_id}"),
             b"",
-        )
+        )?;
+        // Версия протокола: конверты прямо по сокету сервер отдаёт только
+        // клиенту, который не старше требуемого (как запрос очереди).
+        headers.push((
+            gasapp_net::client::PROTOCOL_HEADER.to_owned(),
+            gasapp_net::client::CLIENT_PROTOCOL.to_string(),
+        ));
+        Ok(headers)
     }
 
     /// Удаляет истёкшие сообщения.

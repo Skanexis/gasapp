@@ -5,22 +5,21 @@
 //! # Что делает хаб
 //!
 //! Держит соединения устройств и сообщает им, что в очереди появился
-//! конверт. Сам конверт по сокету **не** передаётся: клиент забирает
-//! его обычным `GET /v1/messages/{device}`.
+//! конверт. Клиент, попросивший об этом при подключении (заголовок
+//! [`PUSH_HEADER`], приложение с 1.3), получает сами конверты — тот же
+//! шифр, что отдал бы `GET /v1/messages/{device}`; прежний клиент — одно
+//! слово [`NOTIFY`] и забирает очередь запросом.
 //!
-//! # Почему уведомление, а не доставка
+//! # Почему теперь доставка, а не только уведомление
 //!
-//! Отправка конверта прямо в сокет выглядит эффективнее — на один
-//! запрос меньше. Но она связала бы два факта, которые сервер не должен
-//! связывать: «кто отправил» и «кто в этот момент был онлайн». Момент
-//! доставки по сокету однозначно указывает на присутствие получателя,
-//! а если отправитель тоже онлайн — на пару собеседников с точностью
-//! до секунды. Именно эту корреляцию и собирают при наблюдении за
-//! трафиком (раздел 15 плана).
-//!
-//! Уведомление такой связи не даёт: оно приходит и тому, кто открыл
-//! приложение через час, а конверт забирается отдельным запросом,
-//! неотличимым от периодического опроса.
+//! Прежде конверт по сокету не передавался: считалось, что момент
+//! доставки выдаёт серверу присутствие получателя. Но клиент по
+//! уведомлению забирает очередь **сразу** — за доли секунды, — и сервер
+//! видел то же время по запросу `GET`. Доставка по сокету не сообщает ему
+//! ничего нового (сокет и так подписан устройством, сервер и так знает,
+//! что оно подключено), а убирает круг запроса — через Tor это 0,3–1 с
+//! на каждое входящее. Конверт — тот же шифр: сервер, Apple и Google
+//! содержимого не видят, и в системные уведомления он не попадает.
 //!
 //! # Чего хаб не хранит
 //!
@@ -35,6 +34,7 @@ use std::sync::Arc;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
+use axum::http::HeaderMap;
 use axum::response::Response;
 use tokio::sync::{mpsc, Mutex};
 use uuid::Uuid;
@@ -45,6 +45,30 @@ use uuid::Uuid;
 /// отправителя, ни количества — всё это сервер знает, но передавать
 /// по сокету не обязан, а значит не передаёт.
 const NOTIFY: &str = "envelope";
+
+/// Заголовок подключения: «присылай конверты, а не только уведомление».
+pub const PUSH_HEADER: &str = "x-gasapp-ws";
+
+/// Значение [`PUSH_HEADER`] для доставки конвертов.
+const PUSH_ENVELOPES: &str = "envelopes";
+
+/// Сколько конвертов за одно сообщение сокета.
+const PUSH_LIMIT: i64 = 25;
+
+/// Предел одного сообщения сокета: больше — остальное клиент заберёт
+/// запросом (`more`).
+const PUSH_MAX_BYTES: usize = 768 * 1024;
+
+/// Сколько уже переданных по этому соединению конвертов помнить, чтобы
+/// не слать их снова, пока клиент не подтвердил.
+const PUSHED_MEMORY: usize = 2048;
+
+/// Как часто сервер пингует сокет. Без этого простаивающее соединение
+/// кончалось по таймауту чтения клиента (90 с) и открывалось заново через
+/// Tor — секунды, пока новое не доходит; ping держит и цепочку Tor, и
+/// промежуточные узлы, а мёртвое соединение клиент замечает по его
+/// отсутствию.
+const KEEPALIVE: std::time::Duration = std::time::Duration::from_secs(25);
 
 /// Размер очереди уведомлений на устройство.
 ///
@@ -229,7 +253,16 @@ pub async fn websocket_handler(
     upgrade: WebSocketUpgrade,
     State(state): State<Arc<crate::routes::AppState>>,
     device: crate::authz::AuthenticatedDevice,
+    headers: HeaderMap,
 ) -> Response {
+    let push = headers
+        .get(PUSH_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.trim() == PUSH_ENVELOPES)
+        // Конверты — только клиенту, прошедшему проверку версии (сам
+        // сокет от неё освобождён: прежние приложения открывают его без
+        // заголовка версии).
+        && crate::upgrade::protocol_ok(&headers, state.min_client_protocol);
     // Идентификатор берётся из результата проверки, а не из пути.
     // Значения совпадают по построению (экстрактор читает путь), но
     // источником обязан быть проверенный: иначе будущая правка
@@ -243,7 +276,7 @@ pub async fn websocket_handler(
     upgrade
         .max_message_size(MAX_CLIENT_FRAME_BYTES)
         .max_frame_size(MAX_CLIENT_FRAME_BYTES)
-        .on_upgrade(move |socket| handle_socket(socket, state, device_id))
+        .on_upgrade(move |socket| handle_socket(socket, state, device_id, push))
 }
 
 /// Наибольший кадр от клиента: управляющим кадрам хватает 125 байт.
@@ -254,18 +287,48 @@ async fn handle_socket(
     mut socket: WebSocket,
     state: Arc<crate::routes::AppState>,
     device_id: Uuid,
+    push: bool,
 ) {
     let (connection_id, mut notifications) = state.hub.connect(device_id).await;
+    let mut pushed = std::collections::HashSet::new();
+
+    // Доставка конвертами: сразу при подключении — то, что ждало, пока
+    // приложение было закрыто, приходит без отдельного запроса.
+    if push
+        && send_envelopes(&mut socket, &state, device_id, &mut pushed, true)
+            .await
+            .is_err()
+    {
+        state.hub.disconnect(device_id, connection_id).await;
+        return;
+    }
+
+    let mut keepalive = tokio::time::interval(KEEPALIVE);
+    // Первый ping — через период, а не сразу.
+    keepalive.reset();
+    keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     loop {
         tokio::select! {
+            // Поддержание соединения.
+            _ = keepalive.tick() => {
+                if socket.send(Message::Ping(Vec::new())).await.is_err() {
+                    break;
+                }
+            }
+
             // Уведомление о конверте.
             notify = notifications.recv() => {
                 if notify.is_none() {
                     break;
                 }
 
-                if socket.send(Message::Text(NOTIFY.to_owned())).await.is_err() {
+                let sent = if push {
+                    send_envelopes(&mut socket, &state, device_id, &mut pushed, false).await
+                } else {
+                    socket.send(Message::Text(NOTIFY.to_owned())).await.map_err(|_| ())
+                };
+                if sent.is_err() {
                     break;
                 }
             }
@@ -287,6 +350,62 @@ async fn handle_socket(
     }
 
     state.hub.disconnect(device_id, connection_id).await;
+}
+
+/// Отправляет клиенту ждущие конверты одним сообщением сокета:
+/// `{"envelopes":[…],"more":bool}`. Уже переданные по этому соединению
+/// не повторяются; не уложились в предел — `more`, остальное клиент
+/// заберёт запросом. Сбой базы — прежнее слово-уведомление. `always` —
+/// при подключении: и пустая пачка, по ней клиент знает, что забрал всё,
+/// и не спрашивает очередь запросом.
+async fn send_envelopes(
+    socket: &mut WebSocket,
+    state: &crate::routes::AppState,
+    device_id: Uuid,
+    pushed: &mut std::collections::HashSet<Uuid>,
+    always: bool,
+) -> Result<(), ()> {
+    let Ok(envelopes) =
+        gasapp_server_db::repo::fetch_envelopes(&state.pool, device_id, PUSH_LIMIT).await
+    else {
+        return socket
+            .send(Message::Text(NOTIFY.to_owned()))
+            .await
+            .map_err(|_| ());
+    };
+    let full = i64::try_from(envelopes.len()).unwrap_or(i64::MAX) >= PUSH_LIMIT;
+
+    if pushed.len() > PUSHED_MEMORY {
+        pushed.clear();
+    }
+    let mut items = Vec::new();
+    let mut size = 0usize;
+    let mut truncated = false;
+    for envelope in envelopes {
+        if pushed.contains(&envelope.envelope_id) {
+            continue;
+        }
+        let ciphertext = hex::encode(&envelope.ciphertext);
+        size = size.saturating_add(ciphertext.len()).saturating_add(96);
+        if !items.is_empty() && size > PUSH_MAX_BYTES {
+            truncated = true;
+            break;
+        }
+        pushed.insert(envelope.envelope_id);
+        items.push(crate::routes::EnvelopeResponse {
+            envelope_id: envelope.envelope_id,
+            ciphertext,
+            queued_at_bucketed: envelope.queued_at_bucketed,
+        });
+    }
+    if items.is_empty() && !truncated && !full && !always {
+        return Ok(());
+    }
+    let body = serde_json::json!({ "envelopes": items, "more": truncated || full });
+    socket
+        .send(Message::Text(body.to_string()))
+        .await
+        .map_err(|_| ())
 }
 
 /// Канал `LISTEN/NOTIFY`, по которому узлы обмениваются уведомлениями.

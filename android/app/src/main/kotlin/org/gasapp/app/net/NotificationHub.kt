@@ -4,6 +4,7 @@ package org.gasapp.app.net
 
 import android.os.Handler
 import android.os.Looper
+import java.util.concurrent.Executors
 import org.gasapp.app.BuildConfig
 import org.gasapp.app.core.Core
 
@@ -21,6 +22,15 @@ import org.gasapp.app.core.Core
  * Здесь сокет живёт, пока виден хотя бы один экран-подписчик, и
  * переживает переход между экранами.
  *
+ * # ⚡ Конверты прямо по сокету
+ *
+ * Сервер с 1.3 присылает сами конверты. Они расшифровываются и
+ * сохраняются здесь же, в потоке сокета, — по порядку прихода, — и
+ * экраны получают `fresh = true`: база уже новая, перечитать её, а не
+ * спрашивать сервер. Через Tor это минус целый круг запроса на каждое
+ * входящее. Подтверждения серверу и квитанции «доставлено» — следом,
+ * в фоне: показ их не ждёт.
+ *
  * # 🔐 Присутствие
  *
  * Правило прежнее: открытый сокет — признак присутствия, и в фоне он
@@ -37,7 +47,20 @@ object NotificationHub {
     private const val LINGER_MS = 1_500L
 
     private val main = Handler(Looper.getMainLooper())
-    private val listeners = LinkedHashSet<() -> Unit>()
+
+    /**
+     * Подписчики. Аргумент — `fresh`: новое уже в базе (пришло по сокету),
+     * достаточно перечитать её; `false` — забрать очередь с сервера.
+     */
+    private val listeners = LinkedHashSet<(Boolean) -> Unit>()
+
+    /**
+     * Сетевые доделки после приёма по сокету: подтверждения, квитанции.
+     * Один поток — по порядку, и поток сокета их не ждёт.
+     */
+    private val background = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "gasapp-after-receive").apply { isDaemon = true }
+    }
 
     private var socket: NotificationSocket? = null
     private var socketDevice: String? = null
@@ -85,7 +108,7 @@ object NotificationHub {
      * [listener] вызывается в главном потоке. Тот же объект передаётся
      * в [unsubscribe].
      */
-    fun subscribe(listener: () -> Unit) {
+    fun subscribe(listener: (Boolean) -> Unit) {
         main.removeCallbacks(closeTask)
         listeners.add(listener)
 
@@ -100,13 +123,14 @@ object NotificationHub {
             socket = NotificationSocket(
                 baseUrl = BuildConfig.GASAPP_SERVER_URL,
                 deviceId = device,
-                onEnvelope = { main.post(::dispatch) },
+                onEnvelope = { main.post { dispatch(fresh = false) } },
+                onPushed = { json -> receivePushed(device, json) },
             ).also { it.connect() }
         }
     }
 
     /** Отписывает экран; без подписчиков сокет закрывается после паузы. */
-    fun unsubscribe(listener: () -> Unit) {
+    fun unsubscribe(listener: (Boolean) -> Unit) {
         listeners.remove(listener)
 
         if (listeners.isEmpty()) {
@@ -115,11 +139,48 @@ object NotificationHub {
         }
     }
 
-    private fun dispatch() {
-        if (listeners.isEmpty()) missedAt = android.os.SystemClock.elapsedRealtime()
+    /**
+     * Конверты, присланные по сокету. Поток сокета: обработка по порядку
+     * прихода, следующее сообщение сокета ждёт, пока сохранено это.
+     */
+    private fun receivePushed(device: String, json: String) {
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        val pushed = runCatching {
+            Core.messenger().receivePushed(device, json, System.currentTimeMillis())
+        }.getOrNull()
+
+        if (pushed == null) {
+            // Не разобралось или ядро не открыто — обычный приём запросом.
+            main.post { dispatch(fresh = false) }
+            return
+        }
+
+        main.post {
+            // Всё ждавшее пришло: экраны при показе сервер не спрашивают.
+            if (!pushed.more) fetched(startedAt)
+            // Пустая пачка при подключении — показывать нечего; `more` —
+            // остальное забрать запросом.
+            if (pushed.envelopes > 0u || pushed.more) dispatch(fresh = !pushed.more)
+        }
+
+        if (pushed.envelopes > 0u) {
+            background.execute {
+                val messenger = runCatching { Core.messenger() }.getOrNull() ?: return@execute
+                val now = System.currentTimeMillis()
+                // Подтверждение — чтобы сервер не прислал эти же снова.
+                runCatching { messenger.flushAcknowledgements(device, now) }
+                // Две галочки собеседнику — за принятое.
+                runCatching { messenger.sendDeliveryReceipts(now) }
+                runCatching { messenger.afterReceive(now) }
+            }
+        }
+    }
+
+    private fun dispatch(fresh: Boolean) {
+        if (listeners.isEmpty() && !fresh) missedAt = android.os.SystemClock.elapsedRealtime()
 
         // Копия: подписчик вправе отписаться из своего же вызова.
-        for (listener in listeners.toList()) listener()
+        for (listener in listeners.toList()) listener(fresh)
     }
 
     private fun closeNow() {

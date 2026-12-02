@@ -69,6 +69,8 @@ struct RootView: View {
         // схема gasapp://contact/… (кнопка на странице сайта).
         .onOpenURL { model.openURL($0) }
         .onAppear {
+            // ⚡ Tor — сразу при открытии, до PIN (если выбран в прошлый раз).
+            NetworkController.shared.prewarmIfChosen()
             PrivacyShield.shared.start()
             // До входа — тоже: экран PIN и регистрация не снимаются.
             ScreenshotGuard.shared.refresh()

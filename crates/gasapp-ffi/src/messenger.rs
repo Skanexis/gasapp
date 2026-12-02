@@ -425,6 +425,17 @@ pub struct Messenger {
 /// первое сообщение после входа ждало её через Tor.
 const KT_SELF_CHECK_INTERVAL_MILLIS: i64 = 30 * 60 * 1000;
 
+/// Итог приёма конвертов из сокета ([`Messenger::receive_pushed`]).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiPushed {
+    /// Сколько сообщений принято.
+    pub accepted: u32,
+    /// Конвертов в присланном, со служебными (квитанции, кнопки бота).
+    pub envelopes: u32,
+    /// На сервере ждёт ещё — забрать очередь запросом.
+    pub more: bool,
+}
+
 /// Клиент под замком ядра ([`Messenger::client`]).
 pub(crate) struct Locked<'a> {
     _guard: std::sync::MutexGuard<'a, ()>,
@@ -1620,6 +1631,47 @@ impl Messenger {
             envelopes: report.envelopes,
             attachments: report.attachments,
         })
+    }
+
+    /// Конверты, присланные сервером по сокету (доставка без запроса за
+    /// очередью). `more` — на сервере ждёт ещё: забрать `receive_messages`.
+    /// Подтверждение — `flush_acknowledgements`, следом.
+    ///
+    /// # Errors
+    ///
+    /// [`FfiError::Core`] — формат не тот либо сбой обработки.
+    pub fn receive_pushed(
+        &self,
+        device_id: String,
+        json: String,
+        now_millis: i64,
+    ) -> Result<FfiPushed, FfiError> {
+        let client = self.client()?;
+        let pushed =
+            guard(|| client.process_pushed(&device_id, &json, Timestamp::from_millis(now_millis)))?;
+        Ok(FfiPushed {
+            accepted: u32::try_from(pushed.accepted).unwrap_or(u32::MAX),
+            envelopes: u32::try_from(pushed.envelopes).unwrap_or(u32::MAX),
+            more: pushed.more,
+        })
+    }
+
+    /// Сетевые доделки после приёма по сокету — то, что
+    /// [`Messenger::receive_messages`] делает сам: история новому своему
+    /// устройству, назначения администратором канала, отложенное после
+    /// отправки. Платформа зовёт в фоне, когда новое уже показано. Каждый
+    /// шаг идёт в сеть, только если ему есть что делать.
+    ///
+    /// # Errors
+    ///
+    /// [`FfiError::Panic`] — замок ядра отравлен.
+    pub fn after_receive(&self, now_millis: i64) -> Result<(), FfiError> {
+        let now = Timestamp::from_millis(now_millis);
+        let client = self.client()?;
+        let _ = guard(|| client.send_pending_history(now, &mut rand_core::OsRng));
+        let _ = guard(|| client.apply_admin_grants(now));
+        let _ = guard(|| client.run_post_send(now, &mut rand_core::OsRng));
+        Ok(())
     }
 
     /// Отправляет отложенные подтверждения приёма (после

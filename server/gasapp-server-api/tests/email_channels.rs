@@ -2657,7 +2657,11 @@ async fn an_owner_moves_a_bot_to_new_keys() {
     let token = issued["token"].as_str().unwrap().to_owned();
 
     let (_, list) = signed(&state, &owner_key, "GET", &bots, None).await;
-    assert_eq!(list.as_array().unwrap().len(), 1, "бот — одной строкой: {list:?}");
+    assert_eq!(
+        list.as_array().unwrap().len(),
+        1,
+        "бот — одной строкой: {list:?}"
+    );
     assert_eq!(list[0]["transferring"], true);
     assert!(list[0].get("pending").is_none());
     assert!(list[0]["expires_in"].as_i64().unwrap() > 3000);

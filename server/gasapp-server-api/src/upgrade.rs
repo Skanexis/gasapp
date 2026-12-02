@@ -12,7 +12,9 @@
 //!
 //! Не проверяются: `/health`, сокет уведомлений и `/v1/notify/check` —
 //! они не несут содержимого, а прежние приложения открывают их своим
-//! кодом, без заголовка.
+//! кодом, без заголовка. Конверты по сокету (`crate::hub::PUSH_HEADER`)
+//! сокет отдаёт только клиенту, прошедшему ту же проверку
+//! ([`protocol_ok`]); прочим — прежнее слово-уведомление.
 
 use std::sync::Arc;
 
@@ -36,17 +38,7 @@ pub async fn require_protocol(
     request: Request,
     next: Next,
 ) -> Response {
-    let minimum = state.min_client_protocol;
-    if minimum == 0 || exempt(request.uri().path()) {
-        return next.run(request).await;
-    }
-    let version = request
-        .headers()
-        .get(PROTOCOL_HEADER)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.trim().parse::<u8>().ok())
-        .unwrap_or(0);
-    if version >= minimum {
+    if exempt(request.uri().path()) || protocol_ok(request.headers(), state.min_client_protocol) {
         return next.run(request).await;
     }
     (
@@ -55,6 +47,18 @@ pub async fn require_protocol(
         r#"{"error":"update_required"}"#,
     )
         .into_response()
+}
+
+/// Клиент не старше требуемого (`minimum` 0 — проверка выключена).
+#[must_use]
+pub fn protocol_ok(headers: &axum::http::HeaderMap, minimum: u8) -> bool {
+    minimum == 0
+        || headers
+            .get(PROTOCOL_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.trim().parse::<u8>().ok())
+            .unwrap_or(0)
+            >= minimum
 }
 
 /// Пути без проверки версии.

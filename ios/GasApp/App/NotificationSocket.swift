@@ -9,17 +9,23 @@ import Foundation
 /// и новое сообщение в списке чатов появлялось с такой задержкой. Android
 /// держит этот сокет давно (`NotificationSocket.kt`).
 ///
-/// 🔐 По сокету приходит одно слово — `envelope`: ни отправителя, ни
-/// конверта (`server/…/hub.rs`). Сами конверты забираются обычным
-/// подписанным запросом, неотличимым от опроса. Сокет идёт тем же
-/// маршрутом, что и остальные запросы (напрямую или через Tor), с той же
-/// проверкой сертификата сервера (`PinningSessionDelegate`).
+/// ⚡ Сервер с 1.3 присылает сами конверты (заголовок `x-gasapp-ws`):
+/// `{"envelopes":[…],"more":…}` — тот же шифр, что отдал бы запрос
+/// очереди, без круга запроса через Tor (`Inbox.receivePushed`). В
+/// системные уведомления он не попадает. Прежний сервер присылает одно
+/// слово `envelope` — тогда очередь забирается запросом.
+///
+/// 🔐 Сокет идёт тем же маршрутом, что и остальные запросы (напрямую или
+/// через Tor), с той же проверкой сертификата сервера
+/// (`PinningSessionDelegate`) и подписью рукопожатия.
 @MainActor
 final class NotificationSocket {
     static let shared = NotificationSocket()
 
     /// Сокет открыт: опрос можно реже — о новом скажет сервер.
     private(set) var connected = false
+    /// Сервер присылает сами конверты (пришла хоть одна пачка).
+    private var pushing = false
 
     private var loop: Task<Void, Never>?
     private var task: URLSessionWebSocketTask?
@@ -29,6 +35,14 @@ final class NotificationSocket {
     /// Пинг: держит соединение (через Tor молчащее соединение может
     /// тихо умереть) и замечает обрыв.
     private static let pingEvery: UInt64 = 25_000_000_000
+
+    /// Сколько ждать первой пачки после подключения, прежде чем забрать
+    /// очередь запросом (прежний сервер её не пришлёт).
+    private static let firstPushWait: UInt64 = 2_500_000_000
+
+    /// Предел сообщения сокета: пачка конвертов (сервер шлёт до ~1,3 МБ)
+    /// с запасом; ядро проверяет тот же.
+    private static let maxMessageBytes = 4 * 1024 * 1024
 
     private init() {}
 
@@ -105,13 +119,17 @@ final class NotificationSocket {
         for header in headers {
             request.setValue(header.value, forHTTPHeaderField: header.name)
         }
+        // Присылать конверты, а не только уведомление о них.
+        request.setValue("envelopes", forHTTPHeaderField: "x-gasapp-ws")
 
         let session = URLSession(configuration: config,
                                  delegate: PinningSessionDelegate(pins: AppConfig.pins, host: server.host ?? ""),
                                  delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         let socket = session.webSocketTask(with: request)
+        socket.maximumMessageSize = Self.maxMessageBytes
         task = socket
+        pushing = false
         socket.resume()
 
         // Открылся ли: сервер отвечает на пинг.
@@ -120,8 +138,14 @@ final class NotificationSocket {
         // Сервер ответил — значит, связь есть: «Нет связи» от прошлой
         // ошибки приёма снимается сразу.
         Inbox.shared.serverReachable()
-        // Пока сокета не было, могло прийти — забрать сразу.
-        Inbox.shared.hurry()
+        // Пока сокета не было, могло прийти. Сервер с 1.3 присылает ждавшее
+        // сам, первой пачкой; прежний — нет: тогда забрать запросом.
+        let fallback = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: Self.firstPushWait)
+            guard !Task.isCancelled, self?.pushing == false else { return }
+            Inbox.shared.hurry()
+        }
+        defer { fallback.cancel() }
 
         let pinger = Task { [weak self] in
             while !Task.isCancelled {
@@ -137,7 +161,13 @@ final class NotificationSocket {
 
         while !Task.isCancelled {
             guard let message = try? await socket.receive() else { break }
-            if case let .string(text) = message, text == "envelope" {
+            guard case let .string(text) = message else { continue }
+            if text.hasPrefix("{") {
+                // Конверты: сохраняются по порядку прихода — следующее
+                // сообщение сокета ждёт, пока сохранено это.
+                pushing = true
+                await Inbox.shared.receivePushed(text)
+            } else if text == "envelope" {
                 Inbox.shared.hurry()
             }
         }
