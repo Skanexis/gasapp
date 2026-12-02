@@ -493,9 +493,9 @@ impl Messenger {
         username: String,
         email: String,
     ) -> Result<(), FfiError> {
-        // Только запись в базу, без сети: через читающее соединение, не
-        // дожидаясь замка ядра (его держит отправка через Tor секундами).
-        let client = self.reader()?;
+        // Только запись в базу, без сети: своим соединением, не дожидаясь
+        // замка ядра (его держит отправка через Tor секундами).
+        let client = self.writer()?;
 
         guard(|| client.set_pending_registration(&username, &email))
     }
@@ -770,9 +770,9 @@ impl Messenger {
     ///
     /// [`FfiError::Core`] — канала нет на устройстве.
     pub fn mark_channel_read(&self, channel_id: String) -> Result<(), FfiError> {
-        // Только запись в базу, без сети: через читающее соединение, не
-        // дожидаясь замка ядра (его держит отправка через Tor секундами).
-        let client = self.reader()?;
+        // Только запись в базу, без сети: своим соединением, не дожидаясь
+        // замка ядра (его держит отправка через Tor секундами).
+        let client = self.writer()?;
 
         guard(|| client.mark_channel_read(&channel_id))
     }
@@ -997,9 +997,9 @@ impl Messenger {
         channel_id: String,
         muted: bool,
     ) -> Result<FfiChannel, FfiError> {
-        // Только запись в базу, без сети: через читающее соединение, не
-        // дожидаясь замка ядра (его держит отправка через Tor секундами).
-        let client = self.reader()?;
+        // Только запись в базу, без сети: своим соединением, не дожидаясь
+        // замка ядра (его держит отправка через Tor секундами).
+        let client = self.writer()?;
 
         guard(|| client.set_channel_muted(&channel_id, muted)).map(FfiChannel::from)
     }
@@ -1321,9 +1321,9 @@ impl Messenger {
     ///
     /// [`FfiError::InvalidArgument`] — идентификатор не UUID.
     pub fn forget_channel_join(&self, channel_id: String) -> Result<(), FfiError> {
-        // Только запись в базу, без сети: через читающее соединение, не
-        // дожидаясь замка ядра (его держит отправка через Tor секундами).
-        let client = self.reader()?;
+        // Только запись в базу, без сети: своим соединением, не дожидаясь
+        // замка ядра (его держит отправка через Tor секундами).
+        let client = self.writer()?;
 
         guard(|| client.forget_channel_join(&channel_id)).map_err(malformed_is_invalid)
     }

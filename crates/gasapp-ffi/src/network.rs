@@ -125,9 +125,9 @@ impl Messenger {
             return Err(FfiError::InvalidArgument);
         }
 
-        // Только запись в базу, без сети: через читающее соединение, не
-        // дожидаясь замка ядра (его держит отправка через Tor секундами).
-        let client = self.reader()?;
+        // Только запись в базу, без сети: своим соединением, не дожидаясь
+        // замка ядра (его держит отправка через Tor секундами).
+        let client = self.writer()?;
 
         guard(|| client.set_proxy_mode(&mode))
     }
@@ -155,9 +155,9 @@ impl Messenger {
             return Err(FfiError::InvalidArgument);
         }
 
-        // Только запись в базу, без сети: через читающее соединение, не
-        // дожидаясь замка ядра (его держит отправка через Tor секундами).
-        let client = self.reader()?;
+        // Только запись в базу, без сети: своим соединением, не дожидаясь
+        // замка ядра (его держит отправка через Tor секундами).
+        let client = self.writer()?;
 
         guard(|| client.set_tor_bridges(&text))
     }

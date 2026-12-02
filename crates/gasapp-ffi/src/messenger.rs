@@ -389,8 +389,9 @@ impl From<gasapp_storage::MessageStatus> for FfiDeliveryStatus {
 #[derive(uniffi::Object)]
 pub struct Messenger {
     /// Клиент. Работа с ним — под замком [`Messenger::core`]
-    /// ([`Messenger::client`]); без замка — только сетевые шаги, которые
-    /// состояния сессий не касаются (очередь сервера, discovery).
+    /// ([`Messenger::client`]); без замка — только то, что состояния
+    /// сессий не касается: сетевые шаги (очередь сервера, discovery) и
+    /// хранилище файлов (у него свой замок внутри клиента).
     pub(crate) client: Client<ForeignTransport>,
     /// Замок ядра. Mutex, а не RwLock: операции клиента изменяют
     /// состояние сессий, и параллельная отправка двух сообщений в один
@@ -407,6 +408,11 @@ pub struct Messenger {
     /// имеет вовсе ([`Offline`]) и отвечает сразу; база в режиме WAL,
     /// чтения не мешают записи основного.
     reader: Mutex<Client<Offline>>,
+    /// Клиент для локальных записей без сети (без звука, прочитано,
+    /// настройки) — третье соединение. Отдельно от читающего: запись ждёт
+    /// замок записи SQLite, пока основной фиксирует пачку приёма, и чтения
+    /// экрана (списки, настройки) не должны ждать вместе с ней.
+    writer: Mutex<Client<Offline>>,
     /// Путь базы — чтобы переоткрыть читающее соединение после смены ключа.
     database_path: String,
     /// Когда своё имя последний раз сверялось с журналом ключей
@@ -478,6 +484,12 @@ impl Messenger {
     pub(crate) fn reader(&self) -> Result<std::sync::MutexGuard<'_, Client<Offline>>, FfiError> {
         self.reader.lock().map_err(|_| FfiError::Panic)
     }
+
+    /// Клиент локальных записей без сети: не ждёт ни сетевых запросов
+    /// основного, ни чтений экрана.
+    pub(crate) fn writer(&self) -> Result<std::sync::MutexGuard<'_, Client<Offline>>, FfiError> {
+        self.writer.lock().map_err(|_| FfiError::Panic)
+    }
 }
 
 #[uniffi::export]
@@ -508,11 +520,13 @@ impl Messenger {
         // Второе соединение — после первого: схему уже довёл до текущей
         // версии основной.
         let reading = guard(|| Storage::new(&database_path, &key))?;
+        let writing = guard(|| Storage::new(&database_path, &key))?;
 
         Ok(Self {
             client: Client::new(ForeignTransport { inner: transport }, storage),
             core: Mutex::new(()),
             reader: Mutex::new(Client::new(Offline, reading)),
+            writer: Mutex::new(Client::new(Offline, writing)),
             database_path,
             kt_self_checked_at: Mutex::new(None),
         })
@@ -822,9 +836,7 @@ impl Messenger {
     pub fn clear_chat(&self, chat_id: String, now_millis: i64) -> Result<(), FfiError> {
         let chat = parse_chat(&chat_id)?;
         // Основным клиентом: удаление не должно разойтись с идущим приёмом.
-        // Только запись в базу, без сети: через читающее соединение, не
-        // дожидаясь замка ядра (его держит отправка через Tor секундами).
-        let client = self.reader()?;
+        let client = self.client()?;
         guard(|| client.clear_chat(&chat, Timestamp::from_millis(now_millis)))
     }
 
@@ -1337,9 +1349,7 @@ impl Messenger {
         now_millis: i64,
     ) -> Result<(), FfiError> {
         let account = parse_account_id(&account_id)?;
-        // Только запись в базу, без сети: через читающее соединение, не
-        // дожидаясь замка ядра (его держит отправка через Tor секундами).
-        let client = self.reader()?;
+        let client = self.client()?;
 
         guard(|| {
             client.set_contact_verified(&account, verified, Timestamp::from_millis(now_millis))
@@ -1473,6 +1483,7 @@ impl Messenger {
         // уже под новым ключом, и читающее соединение со старым ключом
         // видело бы мусор.
         let mut reader = self.reader.lock().map_err(|_| FfiError::Panic)?;
+        let mut writer = self.writer.lock().map_err(|_| FfiError::Panic)?;
 
         guard(|| client.rekey_storage(&new_key))?;
 
@@ -1482,6 +1493,8 @@ impl Messenger {
         // переходе на схему ключа v3, 2026-09-30).
         let reading = guard(|| Storage::new(&self.database_path, &key))?;
         *reader = Client::new(Offline, reading);
+        let writing = guard(|| Storage::new(&self.database_path, &key))?;
+        *writer = Client::new(Offline, writing);
 
         Ok(())
     }
@@ -1760,8 +1773,8 @@ impl Messenger {
         device_id: String,
         now_millis: i64,
     ) -> Result<Vec<FfiHeader>, FfiError> {
-        // Только запись в базу, без сети: через читающее соединение, не
-        // дожидаясь замка ядра (его держит отправка через Tor секундами).
+        // Только чтение ключа и подпись: читающим соединением, не дожидаясь
+        // замка ядра — переподключение сокета не ждёт отправку через Tor.
         let client = self.reader()?;
 
         let headers = guard(|| {
@@ -1995,9 +2008,9 @@ impl Messenger {
     ///
     /// [`FfiError::Core`] — запись не удалась.
     pub fn set_presence_sharing(&self, enabled: bool) -> Result<(), FfiError> {
-        // Только запись в базу, без сети: через читающее соединение, не
-        // дожидаясь замка ядра (его держит отправка через Tor секундами).
-        let client = self.reader()?;
+        // Только запись в базу, без сети: своим соединением, не дожидаясь
+        // замка ядра (его держит отправка через Tor секундами).
+        let client = self.writer()?;
 
         guard(|| client.set_presence_sharing(enabled))
     }
