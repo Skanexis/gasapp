@@ -168,7 +168,6 @@ struct WebAppScreen: View {
         let id = target.messageId
         sending = true
         Task {
-            defer { sending = false }
             do {
                 try await Background.run {
                     try messenger.sendWebAppData(messageIdText: id, data: data, nowMillis: CoreStore.nowMillis)
@@ -176,6 +175,8 @@ struct WebAppScreen: View {
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
                 dismiss()
             } catch {
+                // После успеха флаг не снимается: окно закрывается.
+                sending = false
                 flash(L10n.t("Не отправлено — нет связи", "Not sent — no connection", "Non inviato: nessuna connessione"))
             }
         }

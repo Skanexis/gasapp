@@ -1321,9 +1321,9 @@ impl Messenger {
     ///
     /// [`FfiError::InvalidArgument`] — идентификатор не UUID.
     pub fn forget_channel_join(&self, channel_id: String) -> Result<(), FfiError> {
-        // Только запись в базу, без сети: своим соединением, не дожидаясь
-        // замка ядра (его держит отправка через Tor секундами).
-        let client = self.writer()?;
+        // Под замком ядра: проверка заявок (`check_channel_joins`) идёт под
+        // ним же, и забытая заявка не превратится в канал на её середине.
+        let client = self.client()?;
 
         guard(|| client.forget_channel_join(&channel_id)).map_err(malformed_is_invalid)
     }

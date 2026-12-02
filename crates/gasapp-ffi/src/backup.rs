@@ -412,7 +412,12 @@ impl Messenger {
         now_millis: i64,
     ) -> Result<(), FfiError> {
         let pin = crate::pin_bytes(pin);
-        let client = self.client()?;
+        // Без замка ядра, как и закрытие (`seal_vault`, `on_background`):
+        // порядок открытия и закрытия задаёт один замок хранилища файлов
+        // внутри клиента. Иначе открытие, ждавшее замок ядра за отправкой
+        // через Tor, срабатывало после закрытия при уходе в фон — и
+        // хранилище оставалось открытым в фоне.
+        let client = &self.client;
 
         guard(|| {
             client.unlock_vault(

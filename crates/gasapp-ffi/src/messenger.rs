@@ -1491,9 +1491,11 @@ impl Messenger {
         // не читает ничего: до перезапуска приложения списки чатов и
         // контактов были пусты, будто переписка пропала (найдено при
         // переходе на схему ключа v3, 2026-09-30).
+        // Оба соединения — до подмены: не открылось одно — прежние
+        // остаются вместе, а не наполовину.
         let reading = guard(|| Storage::new(&self.database_path, &key))?;
-        *reader = Client::new(Offline, reading);
         let writing = guard(|| Storage::new(&self.database_path, &key))?;
+        *reader = Client::new(Offline, reading);
         *writer = Client::new(Offline, writing);
 
         Ok(())
