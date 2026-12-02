@@ -453,7 +453,9 @@ impl Messenger {
     ///
     /// [`FfiError::Core`] — состояние vault недоступно.
     pub fn seal_vault(&self) -> Result<(), FfiError> {
-        let client = self.client()?;
+        // Состояние хранилища файлов — под своим замком клиента; замок ядра
+        // (его держит сеть) здесь не нужен — экран хранилища не ждёт отправку.
+        let client = &self.client;
 
         guard(|| client.seal_vault())
     }
@@ -468,7 +470,9 @@ impl Messenger {
     ///
     /// [`FfiError::Core`] — состояние vault недоступно.
     pub fn on_background(&self) -> Result<(), FfiError> {
-        let client = self.client()?;
+        // Состояние хранилища файлов — под своим замком клиента; замок ядра
+        // (его держит сеть) здесь не нужен — экран хранилища не ждёт отправку.
+        let client = &self.client;
 
         guard(|| client.on_background())
     }
@@ -479,7 +483,9 @@ impl Messenger {
     ///
     /// [`FfiError::Core`] — состояние vault недоступно.
     pub fn is_vault_open(&self, now_millis: i64) -> Result<bool, FfiError> {
-        let client = self.client()?;
+        // Состояние хранилища файлов — под своим замком клиента; замок ядра
+        // (его держит сеть) здесь не нужен — экран хранилища не ждёт отправку.
+        let client = &self.client;
 
         guard(|| client.vault_is_open(Timestamp::from_millis(now_millis)))
     }
@@ -504,7 +510,9 @@ impl Messenger {
     ///
     /// [`FfiError::Core`] — vault закрыт либо чтение не удалось.
     pub fn vault_files(&self, limit: u32, now_millis: i64) -> Result<Vec<FfiVaultFile>, FfiError> {
-        let client = self.client()?;
+        // Состояние хранилища файлов — под своим замком клиента; замок ядра
+        // (его держит сеть) здесь не нужен — экран хранилища не ждёт отправку.
+        let client = &self.client;
 
         let files = guard(|| client.vault_files(limit, Timestamp::from_millis(now_millis)))?;
 

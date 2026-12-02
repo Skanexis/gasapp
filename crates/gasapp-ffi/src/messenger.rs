@@ -822,7 +822,9 @@ impl Messenger {
     pub fn clear_chat(&self, chat_id: String, now_millis: i64) -> Result<(), FfiError> {
         let chat = parse_chat(&chat_id)?;
         // Основным клиентом: удаление не должно разойтись с идущим приёмом.
-        let client = self.client()?;
+        // Только запись в базу, без сети: через читающее соединение, не
+        // дожидаясь замка ядра (его держит отправка через Tor секундами).
+        let client = self.reader()?;
         guard(|| client.clear_chat(&chat, Timestamp::from_millis(now_millis)))
     }
 
@@ -1335,7 +1337,9 @@ impl Messenger {
         now_millis: i64,
     ) -> Result<(), FfiError> {
         let account = parse_account_id(&account_id)?;
-        let client = self.client()?;
+        // Только запись в базу, без сети: через читающее соединение, не
+        // дожидаясь замка ядра (его держит отправка через Tor секундами).
+        let client = self.reader()?;
 
         guard(|| {
             client.set_contact_verified(&account, verified, Timestamp::from_millis(now_millis))
@@ -1756,7 +1760,9 @@ impl Messenger {
         device_id: String,
         now_millis: i64,
     ) -> Result<Vec<FfiHeader>, FfiError> {
-        let client = self.client()?;
+        // Только запись в базу, без сети: через читающее соединение, не
+        // дожидаясь замка ядра (его держит отправка через Tor секундами).
+        let client = self.reader()?;
 
         let headers = guard(|| {
             client.socket_auth_headers(&device_id, gasapp_types::Timestamp::from_millis(now_millis))
@@ -1989,7 +1995,9 @@ impl Messenger {
     ///
     /// [`FfiError::Core`] — запись не удалась.
     pub fn set_presence_sharing(&self, enabled: bool) -> Result<(), FfiError> {
-        let client = self.client()?;
+        // Только запись в базу, без сети: через читающее соединение, не
+        // дожидаясь замка ядра (его держит отправка через Tor секундами).
+        let client = self.reader()?;
 
         guard(|| client.set_presence_sharing(enabled))
     }
