@@ -199,9 +199,12 @@ workflows:
       - build/ios/ipa/*.ipa
       - /tmp/xcodebuild_logs/*.log
 
+  # Android — тоже на Mac: 500 бесплатных минут личного аккаунта
+  # Codemagic даются только на macOS M2, Linux оплачивается поминутно.
+  # SDK Android и Java на Mac есть, NDK ставит шаг ниже.
   android-check:
     name: Android check (compile + unit tests)
-    instance_type: linux_x2
+    instance_type: mac_mini_m2
     max_build_duration: 60
     environment:
       java: 21
@@ -221,7 +224,7 @@ workflows:
 
   android-release:
     name: Android → signed APK + AAB
-    instance_type: linux_x2
+    instance_type: mac_mini_m2
     max_build_duration: 120
     environment:
       java: 21
@@ -251,8 +254,21 @@ workflows:
         script: |
           set -euo pipefail
           NDK=$(sed -n 's/^ *ndkVersion *= *"\(.*\)"/\1/p' android/app/build.gradle)
-          SDKMANAGER=$(ls "$ANDROID_SDK_ROOT"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)
-          yes | "$SDKMANAGER" --install "ndk;$NDK" > /dev/null
+          # На Mac переменная SDK может называться иначе — берём первую
+          # заданную; шаги ниже получают её через CM_ENV.
+          ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Library/Android/sdk}}"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> "$CM_ENV"
+          # Без `sort -V`: на macOS его может не быть; «latest» и так
+          # последний по алфавиту.
+          SDKMANAGER=$(ls "$ANDROID_SDK_ROOT"/cmdline-tools/*/bin/sdkmanager | sort | tail -1)
+          # `yes` получает SIGPIPE, когда sdkmanager закончил, — с pipefail
+          # это код 141 и упавший шаг при установленном NDK. Итог
+          # проверяется по каталогу.
+          (yes || true) | "$SDKMANAGER" --install "ndk;$NDK" > /dev/null
+          if [ ! -d "$ANDROID_SDK_ROOT/ndk/$NDK" ]; then
+            echo "✘ NDK $NDK не установился в $ANDROID_SDK_ROOT/ndk"
+            exit 1
+          fi
           echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/$NDK" >> "$CM_ENV"
           echo "NDK $NDK"
       - name: Rust (версия — из rust-toolchain.toml) и cargo-ndk
@@ -309,7 +325,7 @@ workflows:
       - name: Подпись APK
         script: |
           set -euo pipefail
-          APKSIGNER=$(ls "$ANDROID_SDK_ROOT"/build-tools/*/apksigner | sort -V | tail -1)
+          APKSIGNER=$(ls "$ANDROID_SDK_ROOT"/build-tools/*/apksigner | sort | tail -1)
           for apk in android/app/build/outputs/apk/foss/release/*.apk; do
             "$APKSIGNER" verify --print-certs "$apk" | grep -m1 "SHA-256"
           done
