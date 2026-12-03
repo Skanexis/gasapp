@@ -58,11 +58,18 @@ if ! grep -qE '^local[[:space:]]+gasapp[[:space:]]+gasapp_admin' "$hba"; then
             next
         }
         /^hostssl[[:space:]]+gasapp[[:space:]]+gasapp[[:space:]]/ {
-            print "hostssl   gasapp    gasapp_api     " $4 "    scram-sha-256  clientcert=verify-full map=gasapp_nodes"
+            print "hostssl   gasapp    gasapp_api     " $4 "    scram-sha-256  clientcert=verify-ca"
         }
         { print }
     ' "$hba.before-roles" > "$hba"
     install -m 640 -o postgres -g postgres "$(dirname "$0")/pg_ident.conf" "$ident"
+    # Postgres молча оставляет прежний pg_hba.conf, если в новом ошибка, —
+    # поэтому сверяем разбор до перезагрузки, а при ошибке откатываем.
+    if sudo -u postgres psql -X -tAc 'SELECT 1 FROM pg_hba_file_rules WHERE error IS NOT NULL' | grep -q 1; then
+        sudo -u postgres psql -X -c 'SELECT line_number, error FROM pg_hba_file_rules WHERE error IS NOT NULL' >&2
+        cp -p "$hba.before-roles" "$hba"
+        die "pg_hba.conf с новыми строками не разбирается — вернул прежний (ошибки выше)"
+    fi
     systemctl reload postgresql
     ok "pg_hba.conf: строки новых ролей добавлены (копия: $hba.before-roles), pg_ident.conf на месте"
 fi
@@ -107,6 +114,10 @@ if ! id gasapp-push > /dev/null 2>&1; then
     useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin gasapp-push
     ok "пользователь gasapp-push"
 fi
+
+# Каталог ключей провайдеров пушей: служба загружает его целиком
+# (LoadCredential); без каталога она не стартует, пустой — пуши выключены.
+install -d -m 700 "$cred/push"
 
 # 5. Права ролей.
 install -m 644 "$(dirname "$0")/../systemd/gasapp-migrate.service" /etc/systemd/system/
