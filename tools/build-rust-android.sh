@@ -143,7 +143,11 @@ mkdir -p "$KOTLIN_OUT"
 (
   cd "$CRATES" || exit 1
 
-  cargo run -p gasapp-ffi --bin uniffi-bindgen -- \
+  # --features vendored-openssl: генератор собирается под машину
+  # сборки, и SQLCipher там ищет OpenSSL. На Mac (Codemagic) его нет, а
+  # crates/.cargo/config.toml подставляет пути Windows — заголовок
+  # openssl/crypto.h не находился. Так же, как в build-rust-ios.sh.
+  cargo run -p gasapp-ffi --features vendored-openssl --bin uniffi-bindgen -- \
     generate --library "$REFERENCE_LIB" --language kotlin \
     --out-dir "$KOTLIN_OUT" --no-format
 )
