@@ -175,8 +175,8 @@ final class CoreStore: @unchecked Sendable {
     /// GrayKey и подобных): база перешифровывается под ключ Enclave,
     /// применимый только после Face ID или пароля iPhone. `false` — PIN не тот.
     func setMaximumProtection(pin: [UInt8], on: Bool) throws -> Bool {
-        let current = EnclaveKey.guarded
-        if current == on { return true }
+        let guardedNow = EnclaveKey.guarded
+        if guardedNow == on { return true }
         let salt: Data = try {
             lock.lock(); defer { lock.unlock() }
             return try self.salt(create: false)
@@ -185,7 +185,7 @@ final class CoreStore: @unchecked Sendable {
         defer { stretched.wipe() }
         let probe = try enclaveProbePoint(stretched: Data(stretched), salt: salt)
 
-        var oldResponse = try EnclaveKey.respond(to: probe, create: false, guarded: current)
+        var oldResponse = try EnclaveKey.respond(to: probe, create: false, guarded: guardedNow)
         var oldKey = try [UInt8](deriveStorageKeyTee(stretched: Data(stretched), salt: salt, teeMac: Data(oldResponse)))
         oldResponse.wipe()
         defer { oldKey.wipe() }
