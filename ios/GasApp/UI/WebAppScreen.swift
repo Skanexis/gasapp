@@ -258,7 +258,7 @@ struct WebAppView: UIViewRepresentable {
     }
   } catch (e) {}
 })();
-    """
+"""
 
     /// Мост для страницы. Данные запуска — строкой JSON (экранирование —
     /// JSONSerialization, не склейка).
