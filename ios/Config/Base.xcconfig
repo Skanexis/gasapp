@@ -35,6 +35,6 @@ MARKETING_VERSION = 1.3
 
 // 🔐 Открытый ключ улик к жалобам (tools/release.conf, EVIDENCE_KEY):
 // ядро запечатывает улики только под него. Пусто — первый ключ от узла.
-GASAPP_EVIDENCE_KEY =
+GASAPP_EVIDENCE_KEY = 4c7882e05e6d69a456812dddec09abf3d4ee5f59ce6f34d532355093974e3c14
 
 #include? "Local.xcconfig"
