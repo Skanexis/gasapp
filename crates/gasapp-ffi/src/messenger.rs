@@ -788,6 +788,8 @@ impl Messenger {
         now_millis: i64,
     ) -> Result<Option<String>, FfiError> {
         let reply_to = reply_to.as_deref().map(parse_message_id).transpose()?;
+        // Конверт уйдёт через мгновение: потоки Tor — открыть заранее.
+        crate::tor::prepare_send();
         let writer = self.writer()?;
         let queued = guard(|| {
             writer.queue_message(&peer_username, &text, reply_to, Timestamp::from_millis(now_millis))
@@ -806,6 +808,8 @@ impl Messenger {
     /// [`FfiError::Core`] — очередь не прочиталась.
     pub fn flush_outbox(&self, now_millis: i64) -> Result<FfiOutboxReport, FfiError> {
         let mut total = FfiOutboxReport::default();
+        // Пока идёт discovery, потоки для конвертов уже открываются.
+        crate::tor::prepare_send();
         // Кругами: в каждом — по одному сообщению в каждую переписку. Перед
         // кругом discovery получателей — вне замка ядра (как в
         // `send_message`), и под замком доставка — только конверт: приём и
@@ -873,6 +877,8 @@ impl Messenger {
     /// зарегистрирован.
     pub fn receive_messages(&self, device_id: String, now_millis: i64) -> Result<u32, FfiError> {
         let now = Timestamp::from_millis(now_millis);
+        // Следом — квитанции о доставке и, скорее всего, ответ.
+        crate::tor::prepare_send();
         // Очередь сервера — вне замка ядра: через Tor это секунды, и
         // отправка всё это время ждала бы за приёмом.
         let envelopes = guard(|| self.client.fetch_incoming(&device_id, now))?;
@@ -1854,6 +1860,8 @@ impl Messenger {
         json: String,
         now_millis: i64,
     ) -> Result<FfiPushed, FfiError> {
+        // Следом — квитанции о доставке и, скорее всего, ответ.
+        crate::tor::prepare_send();
         // Как обработка очереди (`receive_messages`): раньше фоновой работы.
         let client = self.client_for_send()?;
         let pushed =
@@ -2011,6 +2019,8 @@ impl Messenger {
         peer_username: String,
         now_millis: i64,
     ) -> Result<(), FfiError> {
+        // Человек набирает текст: к отправке потоки Tor будут открыты.
+        crate::tor::prepare_send();
         // Вне замка ядра: сетевой запрос, состояния сессий не касается.
         guard(|| {
             self.client
@@ -2249,6 +2259,8 @@ impl Messenger {
         now_millis: i64,
     ) -> Result<(), FfiError> {
         let until = parse_message_id(&until_message_id)?;
+        // Переписка на экране: квитанция и, скорее всего, ответ.
+        crate::tor::prepare_send();
         // Discovery — вне замка ядра (см. `send_delivery_receipts`).
         let _ = guard(|| {
             self.client

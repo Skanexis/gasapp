@@ -20,6 +20,21 @@ use crate::FfiError;
 /// Запущенный Tor процесса.
 static TOR: Mutex<Option<EmbeddedTor>> = Mutex::new(None);
 
+/// Скоро анонимный запрос — сообщение, квитанция, «печатает»: встроенный
+/// Tor на полминуты держит пару потоков к серверу уже открытыми, и запрос
+/// начинается сразу с TLS — на круг через Tor быстрее
+/// ([`EmbeddedTor::prepare_send`]). Встроенный Tor не запущен — ничего.
+///
+/// Не ждёт: замок занят (Tor запускают или останавливают) — подсказка
+/// пропускается, следующая придёт со следующим действием.
+pub(crate) fn prepare_send() {
+    if let Ok(running) = TOR.try_lock() {
+        if let Some(tor) = running.as_ref() {
+            tor.prepare_send();
+        }
+    }
+}
+
 /// Что нужно встроенному Tor от платформы.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct FfiTorSettings {

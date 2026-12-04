@@ -96,6 +96,25 @@ const WARM_MAX_AGE: Duration = Duration::from_mins(8);
 /// Как часто пул проверяет, не устарели ли прогретые изоляции.
 const WARM_CHECK: Duration = Duration::from_mins(1);
 
+/// Сколько потоков держать открытыми, пока ждут отправку ([`WarmPool::arm`]).
+/// Два: сообщение и квитанция либо «печатает» рядом с ним.
+const HOT_STREAMS: usize = 2;
+
+/// Сколько открытый поток годен — меньше 15 секунд, после которых nginx
+/// onion-входа закрывает соединение без начала TLS (`client_header_timeout`
+/// в `server/deploy/nginx/gasapp.conf`). Плюс случайные до 2 секунд, чтобы
+/// потоки разных изоляций не переоткрывались одной пачкой.
+const HOT_MAX_AGE: Duration = Duration::from_secs(8);
+
+/// Сколько держать потоки открытыми после подсказки платформы.
+const HOT_FOR: Duration = Duration::from_secs(30);
+
+/// Как часто проверять открытые потоки, пока пул «горячий».
+const HOT_CHECK: Duration = Duration::from_secs(1);
+
+/// Предел открытия одного потока для запаса.
+const HOT_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+
 /// Настройки встроенного Tor.
 #[derive(Debug, Clone)]
 pub struct TorSettings {
@@ -192,6 +211,8 @@ pub struct EmbeddedTor {
     socks_credentials: (String, String),
     /// Клиент Tor — для входа сайтов ([`EmbeddedTor::open_web_port`]).
     client: Arc<TorClient<tor_rtcompat::PreferredRuntime>>,
+    /// Прогретые изоляции анонимного порта ([`EmbeddedTor::prepare_send`]).
+    warm: Arc<WarmPool>,
     /// Открытый вход для сайтов мини-приложений.
     web: std::sync::Mutex<Option<WebSession>>,
     /// `Option` — чтобы [`Drop`] мог остановить рантайм с таймаутом.
@@ -326,17 +347,7 @@ impl EmbeddedTor {
             runtime.spawn(warm_onion(Arc::clone(&client), host, port));
         }
 
-        // Анонимные соединения с onion-сервисом — на заранее прогретых
-        // изоляциях (`WarmPool`): каждая по-прежнему одна на соединение.
-        let warm = Arc::new(WarmPool::default());
-        let onion_targets = destinations.onion_targets();
-        if !onion_targets.is_empty() {
-            runtime.spawn(keep_warm(
-                Arc::clone(&client),
-                Arc::clone(&warm),
-                onion_targets,
-            ));
-        }
+        let warm = spawn_warm_pool(&runtime, &client, destinations.onion_targets());
 
         runtime.spawn(bridge::serve(
             listener,
@@ -353,7 +364,7 @@ impl EmbeddedTor {
             Arc::new(Arti {
                 client: Arc::clone(&client),
                 isolated: true,
-                warm: Some(warm),
+                warm: Some(Arc::clone(&warm)),
             }),
             destinations,
             Some(credentials),
@@ -366,9 +377,29 @@ impl EmbeddedTor {
             bridges: settings.bridges,
             socks_credentials: (username, password),
             client,
+            warm,
             web: std::sync::Mutex::new(None),
             runtime: Some(runtime),
         })
+    }
+
+    /// Скоро анонимный запрос — сообщение, квитанция, «печатает»: человек
+    /// набирает текст, нажал «Отправить» или получил сообщение.
+    ///
+    /// На [`HOT_FOR`] пул держит [`HOT_STREAMS`] потоков к onion-сервису
+    /// уже открытыми, каждый на своей прогретой изоляции. Запрос, который
+    /// возьмёт такой поток, начинает сразу с TLS: на круг через Tor меньше
+    /// (было три — поток, TLS, запрос; стало два).
+    ///
+    /// 🔐 Одна изоляция — по-прежнему одно соединение с данными. Поток,
+    /// которому не досталось запроса, закрывается пустым, без единого байта:
+    /// серверу он ничего не говорит и ни с чем не связывает.
+    ///
+    /// Не ждёт и ничего не блокирует: зовётся из потока отправки.
+    pub fn prepare_send(&self) {
+        if let Some(until) = Instant::now().checked_add(HOT_FOR) {
+            self.warm.arm(until);
+        }
     }
 
     /// Открывает вход для сайтов мини-приложений: SOCKS5 на 127.0.0.1,
@@ -659,25 +690,85 @@ struct WarmPool {
     ready: std::sync::Mutex<VecDeque<Warm>>,
     /// Изоляцию забрали — пора строить замену.
     taken: tokio::sync::Notify,
+    /// До какого времени держать потоки открытыми ([`WarmPool::arm`]).
+    armed_until: std::sync::Mutex<Option<Instant>>,
+    /// Пул «нагрели» либо забрали открытый поток — пора открыть ещё.
+    hot_wake: tokio::sync::Notify,
+    /// Номера записей: открытый поток возвращается в ту же запись.
+    next_id: std::sync::atomic::AtomicU64,
 }
 
 struct Warm {
+    id: u64,
     target: (String, u16),
     token: IsolationToken,
     at: Instant,
+    /// Открывается поток для запаса ([`keep_hot`]).
+    heating: bool,
+    /// Уже открытый поток к сервису — без единого байта данных.
+    hot: Option<Hot>,
+}
+
+/// Открытый поток к onion-сервису, ещё без данных.
+struct Hot {
+    stream: DataStream,
+    at: Instant,
+    ttl: Duration,
+}
+
+impl Hot {
+    /// Годен ли поток: не устарел и сервер его не закрыл.
+    fn usable(&mut self) -> bool {
+        use futures::FutureExt as _;
+        use tokio::io::AsyncReadExt as _;
+        if self.at.elapsed() >= self.ttl {
+            return false;
+        }
+        // Сервер молчит до ClientHello: готовое чтение — это закрытие
+        // (0 байт) либо сбой; данные до запроса тоже повод не брать поток.
+        let mut probe = [0_u8; 1];
+        self.stream.read(&mut probe).now_or_never().is_none()
+    }
+}
+
+/// Что досталось соединению из пула.
+enum Taken {
+    /// Поток уже открыт: остаётся TLS и запрос.
+    Hot(Box<DataStream>),
+    /// Изоляция с готовой цепочкой встречи: поток открыть самим.
+    Token(IsolationToken),
 }
 
 impl WarmPool {
-    /// Свежая прогретая изоляция для назначения — один раз.
-    fn take(&self, target: &(String, u16)) -> Option<IsolationToken> {
-        let token = {
+    /// Свежая прогретая изоляция для назначения — один раз. Сначала —
+    /// с уже открытым потоком.
+    fn take(&self, target: &(String, u16)) -> Option<Taken> {
+        let (taken, was_hot) = {
             let mut ready = self.ready.lock().ok()?;
             ready.retain(|warm| warm.at.elapsed() < WARM_MAX_AGE);
-            let position = ready.iter().position(|warm| &warm.target == target)?;
-            ready.remove(position)?.token
+            let hot = ready.iter_mut().position(|warm| {
+                &warm.target == target && warm.hot.as_mut().is_some_and(Hot::usable)
+            });
+            let position = hot.or_else(|| {
+                // Без открытого потока — та, что не открывается сейчас: иначе
+                // открытие для запаса потратилось бы впустую.
+                ready
+                    .iter()
+                    .position(|warm| &warm.target == target && !warm.heating)
+                    .or_else(|| ready.iter().position(|warm| &warm.target == target))
+            })?;
+            let warm = ready.remove(position)?;
+            match (hot, warm.hot) {
+                (Some(_), Some(open)) => (Taken::Hot(Box::new(open.stream)), true),
+                // Негодный открытый поток закрывается пустым; изоляция та же.
+                _ => (Taken::Token(warm.token), false),
+            }
         };
         self.taken.notify_one();
-        Some(token)
+        if was_hot {
+            self.hot_wake.notify_one();
+        }
+        Some(taken)
     }
 
     /// Сколько свежих изоляций к назначению.
@@ -689,14 +780,156 @@ impl WarmPool {
     }
 
     fn put(&self, target: (String, u16), token: IsolationToken) {
+        let id = self
+            .next_id
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if let Ok(mut ready) = self.ready.lock() {
             ready.push_back(Warm {
+                id,
                 target,
                 token,
                 at: Instant::now(),
+                heating: false,
+                hot: None,
             });
         }
     }
+
+    /// Держать потоки открытыми до `until` (продлевает, не укорачивает).
+    fn arm(&self, until: Instant) {
+        if let Ok(mut armed) = self.armed_until.lock() {
+            if armed.is_none_or(|current| current < until) {
+                *armed = Some(until);
+            }
+        }
+        self.hot_wake.notify_one();
+    }
+
+    /// «Горячий» ли пул сейчас.
+    fn armed(&self) -> bool {
+        self.armed_until
+            .lock()
+            .ok()
+            .and_then(|armed| *armed)
+            .is_some_and(|until| Instant::now() < until)
+    }
+
+    /// Закрыть все открытые потоки: отправки не ждут.
+    fn cool(&self) {
+        if let Ok(mut ready) = self.ready.lock() {
+            for warm in ready.iter_mut() {
+                warm.hot = None;
+            }
+        }
+    }
+
+    /// Какие изоляции открыть: негодные потоки закрываются, и до
+    /// [`HOT_STREAMS`] открытых добираются записи без потока.
+    fn to_heat(&self, target: &(String, u16)) -> Vec<(u64, IsolationToken)> {
+        let Ok(mut ready) = self.ready.lock() else {
+            return Vec::new();
+        };
+        ready.retain(|warm| warm.at.elapsed() < WARM_MAX_AGE);
+        let mut open = 0_usize;
+        for warm in ready.iter_mut().filter(|warm| &warm.target == target) {
+            let usable = warm.hot.as_mut().map(Hot::usable);
+            match usable {
+                Some(true) => open = open.saturating_add(1),
+                Some(false) => warm.hot = None,
+                None if warm.heating => open = open.saturating_add(1),
+                None => {}
+            }
+        }
+        let wanted = HOT_STREAMS.saturating_sub(open);
+        ready
+            .iter_mut()
+            .filter(|warm| &warm.target == target && warm.hot.is_none() && !warm.heating)
+            .take(wanted)
+            .map(|warm| {
+                warm.heating = true;
+                (warm.id, warm.token)
+            })
+            .collect()
+    }
+
+    /// Поток для запаса открыт (или нет). Записи уже нет — её забрало
+    /// соединение, пока поток открывался: поток закрывается пустым.
+    fn heated(&self, id: u64, stream: Option<DataStream>) {
+        let Ok(mut ready) = self.ready.lock() else {
+            return;
+        };
+        if let Some(warm) = ready.iter_mut().find(|warm| warm.id == id) {
+            warm.heating = false;
+            warm.hot = stream.map(|stream| Hot {
+                stream,
+                at: Instant::now(),
+                ttl: HOT_MAX_AGE.saturating_add(jitter_millis(0, 2_000)),
+            });
+        }
+    }
+}
+
+/// Держит открытыми [`HOT_STREAMS`] потоков, пока пул «горячий»
+/// ([`WarmPool::arm`]); остыл — закрывает их и ждёт следующей подсказки.
+async fn keep_hot<R: tor_rtcompat::Runtime>(
+    client: Arc<TorClient<R>>,
+    pool: Arc<WarmPool>,
+    targets: Vec<(String, u16)>,
+) {
+    loop {
+        if !pool.armed() {
+            pool.cool();
+            pool.hot_wake.notified().await;
+            continue;
+        }
+        for target in &targets {
+            for (id, token) in pool.to_heat(target) {
+                let client = Arc::clone(&client);
+                let pool = Arc::clone(&pool);
+                let target = target.clone();
+                tokio::spawn(async move {
+                    // 🔐 Случайная задержка: открытия разных изоляций не
+                    // складываются для сервера в одну пачку.
+                    tokio::time::sleep(jitter_millis(0, 400)).await;
+                    let mut prefs = StreamPrefs::new();
+                    prefs.set_isolation(token);
+                    prefs.connect_to_onion_services(BoolOrAuto::Explicit(true));
+                    let stream = tokio::time::timeout(
+                        HOT_CONNECT_TIMEOUT,
+                        client.connect_with_prefs(target, &prefs),
+                    )
+                    .await
+                    .ok()
+                    .and_then(Result::ok);
+                    pool.heated(id, stream);
+                });
+            }
+        }
+        tokio::select! {
+            () = pool.hot_wake.notified() => {}
+            () = tokio::time::sleep(HOT_CHECK) => {}
+        }
+    }
+}
+
+/// Анонимные соединения с onion-сервисом — на заранее прогретых изоляциях
+/// (`WarmPool`): каждая по-прежнему одна на соединение; пока ждут
+/// отправку — и с открытыми потоками (`keep_hot`).
+fn spawn_warm_pool<R: tor_rtcompat::Runtime>(
+    runtime: &Runtime,
+    client: &Arc<TorClient<R>>,
+    onion_targets: Vec<(String, u16)>,
+) -> Arc<WarmPool> {
+    let warm = Arc::new(WarmPool::default());
+    if !onion_targets.is_empty() {
+        runtime.spawn(keep_warm(
+            Arc::clone(client),
+            Arc::clone(&warm),
+            onion_targets.clone(),
+        ));
+        runtime.spawn(keep_hot(Arc::clone(client), Arc::clone(&warm), onion_targets));
+    }
+    warm
 }
 
 /// Держит пул полным: по одной изоляции, со случайной паузой между ними.
@@ -776,12 +1009,16 @@ async fn warm_one<R: tor_rtcompat::Runtime>(
 /// исходе — 0,3–1,5 секунды. 🔐 Пауза остаётся случайной: время появления
 /// цепочек не складывает их в одну пачку.
 fn warm_jitter(depleted: bool) -> Duration {
-    use rand_core::RngCore as _;
-    let (base, spread): (u64, u64) = if depleted {
-        (300, 1_200)
+    if depleted {
+        jitter_millis(300, 1_200)
     } else {
-        (2_000, 10_000)
-    };
+        jitter_millis(2_000, 10_000)
+    }
+}
+
+/// `base` плюс случайные до `spread` миллисекунд.
+fn jitter_millis(base: u64, spread: u64) -> Duration {
+    use rand_core::RngCore as _;
     let random = u64::from(rand_core::OsRng.next_u32())
         .checked_rem(spread)
         .unwrap_or(0);
@@ -795,14 +1032,21 @@ impl<R: tor_rtcompat::Runtime> Connector for Arti<R> {
         let client = Arc::clone(&self.client);
         let target = (target.host.clone(), target.port);
         let mut prefs = StreamPrefs::new();
+        let mut hot = None;
         if self.isolated {
-            // Прогретая изоляция, если есть (`WarmPool`), иначе новая.
-            let token = self
-                .warm
-                .as_ref()
-                .and_then(|pool| pool.take(&target))
-                .unwrap_or_else(IsolationToken::new);
-            prefs.set_isolation(token);
+            // Открытый поток либо прогретая изоляция, если есть (`WarmPool`),
+            // иначе новая изоляция.
+            let token = match self.warm.as_ref().and_then(|pool| pool.take(&target)) {
+                Some(Taken::Hot(stream)) => {
+                    hot = Some(*stream);
+                    None
+                }
+                Some(Taken::Token(token)) => Some(token),
+                None => Some(IsolationToken::new()),
+            };
+            if let Some(token) = token {
+                prefs.set_isolation(token);
+            }
         }
         // Onion-сервис сервера (см. `Allowlist::via_onion`): Arti по
         // умолчанию к ним не ходит, разрешение — явное и только для
@@ -816,6 +1060,9 @@ impl<R: tor_rtcompat::Runtime> Connector for Arti<R> {
         }
 
         async move {
+            if let Some(stream) = hot {
+                return Ok(stream);
+            }
             client
                 .connect_with_prefs(target, &prefs)
                 .await
@@ -882,6 +1129,67 @@ mod tests {
         assert_eq!(percent(1.7), 100);
         assert_eq!(percent(-0.2), 0);
         assert_eq!(percent(f32::NAN), 0);
+    }
+
+    fn target() -> (String, u16) {
+        ("example.onion".to_owned(), 443)
+    }
+
+    /// Подсказка продлевает «горячее» окно, но не укорачивает его.
+    #[test]
+    fn arming_extends_and_never_shortens() {
+        let pool = WarmPool::default();
+        assert!(!pool.armed());
+        let now = Instant::now();
+        pool.arm(now + Duration::from_secs(30));
+        assert!(pool.armed());
+        pool.arm(now + Duration::from_secs(1));
+        let until = pool.armed_until.lock().expect("замок").expect("окно");
+        assert_eq!(until, now + Duration::from_secs(30));
+        pool.arm(now.checked_sub(Duration::from_secs(1)).unwrap_or(now));
+        assert!(pool.armed(), "прошлое время окно не закрывает");
+    }
+
+    /// Открывается не больше `HOT_STREAMS`, и соединение берёт изоляцию,
+    /// которую сейчас не открывают для запаса.
+    #[test]
+    fn heating_is_bounded_and_skipped_by_connections() {
+        let pool = WarmPool::default();
+        for _ in 0..3 {
+            pool.put(target(), IsolationToken::new());
+        }
+        let heating = pool.to_heat(&target());
+        assert_eq!(heating.len(), HOT_STREAMS);
+        assert!(pool.to_heat(&target()).is_empty(), "уже открываются");
+
+        let Some(Taken::Token(token)) = pool.take(&target()) else {
+            panic!("ожидалась изоляция без потока");
+        };
+        assert!(heating.iter().all(|(_, heated)| *heated != token));
+    }
+
+    /// 🔐 Запись забрали, пока для неё открывался поток: поток не
+    /// возвращается в пул и не достанется второму соединению.
+    #[test]
+    fn a_stream_for_a_taken_isolation_is_not_kept() {
+        let pool = WarmPool::default();
+        pool.put(target(), IsolationToken::new());
+        let heating = pool.to_heat(&target());
+        assert_eq!(heating.len(), 1);
+        assert!(matches!(pool.take(&target()), Some(Taken::Token(_))));
+        pool.heated(heating[0].0, None);
+        assert!(pool.ready.lock().expect("замок").is_empty());
+        assert!(pool.take(&target()).is_none());
+    }
+
+    /// Неудачное открытие снимает отметку: изоляцию откроют снова.
+    #[test]
+    fn a_failed_heat_can_be_retried() {
+        let pool = WarmPool::default();
+        pool.put(target(), IsolationToken::new());
+        let first = pool.to_heat(&target());
+        pool.heated(first[0].0, None);
+        assert_eq!(pool.to_heat(&target()).len(), 1);
     }
 
     /// 🔐 Мост без назначений не запускается: он никого бы не пустил,
