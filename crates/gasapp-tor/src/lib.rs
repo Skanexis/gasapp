@@ -75,11 +75,18 @@ const RETRY_MAX: Duration = Duration::from_mins(1);
 /// onion-сервисом сервера ([`WarmPool`]). Сообщение — discovery и конверт,
 /// ответ собеседнику — ещё квитанция. Трёх хватало на полтора сообщения:
 /// в живой переписке запас кончался, и следующее соединение строило
-/// цепочку встречи с нуля — 5–15 секунд на сообщение.
-const WARM_POOL: usize = 6;
+/// цепочку встречи с нуля — 5–15 секунд на сообщение. Шести тоже не
+/// хватало: квитанции, копии своим устройствам и фото профиля берут из
+/// того же запаса, и в живой переписке сообщение снова ждало постройки
+/// (2026-12, «первое — 5 секунд, остальные по 10»).
+const WARM_POOL: usize = 10;
 
 /// Меньше стольких прогретых — запас на исходе, пополнять быстрее.
-const WARM_LOW: usize = 3;
+const WARM_LOW: usize = 5;
+
+/// Меньше стольких — строить по две сразу: одна постройка — 5–15 секунд,
+/// и по одной пустой запас не догонял переписку.
+const WARM_CRITICAL: usize = 2;
 
 /// Сколько прогретая изоляция годна: Arti держит цепочку встречи десять
 /// минут после последнего использования (`tor-hsclient`,
@@ -712,21 +719,25 @@ async fn keep_warm<R: tor_rtcompat::Runtime>(
                 }
                 first = false;
 
-                let token = IsolationToken::new();
-                let mut prefs = StreamPrefs::new();
-                prefs.set_isolation(token);
-                prefs.connect_to_onion_services(BoolOrAuto::Explicit(true));
-                match client.connect_with_prefs(target.clone(), &prefs).await {
-                    // Соединение не нужно — нужна цепочка, она остаётся у Arti.
-                    Ok(stream) => {
-                        drop(stream);
-                        pool.put(target.clone(), token);
-                    }
-                    Err(error) => {
-                        tracing::debug!(kind = ?error.kind(), "tor: warm isolation failed");
-                        tokio::time::sleep(RETRY_FIRST).await;
-                        break;
-                    }
+                // Запас почти пуст — две постройки сразу.
+                let built = if pool.fresh(target) < WARM_CRITICAL {
+                    let (first, second) =
+                        tokio::join!(warm_one(&client, target), warm_one(&client, target));
+                    [first, second]
+                        .into_iter()
+                        .flatten()
+                        .map(|token| pool.put(target.clone(), token))
+                        .count()
+                } else {
+                    warm_one(&client, target)
+                        .await
+                        .map(|token| pool.put(target.clone(), token))
+                        .into_iter()
+                        .count()
+                };
+                if built == 0 {
+                    tokio::time::sleep(RETRY_FIRST).await;
+                    break;
                 }
             }
         }
@@ -738,13 +749,36 @@ async fn keep_warm<R: tor_rtcompat::Runtime>(
     }
 }
 
+/// Одна прогретая изоляция: цепочка встречи с сервисом построена и
+/// остаётся у Arti, соединение закрыто.
+async fn warm_one<R: tor_rtcompat::Runtime>(
+    client: &Arc<TorClient<R>>,
+    target: &(String, u16),
+) -> Option<IsolationToken> {
+    let token = IsolationToken::new();
+    let mut prefs = StreamPrefs::new();
+    prefs.set_isolation(token);
+    prefs.connect_to_onion_services(BoolOrAuto::Explicit(true));
+    match client.connect_with_prefs(target.clone(), &prefs).await {
+        // Соединение не нужно — нужна цепочка, она остаётся у Arti.
+        Ok(stream) => {
+            drop(stream);
+            Some(token)
+        }
+        Err(error) => {
+            tracing::debug!(kind = ?error.kind(), "tor: warm isolation failed");
+            None
+        }
+    }
+}
+
 /// Случайная пауза между постройками: 2–12 секунд, а когда запас на
-/// исходе — 0,5–3 секунды. 🔐 Пауза остаётся случайной: время появления
+/// исходе — 0,3–1,5 секунды. 🔐 Пауза остаётся случайной: время появления
 /// цепочек не складывает их в одну пачку.
 fn warm_jitter(depleted: bool) -> Duration {
     use rand_core::RngCore as _;
     let (base, spread): (u64, u64) = if depleted {
-        (500, 2_500)
+        (300, 1_200)
     } else {
         (2_000, 10_000)
     };

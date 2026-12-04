@@ -94,6 +94,10 @@ final class ConnectionStatus {
         case .connecting, .stalled, .searchingBridges: wasConnecting = true
         case .justConnected:
             wasConnecting = false
+            // Tor снова готов — приём и очередь сразу, а не по таймеру:
+            // иначе «Нет связи» от прошлых сбоев висела до следующего опроса.
+            Inbox.shared.hurry()
+            Outbox.shared.kick()
             hideDone?.cancel()
             hideDone = Task { [weak self] in
                 try? await Task.sleep(nanoseconds: 2_500_000_000)

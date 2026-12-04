@@ -12,10 +12,12 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.widget.doAfterTextChanged
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.gasapp.app.components.GasAppToast
@@ -24,6 +26,7 @@ import org.gasapp.app.components.GasAppDialog
 import org.gasapp.app.components.GasAppSheet
 import org.gasapp.app.components.GasAppTextField
 import org.gasapp.app.core.Core
+import org.gasapp.app.core.Outbox
 import org.gasapp.app.core.ReadMarks
 import org.gasapp.app.core.PendingSave
 import org.gasapp.app.core.SecureClipboard
@@ -145,6 +148,8 @@ class ChatActivity : AppCompatActivity() {
      * что меняется при переустановке приложения у собеседника.
      */
     private var peerUsername: String = ""
+    /// Когда discovery собеседника запрошен заранее ([prefetchDiscovery]).
+    private var lastPrefetch = 0L
 
     /**
      * 🔐 Можно ли писать в этот чат — по состоянию контакта из ядра.
@@ -248,6 +253,9 @@ class ChatActivity : AppCompatActivity() {
         findViewById<View>(R.id.chat_back).setOnClickListener { finish() }
 
         input = findViewById(R.id.message_input)
+        // Discovery собеседника — пока печатают (как на iOS): ядро возьмёт
+        // его для отправки, и она — один запрос через Tor, а не два.
+        input.doAfterTextChanged { text -> if (!text.isNullOrBlank()) prefetchDiscovery() }
         sendButton = findViewById(R.id.send_button)
         keyChangeBanner = findViewById(R.id.key_change_banner)
 
@@ -259,6 +267,9 @@ class ChatActivity : AppCompatActivity() {
             onQuoteClick = ::jumpTo,
             peerName = { peerUsername.ifEmpty { intent.getStringExtra(EXTRA_CHAT_NAME).orEmpty() } },
         )
+        // Очередь отправки доставила или пометила «не отправлено» —
+        // перечитать: галочка или «Повторить» видны сразу.
+        lifecycleScope.launch { Outbox.revision.drop(1).collect { reload() } }
         messageList = findViewById<RecyclerView>(R.id.message_list).apply {
             // От низа: переписка открывается на последних сообщениях,
             // а короткая прижата к полю ввода.
@@ -1017,18 +1028,75 @@ class ChatActivity : AppCompatActivity() {
             .show()
     }
 
+    /// Discovery собеседника заранее (`prefetchDiscovery`): ядро возьмёт его
+    /// для следующей отправки один раз и не старше 20 секунд, проверив как
+    /// свежий. Не чаще раза в 15 секунд.
+    private fun prefetchDiscovery() {
+        val peer = peerUsername
+        val now = System.currentTimeMillis()
+        if (peer.isEmpty() || now - lastPrefetch < 15_000) return
+        lastPrefetch = now
+        lifecycleScope.launch(Dispatchers.IO) {
+            runCatching { Core.messenger().prefetchDiscovery(peer, System.currentTimeMillis()) }
+        }
+    }
+
     private fun send() {
         val text = input.text?.toString().orEmpty().trim()
         if (text.isEmpty()) {
             return
         }
+        val reply = replyingTo
+        setReplying(null)
+        input.setText("")
+        // Заранее запрошенный discovery израсходован: следующему сообщению —
+        // новый, как только начнут печатать.
+        lastPrefetch = 0L
 
+        lifecycleScope.launch {
+            val now = System.currentTimeMillis()
+            // ⚡ В очередь отправки: запись в базу — миллисекунды, без сети
+            // и без замка ядра. Сообщение уже не пропадёт — ни при выходе
+            // из чата, ни при выгрузке приложения; доставка — `Outbox`.
+            val queued = withContext(Dispatchers.IO) {
+                runCatching {
+                    Core.messenger().queueMessage(peerUsername, text, reply?.messageId, now)
+                }.getOrNull()
+            }
+            if (queued == null) {
+                // Чата ещё нет (первое сообщение новому собеседнику) — прямо.
+                sendDirect(text, reply)
+                return@launch
+            }
+            adapter.append(
+                MessageItem(
+                    messageId = queued,
+                    text = text,
+                    time = timeNow(),
+                    outgoing = true,
+                    status = DeliveryMark.Pending,
+                    timestampMillis = now,
+                    isReply = reply != null,
+                    quote = reply?.text,
+                    replyTo = reply?.messageId,
+                    quoteMine = reply?.outgoing == true,
+                ),
+            )
+            messageList.scrollToPosition(adapter.size - 1)
+            Outbox.kick()
+            reload()
+        }
+    }
+
+    /**
+     * Первое сообщение новому собеседнику: его ключ узнаётся из сети,
+     * очереди без чата писать некуда.
+     */
+    private fun sendDirect(text: String, reply: MessageItem?) {
         // Статус Pending, а не Sent: сообщение ещё не ушло на сервер.
         // Показать «отправлено» до подтверждения значило бы соврать
         // пользователю о состоянии его переписки.
         val localId = "${MessageAdapter.LOCAL_ID_PREFIX}${System.currentTimeMillis()}"
-        val reply = replyingTo
-        setReplying(null)
         adapter.append(
             MessageItem(
                 messageId = localId,
@@ -1046,8 +1114,6 @@ class ChatActivity : AppCompatActivity() {
 
         // Своё сообщение всегда на виду, где бы ни стояла прокрутка.
         messageList.scrollToPosition(adapter.size - 1)
-
-        input.setText("")
 
         lifecycleScope.launch {
             val sent = withContext(Dispatchers.IO) {
@@ -1340,6 +1406,8 @@ class ChatActivity : AppCompatActivity() {
                     }
                     if (outcome.isSuccess) {
                         NotificationHub.fetched(startedAt)
+                        // Сервер отвечает — очередь отправки в путь.
+                        Outbox.kick()
                         // Две галочки собеседнику — за принятое, в фоне.
                         lifecycleScope.launch(Dispatchers.IO) {
                             runCatching { Core.messenger().sendDeliveryReceipts(System.currentTimeMillis()) }
@@ -1688,6 +1756,21 @@ class ChatActivity : AppCompatActivity() {
         }
     }
 
+    /** «Повторить отправку»: то же сообщение снова в очередь, без дубля. */
+    private fun retry(message: MessageItem) {
+        lifecycleScope.launch {
+            val queued = withContext(Dispatchers.IO) {
+                runCatching {
+                    Core.messenger().retryMessage(message.messageId, System.currentTimeMillis())
+                }.getOrDefault(false)
+            }
+            if (queued) {
+                Outbox.kick()
+            }
+            reload()
+        }
+    }
+
     /** Имя собеседника для заголовков панелей. */
     private fun chatName(): String =
         intent.getStringExtra(EXTRA_CHAT_NAME).orEmpty().ifEmpty { peerUsername }
@@ -1704,6 +1787,12 @@ class ChatActivity : AppCompatActivity() {
         val sheet = GasAppSheet.on(this, R.string.message_actions)
         val sent = !message.messageId.startsWith(MessageAdapter.LOCAL_ID_PREFIX) &&
             message.status != DeliveryMark.Failed
+        // Не ушедший свой текст — снова в очередь тем же сообщением.
+        if (message.outgoing && message.status == DeliveryMark.Failed && message.attachment == null &&
+            !message.messageId.startsWith(MessageAdapter.LOCAL_ID_PREFIX)
+        ) {
+            sheet.action(getString(R.string.message_retry), R.drawable.ic_send) { retry(message) }
+        }
         val open = sent && sendMode == SendGuard.Mode.OPEN
         // Порядок — как в Telegram (и на iOS): реакции, ответить,
         // копировать, переслать, закрепить, изменить, удалить.

@@ -7477,6 +7477,191 @@ fn a_send_that_fails_at_discovery_keeps_the_message() {
 }
 
 // ---------------------------------------------------------------------------
+//  Очередь отправки
+// ---------------------------------------------------------------------------
+
+fn queued_texts(client: &Client<FakeServer>) -> Vec<(String, MessageStatus)> {
+    let chat = *client.chats().expect("чаты").first().expect("чат");
+    client
+        .messages(&chat, 50)
+        .expect("переписка")
+        .into_iter()
+        .map(|message| (message.text, message.status))
+        .collect()
+}
+
+/// Сообщение в очереди — в переписке сразу, ещё до сети; доставка уходит
+/// по порядку написания, и собеседник получает всё ровно по одному разу.
+#[test]
+fn queued_messages_are_in_the_chat_at_once_and_go_out_in_order() {
+    let server = FakeServer::new();
+    let dir = tempfile::tempdir().expect("временный каталог");
+    let (alice, bob) = unconfirmed_pair(&server, &dir);
+    confirm_pair(&alice, "alice", &bob, "bob");
+
+    for text in ["one", "two", "three"] {
+        assert!(alice
+            .queue_message("bob", text, None, now())
+            .expect("в очереди")
+            .is_some());
+    }
+    assert_eq!(
+        queued_texts(&alice),
+        vec![
+            ("one".to_owned(), MessageStatus::Pending),
+            ("two".to_owned(), MessageStatus::Pending),
+            ("three".to_owned(), MessageStatus::Pending),
+        ],
+        "в переписке до всякой сети"
+    );
+    assert!(alice.outbox_pending().expect("очередь"));
+
+    let report = alice.flush_outbox(now(), &mut OsRng, &|| true).expect("доставка");
+    assert_eq!((report.sent, report.failed, report.remaining), (3, 0, 0));
+    assert!(!report.offline);
+    assert!(!alice.outbox_pending().expect("очередь"));
+    assert!(queued_texts(&alice).iter().all(|(_, status)| *status == MessageStatus::Sent));
+    alice.run_post_send(now(), &mut OsRng).expect("следом");
+
+    let bob_device = bob.own_device_id().expect("устройство").expect("есть");
+    bob.receive_messages(&bob_device, now()).expect("приём");
+    let received: Vec<String> = queued_texts(&bob).into_iter().map(|(text, _)| text).collect();
+    assert_eq!(received, vec!["one", "two", "three"]);
+
+    // Пустая очередь — ничего не делает.
+    let report = alice.flush_outbox(now(), &mut OsRng, &|| true).expect("пусто");
+    assert_eq!(report.sent, 0);
+}
+
+/// Серия одному собеседнику — кругами, по одному сообщению в круге, по
+/// порядку; заранее запрошенный между кругами discovery берётся, и 🔐 у
+/// каждого сообщения он свой: ответ одного не переходит к следующему.
+#[test]
+fn outbox_rounds_send_one_per_chat_with_fresh_discovery_each() {
+    let server = FakeServer::new();
+    let dir = tempfile::tempdir().expect("временный каталог");
+    let (alice, bob) = unconfirmed_pair(&server, &dir);
+    confirm_pair(&alice, "alice", &bob, "bob");
+    alice
+        .send_message("bob", "warm-up", now(), &mut OsRng)
+        .expect("сессия");
+
+    for text in ["one", "two", "three"] {
+        alice.queue_message("bob", text, None, later(1)).expect("в очереди");
+    }
+    let mut order = Vec::new();
+    for round in 0..3_i64 {
+        let at = later(2 + round);
+        alice.prefetch_discovery("bob", at).expect("заранее");
+        let before = server.discovery_count();
+        let report = alice
+            .flush_outbox_round(at, &mut OsRng, &|| true, true)
+            .expect("круг");
+        assert_eq!(report.sent, 1, "по одному в переписку за круг");
+        assert_eq!(report.remaining, u32::try_from(2 - round).expect("число"));
+        assert_eq!(
+            server.discovery_count(),
+            before,
+            "под замком — без своего discovery: взят заранее запрошенный"
+        );
+        order.push(
+            queued_texts(&alice)
+                .into_iter()
+                .filter(|(_, status)| *status == MessageStatus::Sent)
+                .count(),
+        );
+    }
+    assert_eq!(order, vec![2, 3, 4], "по одному за круг, вместе с warm-up");
+    // Заранее запрошенного больше нет — следующая отправка спросит сама.
+    let before = server.discovery_count();
+    alice
+        .send_message("bob", "after", later(10), &mut OsRng)
+        .expect("отправлено");
+    assert_eq!(server.discovery_count(), before + 1, "свежий discovery");
+
+    alice.run_post_send(later(10), &mut OsRng).expect("следом");
+    let bob_device = bob.own_device_id().expect("устройство").expect("есть");
+    bob.receive_messages(&bob_device, later(11)).expect("приём");
+    let received: Vec<String> = queued_texts(&bob).into_iter().map(|(text, _)| text).collect();
+    assert_eq!(received, vec!["warm-up", "one", "two", "three", "after"]);
+}
+
+/// Нет сети — сообщение не теряется и не становится «не отправлено»:
+/// стоит «отправляется» и уходит само, как только сеть появилась.
+#[test]
+fn queued_message_waits_for_the_network_and_then_goes_out() {
+    let server = FakeServer::new();
+    let dir = tempfile::tempdir().expect("временный каталог");
+    let (alice, bob) = unconfirmed_pair(&server, &dir);
+    confirm_pair(&alice, "alice", &bob, "bob");
+
+    server.state.borrow_mut().sends_refused = true;
+    alice
+        .queue_message("bob", "later", None, now())
+        .expect("в очереди");
+    let report = alice.flush_outbox(now(), &mut OsRng, &|| true).expect("проход");
+    assert!(report.offline);
+    assert_eq!((report.sent, report.remaining), (0, 1));
+    assert_eq!(queued_texts(&alice), vec![("later".to_owned(), MessageStatus::Pending)]);
+
+    server.state.borrow_mut().sends_refused = false;
+    let report = alice.flush_outbox(now(), &mut OsRng, &|| true).expect("доставка");
+    assert_eq!(report.sent, 1);
+    assert_eq!(queued_texts(&alice), vec![("later".to_owned(), MessageStatus::Sent)]);
+
+    let bob_device = bob.own_device_id().expect("устройство").expect("есть");
+    bob.receive_messages(&bob_device, now()).expect("приём");
+    assert_eq!(queued_texts(&bob).len(), 1);
+}
+
+/// Не ушло за пять минут — «не отправлено». «Повторить» ставит то же
+/// сообщение обратно в очередь: у собеседника оно одно, без дубля.
+#[test]
+fn stale_queued_message_fails_and_retry_sends_the_same_message() {
+    let server = FakeServer::new();
+    let dir = tempfile::tempdir().expect("временный каталог");
+    let (alice, bob) = unconfirmed_pair(&server, &dir);
+    confirm_pair(&alice, "alice", &bob, "bob");
+
+    let written = Timestamp::from_millis(now().as_millis() - 6 * 60 * 1000);
+    let id = alice
+        .queue_message("bob", "slow", None, written)
+        .expect("в очереди")
+        .expect("чат известен");
+
+    let report = alice.flush_outbox(now(), &mut OsRng, &|| true).expect("проход");
+    assert_eq!(report.sent, 0, "старше пяти минут — не уходит само");
+    assert_eq!(queued_texts(&alice), vec![("slow".to_owned(), MessageStatus::Failed)]);
+
+    assert!(alice.retry_message(&id, now()).expect("повтор"));
+    assert_eq!(queued_texts(&alice), vec![("slow".to_owned(), MessageStatus::Pending)]);
+    // Ушедшее и стоящее в очереди повторять нечего.
+    assert!(!alice.retry_message(&id, now()).expect("уже в очереди"));
+
+    let report = alice.flush_outbox(now(), &mut OsRng, &|| true).expect("доставка");
+    assert_eq!(report.sent, 1);
+    assert_eq!(queued_texts(&alice), vec![("slow".to_owned(), MessageStatus::Sent)]);
+
+    let bob_device = bob.own_device_id().expect("устройство").expect("есть");
+    bob.receive_messages(&bob_device, now()).expect("приём");
+    assert_eq!(queued_texts(&bob).len(), 1, "без дубля");
+}
+
+/// Незнакомому имени очередь не пишет: первому сообщению нужен ключ из
+/// сети, и платформа отправляет его прямо.
+#[test]
+fn queue_needs_a_known_chat() {
+    let server = FakeServer::new();
+    let dir = tempfile::tempdir().expect("временный каталог");
+    let (alice, _bob) = unconfirmed_pair(&server, &dir);
+
+    assert!(alice
+        .queue_message("nobody", "hi", None, now())
+        .expect("без ошибки")
+        .is_none());
+}
+
+// ---------------------------------------------------------------------------
 //  Почта при регистрации
 // ---------------------------------------------------------------------------
 

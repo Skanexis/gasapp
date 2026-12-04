@@ -589,6 +589,7 @@ Non hai GasApp? Il link ti mostra dove scaricarla.</string>
     <string name="delivery_delivered">Consegnato</string>
     <string name="delivery_read">Letto</string>
     <string name="delivery_failed">Non inviato</string>
+    <string name="message_retry">Riprova l’invio</string>
     <string name="onboarding_stage_keys">Chiavi di cifratura su questo telefono</string>
     <string name="onboarding_stage_tor">Connessione tramite Tor</string>
     <string name="onboarding_stage_register">Invio del codice alla tua email</string>

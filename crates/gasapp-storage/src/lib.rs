@@ -31,6 +31,7 @@ pub mod chat_prefs;
 pub mod devices;
 pub mod keyboards;
 pub mod kt;
+pub mod outbox;
 pub mod pq;
 pub mod profile;
 pub mod reactions;
@@ -3087,22 +3088,35 @@ impl Storage {
         Ok(failed)
     }
 
-    /// Свои сообщения, застрявшие «отправляется» (приложение выгрузили
-    /// посреди отправки), — «не отправлено»: их можно повторить.
+    /// Свои сообщения, застрявшие «отправляется», — «не отправлено»: их
+    /// можно повторить.
+    ///
+    /// Вложение — старше `before`: его загрузку повторяет человек.
+    /// Текст — старше `text_before`: он стоит в очереди отправки
+    /// (`outbox`) и уходит сам, когда появится сеть, — «не отправлено»
+    /// ему только если сети не было очень долго.
     ///
     /// # Errors
     ///
     /// [`GasAppError::Storage`] — запись не удалась.
-    pub fn fail_stale_sends(&self, before: Timestamp, now: Timestamp) -> Result<usize> {
+    pub fn fail_stale_sends(
+        &self,
+        before: Timestamp,
+        text_before: Timestamp,
+        now: Timestamp,
+    ) -> Result<usize> {
         let connection = self.connection.lock().map_err(|_| GasAppError::Storage)?;
         connection
             .execute(
                 "UPDATE messages SET status = ?, updated_at = ?
-                  WHERE status = ? AND sender_id != chat_id AND timestamp < ?",
+                  WHERE status = ? AND sender_id != chat_id
+                    AND (timestamp < ? OR (timestamp < ? AND EXISTS
+                         (SELECT 1 FROM attachments AS a WHERE a.message_id = messages.message_id)))",
                 params![
                     MessageStatus::Failed.as_u8(),
                     now.as_millis(),
                     MessageStatus::Pending.as_u8(),
+                    text_before.as_millis(),
                     before.as_millis()
                 ],
             )
@@ -4442,6 +4456,7 @@ mod tests {
         assert_eq!(
             storage
                 .fail_stale_sends(
+                    Timestamp::from_millis(5_000),
                     Timestamp::from_millis(5_000),
                     Timestamp::from_millis(10_000)
                 )

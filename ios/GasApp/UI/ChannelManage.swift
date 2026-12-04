@@ -184,12 +184,40 @@ struct ChannelManageScreen: View {
 
                 if channel?.closed == true {
                     Section {
-                        ForEach(invites, id: \.self) { link in
-                            HStack {
-                                Text(link).font(.system(size: 13, design: .monospaced)).lineLimit(1).truncationMode(.middle)
+                        // Приглашение — «Приглашение 1 · …a97c», а не сырая
+                        // ссылка gasapp://: хвост различает их между собой.
+                        ForEach(Array(invites.enumerated()), id: \.element) { index, link in
+                            HStack(spacing: 12) {
+                                Image(systemName: "link")
+                                    .font(.system(size: 14, weight: .bold))
+                                    .foregroundStyle(GasAppColor.accentOn)
+                                    .frame(width: 32, height: 32)
+                                    .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(GasAppColor.accent))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(L10n.t("Приглашение \(index + 1)", "Invite \(index + 1)", "Invito \(index + 1)"))
+                                        .font(GasFont.text(15, .semibold))
+                                        .foregroundStyle(GasAppColor.textPrimary)
+                                    Text("…" + String(link.suffix(6)))
+                                        .font(.system(size: 12, design: .monospaced))
+                                        .foregroundStyle(GasAppColor.textTertiary)
+                                }
                                 Spacer()
-                                ShareLink(item: ChannelLinks.webLink(from: link)) { Image(systemName: "square.and.arrow.up") }.buttonStyle(.borderless)
+                                Button {
+                                    UIPasteboard.general.string = ChannelLinks.webLink(from: link)
+                                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                                } label: {
+                                    Image(systemName: "doc.on.doc").font(.system(size: 15, weight: .semibold))
+                                }
+                                .buttonStyle(.borderless)
+                                .accessibilityLabel(L10n.t("Скопировать", "Copy", "Copia"))
+                                ShareLink(item: ChannelLinks.webLink(from: link)) {
+                                    Image(systemName: "square.and.arrow.up").font(.system(size: 15, weight: .semibold))
+                                }
+                                .buttonStyle(.borderless)
+                                .padding(.leading, 8)
                             }
+                            .foregroundStyle(GasAppColor.accent)
+                            .padding(.vertical, 2)
                             .swipeActions(edge: .trailing) {
                                 Button(L10n.t("Отозвать", "Revoke", "Revoca"), role: .destructive) { revoke(link) }
                             }

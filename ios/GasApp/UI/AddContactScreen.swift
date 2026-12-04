@@ -87,6 +87,7 @@ struct AddContactScreen: View {
         }
         .gasScreen()
         .navigationTitle(L10n.t("Новый чат", "New chat", "Nuova chat"))
+        .gasPushed()
         .sheet(isPresented: $scanning) {
             QRScanner { code in link = code; addFromLink(code) }
         }

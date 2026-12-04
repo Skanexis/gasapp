@@ -71,12 +71,17 @@ struct ChannelsScreen: View {
                     }
                 }
                 ForEach(channels, id: \.channelId) { channel in
-                    NavigationLink {
-                        ChannelScreen(channelId: channel.channelId, title: channel.title)
-                    } label: {
+                    // Без системной стрелки, как в списке чатов.
+                    ZStack {
+                        NavigationLink {
+                            ChannelScreen(channelId: channel.channelId, title: channel.title)
+                        } label: { EmptyView() }
+                        .opacity(0)
                         ChannelRow(channel: channel)
                     }
                     .listRowBackground(GasAppColor.bgBase)
+                    .listRowSeparatorTint(GasAppColor.line)
+                    .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] + 64 }
                 }
             }
             .listStyle(.plain)
@@ -293,26 +298,60 @@ struct ChannelsScreen: View {
 struct ChannelRow: View {
     let channel: FfiChannel
 
+    /// Последняя запись: текст, а у записи с фото — значок перед ним.
+    private var preview: String {
+        let text = channel.lastPost ?? ""
+        if channel.lastPostAttachments > 0 {
+            let photo = L10n.t("Фото", "Photo", "Foto")
+            return text.isEmpty ? "📷 " + photo : "📷 " + text
+        }
+        return text.isEmpty ? channel.description : text
+    }
+
     var body: some View {
         HStack(spacing: 12) {
             ChannelAvatar(channel: channel, size: 52)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 5) {
                     Text(channel.title).font(GasFont.text(17, .bold)).foregroundStyle(GasAppColor.textPrimary)
-                    if channel.closed { Image(systemName: "lock.fill").font(.system(size: 12)).foregroundStyle(GasAppColor.textTertiary) }
-                    if channel.muted { Image(systemName: "bell.slash.fill").font(.system(size: 12)).foregroundStyle(GasAppColor.textTertiary) }
-                    Spacer()
+                        .lineLimit(1)
+                    if channel.closed {
+                        Image(systemName: "lock.fill").font(.system(size: 11)).foregroundStyle(GasAppColor.textTertiary)
+                            .accessibilityLabel(L10n.t("Закрытый", "Private", "Privato"))
+                    }
+                    if channel.muted {
+                        Image(systemName: "bell.slash.fill").font(.system(size: 11)).foregroundStyle(GasAppColor.textTertiary)
+                            .accessibilityLabel(L10n.t("Без звука", "Muted", "Silenziato"))
+                    }
+                    if channel.role == .owner || channel.role == .admin {
+                        Image(systemName: "star.fill").font(.system(size: 10)).foregroundStyle(GasAppColor.accent)
+                            .accessibilityLabel(L10n.t("Вы публикуете", "You post here", "Pubblichi qui"))
+                    }
+                    Spacer(minLength: 4)
+                    if let at = channel.lastPostAtMillis {
+                        Text(formatChatTime(at))
+                            .font(GasFont.text(13, channel.unread > 0 ? .semibold : .regular))
+                            .foregroundStyle(channel.unread > 0 && !channel.muted ? GasAppColor.accent : GasAppColor.textTertiary)
+                    }
+                }
+                HStack(spacing: 6) {
+                    Text(preview).font(GasFont.text(15))
+                        .foregroundStyle(channel.unread > 0 ? GasAppColor.textPrimary : GasAppColor.textSecondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
                     if channel.unread > 0 {
                         Text("\(channel.unread)").font(GasFont.text(12, .bold))
                             .padding(.horizontal, 7).padding(.vertical, 2)
-                            .background(Capsule().fill(GasAppColor.accent)).foregroundStyle(GasAppColor.accentOn)
+                            .frame(minWidth: 22)
+                            .background(Capsule().fill(channel.muted ? GasAppColor.textQuaternary : GasAppColor.accent))
+                            .foregroundStyle(GasAppColor.accentOn)
+                            .contentTransition(.numericText())
                     }
                 }
-                Text(channel.lastPost ?? channel.description).font(GasFont.text(14))
-                    .foregroundStyle(GasAppColor.textSecondary).lineLimit(1)
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 6)
+        .contentShape(Rectangle())
     }
 }
 

@@ -418,12 +418,47 @@ pub struct Messenger {
     /// Когда своё имя последний раз сверялось с журналом ключей
     /// (`maintain_prekeys`), мс.
     kt_self_checked_at: Mutex<Option<i64>>,
+    /// Сколько отправок ждут замок ядра. Фоновая работа (квитанции,
+    /// копии своим устройствам, история) уступает им: сообщение человека
+    /// не стоит в очереди за служебными запросами через Tor.
+    sends_waiting: std::sync::atomic::AtomicUsize,
 }
+
+/// Отправка, ждущая замок ([`Messenger::client_for_send`]): счётчик
+/// уменьшается и при ошибке, и при панике.
+struct SendWaiting<'a>(&'a std::sync::atomic::AtomicUsize);
+
+impl Drop for SendWaiting<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+/// Сколько фоновая работа ждёт, пока отправки возьмут замок: дольше —
+/// значит, отправки идут одна за другой, и фону тоже нужно пройти.
+const YIELD_TO_SENDS: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Сколько кругов доставки за один зов [`Messenger::flush_outbox`]: серия
+/// длиннее уйдёт следующим зовом.
+const OUTBOX_ROUNDS: usize = 32;
 
 /// Как часто обслуживание сверяет своё имя с журналом ключей: не на
 /// каждый вход в приложение — проверка ходит в сеть под замком ядра, и
 /// первое сообщение после входа ждало её через Tor.
 const KT_SELF_CHECK_INTERVAL_MILLIS: i64 = 30 * 60 * 1000;
+
+/// Итог прохода по очереди отправки ([`Messenger::flush_outbox`]).
+#[derive(Debug, Clone, Default, uniffi::Record)]
+pub struct FfiOutboxReport {
+    /// Доставлено.
+    pub sent: u32,
+    /// Стало «не отправлено».
+    pub failed: u32,
+    /// Осталось в очереди.
+    pub remaining: u32,
+    /// Остановились из-за сети: повторить, когда она появится.
+    pub offline: bool,
+}
 
 /// Итог приёма конвертов из сокета ([`Messenger::receive_pushed`]).
 #[derive(Debug, Clone, uniffi::Record)]
@@ -471,6 +506,26 @@ impl Messenger {
             _guard: self.core.lock().map_err(|_| FfiError::Panic)?,
             client: &self.client,
         })
+    }
+
+    /// Замок для отправки человека: фоновая работа его уступает
+    /// ([`Messenger::client_background`]).
+    pub(crate) fn client_for_send(&self) -> Result<Locked<'_>, FfiError> {
+        self.sends_waiting
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        let _waiting = SendWaiting(&self.sends_waiting);
+        self.client()
+    }
+
+    /// Замок для фоновой работы: сначала пропускает ждущие отправки.
+    pub(crate) fn client_background(&self) -> Result<Locked<'_>, FfiError> {
+        let started = std::time::Instant::now();
+        while self.sends_waiting.load(std::sync::atomic::Ordering::Acquire) > 0
+            && started.elapsed() < YIELD_TO_SENDS
+        {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        self.client()
     }
 
     /// Блокировка — своим устройствам (`docs/protocol/MULTI-DEVICE.md`):
@@ -540,6 +595,7 @@ impl Messenger {
             writer: Mutex::new(Client::new(Offline, writing)),
             database_path,
             kt_self_checked_at: Mutex::new(None),
+            sends_waiting: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
@@ -620,7 +676,7 @@ impl Messenger {
         if !self.client.has_prefetched(&peer_username, now) {
             let _ = guard(|| self.client.prefetch_discovery(&peer_username, now));
         }
-        let client = self.client()?;
+        let client = self.client_for_send()?;
         let message_id = guard(|| {
             client.send_reply_deferred(&peer_username, &text, &target, now, &mut rand_core::OsRng)
         })?;
@@ -646,7 +702,7 @@ impl Messenger {
         if !self.client.has_prefetched(&peer_username, now) {
             let _ = guard(|| self.client.prefetch_discovery(&peer_username, now));
         }
-        let client = self.client()?;
+        let client = self.client_for_send()?;
 
         // Копии своим устройствам и сверка журнала — после ответа
         // (`run_post_send`): часики у сообщения их не ждут.
@@ -664,8 +720,111 @@ impl Messenger {
     ///
     /// [`FfiError::Core`] — ключи не прочитались.
     pub fn run_post_send(&self, now_millis: i64) -> Result<(), FfiError> {
-        let client = self.client()?;
-        guard(|| client.run_post_send(Timestamp::from_millis(now_millis), &mut rand_core::OsRng))
+        // По одному, отпуская замок между ними: каждое ходит в сеть, и
+        // следующая отправка человека проходит между ними.
+        loop {
+            let client = self.client_background()?;
+            let more = guard(|| {
+                client.run_post_send_next(Timestamp::from_millis(now_millis), &mut rand_core::OsRng)
+            })?;
+            if !more {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Ставит текст в очередь отправки: в переписке сразу, «отправляется»,
+    /// без сети и без замка ядра. Доставка — [`Messenger::flush_outbox`].
+    ///
+    /// `None` — чат с собеседником ещё не заведён (первое сообщение):
+    /// тогда отправлять прямо, `send_message`.
+    ///
+    /// # Errors
+    ///
+    /// [`FfiError::InvalidArgument`] — идентификатор ответа не разобран;
+    /// [`FfiError::Core`] — запись не удалась.
+    pub fn queue_message(
+        &self,
+        peer_username: String,
+        text: String,
+        reply_to: Option<String>,
+        now_millis: i64,
+    ) -> Result<Option<String>, FfiError> {
+        let reply_to = reply_to.as_deref().map(parse_message_id).transpose()?;
+        let writer = self.writer()?;
+        let queued = guard(|| {
+            writer.queue_message(&peer_username, &text, reply_to, Timestamp::from_millis(now_millis))
+        })?;
+        Ok(queued.map(|id| id.to_string()))
+    }
+
+    /// Доставляет очередь отправки по порядку написания. Отправка
+    /// человека: фоновая работа уступает ей замок ядра.
+    ///
+    /// Нет сети — `offline`, сообщения остаются «отправляется» и уходят
+    /// при следующем вызове. Не ушедшее за пять минут — «не отправлено».
+    ///
+    /// # Errors
+    ///
+    /// [`FfiError::Core`] — очередь не прочиталась.
+    pub fn flush_outbox(&self, now_millis: i64) -> Result<FfiOutboxReport, FfiError> {
+        let mut total = FfiOutboxReport::default();
+        // Кругами: в каждом — по одному сообщению в каждую переписку. Перед
+        // кругом discovery получателей — вне замка ядра (как в
+        // `send_message`), и под замком доставка — только конверт: приём и
+        // квитанции не ждут за серией сообщений, а сообщения — за ними.
+        // 🔐 Discovery — свой у каждого сообщения (`flush_outbox_round`).
+        for _ in 0..OUTBOX_ROUNDS {
+            let now = Timestamp::from_millis(now_millis.max(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |since| i64::try_from(since.as_millis()).unwrap_or(i64::MAX)),
+            ));
+            // Пусто — и замок не нужен.
+            let (pending, peers) = {
+                let reader = self.reader()?;
+                (guard(|| reader.outbox_pending())?, guard(|| reader.outbox_peers())?)
+            };
+            if !pending {
+                break;
+            }
+            // Получатели — параллельно: у каждого запроса своя цепочка Tor.
+            std::thread::scope(|scope| {
+                for peer in &peers {
+                    if !self.client.has_prefetched(peer, now) {
+                        scope.spawn(move || {
+                            let _ = guard(|| self.client.prefetch_discovery(peer, now));
+                        });
+                    }
+                }
+            });
+            let report = {
+                let client = self.client_for_send()?;
+                guard(|| client.flush_outbox_round(now, &mut rand_core::OsRng, &|| true, true))?
+            };
+            total.sent = total.sent.saturating_add(report.sent);
+            total.failed = total.failed.saturating_add(report.failed);
+            total.remaining = report.remaining;
+            total.offline = report.offline;
+            // Сети нет или доставлять больше нечего — круг последний.
+            if report.offline || report.sent == 0 || report.remaining == 0 {
+                break;
+            }
+        }
+        Ok(total)
+    }
+
+    /// «Повторить» у не ушедшего текста: снова в очередь тем же
+    /// сообщением. Затем — [`Messenger::flush_outbox`].
+    ///
+    /// # Errors
+    ///
+    /// [`FfiError::InvalidArgument`] — идентификатор не разобран;
+    /// [`FfiError::Core`] — запись не удалась.
+    pub fn retry_message(&self, message_id: String, now_millis: i64) -> Result<bool, FfiError> {
+        let id = parse_message_id(&message_id)?;
+        let writer = self.writer()?;
+        guard(|| writer.retry_message(&id, Timestamp::from_millis(now_millis)))
     }
 
     /// Забирает входящие сообщения и возвращает их число.
@@ -679,22 +838,30 @@ impl Messenger {
         // Очередь сервера — вне замка ядра: через Tor это секунды, и
         // отправка всё это время ждала бы за приёмом.
         let envelopes = guard(|| self.client.fetch_incoming(&device_id, now))?;
-        let client = self.client()?;
-
         // Сообщения — сразу, подтверждение сервера — следом
         // (`flush_acknowledgements`): показ не ждёт сетевого запроса.
-        let count = guard(|| client.process_incoming(&device_id, envelopes, now))?;
+        let count = {
+            let client = self.client_background()?;
+            guard(|| client.process_incoming(&device_id, envelopes, now))?
+        };
+        // Дальше — сетевое и служебное, каждое под замком отдельно: ждущая
+        // отправка человека проходит между ними, а не после всех.
+        //
         // Основное устройство: история новому своему устройству, если оно
         // уже вошло (этап 4б). Сбой не мешает приёму — повтор в следующий раз.
-        let _ = guard(|| {
-            client.send_pending_history(Timestamp::from_millis(now_millis), &mut rand_core::OsRng)
-        });
+        if let Ok(client) = self.client_background() {
+            let _ = guard(|| {
+                client.send_pending_history(Timestamp::from_millis(now_millis), &mut rand_core::OsRng)
+            });
+        }
         // Назначения администратором канала — канал добавляется сам, уже с
         // правом писать. Сеть; только когда назначение пришло.
-        let _ = guard(|| client.apply_admin_grants(now));
+        if let Ok(client) = self.client_background() {
+            let _ = guard(|| client.apply_admin_grants(now));
+        }
         // Отложенное после отправки, если платформа не позвала его сама
         // (`run_post_send`): копии своим устройствам не теряются.
-        let _ = guard(|| client.run_post_send(now, &mut rand_core::OsRng));
+        let _ = self.run_post_send(now_millis);
 
         u32::try_from(count).map_err(|_| FfiError::InvalidArgument)
     }
@@ -1132,7 +1299,7 @@ impl Messenger {
     ///
     /// [`FfiError::Core`] — удаление не удалось.
     pub fn purge_expired(&self, now_millis: i64) -> Result<u32, FfiError> {
-        let client = self.client()?;
+        let client = self.client_background()?;
 
         let removed = guard(|| client.purge_expired(Timestamp::from_millis(now_millis)))?;
 
@@ -1539,7 +1706,7 @@ impl Messenger {
         // Остаток на сервере — вне замка ядра: только чтение, а через Tor
         // это секунды, которые иначе ждало бы первое сообщение после входа.
         let on_server = guard(|| self.client.one_time_prekeys_on_server(now)).ok();
-        let client = self.client()?;
+        let client = self.client_background()?;
 
         let report = guard(|| client.maintain_prekeys_with(now, on_server, &mut rand_core::OsRng))?;
 
@@ -1646,7 +1813,7 @@ impl Messenger {
         json: String,
         now_millis: i64,
     ) -> Result<FfiPushed, FfiError> {
-        let client = self.client()?;
+        let client = self.client_background()?;
         let pushed =
             guard(|| client.process_pushed(&device_id, &json, Timestamp::from_millis(now_millis)))?;
         Ok(FfiPushed {
@@ -1667,7 +1834,7 @@ impl Messenger {
     /// [`FfiError::Panic`] — замок ядра отравлен.
     pub fn after_receive(&self, now_millis: i64) -> Result<(), FfiError> {
         let now = Timestamp::from_millis(now_millis);
-        let client = self.client()?;
+        let client = self.client_background()?;
         let _ = guard(|| client.send_pending_history(now, &mut rand_core::OsRng));
         let _ = guard(|| client.apply_admin_grants(now));
         let _ = guard(|| client.run_post_send(now, &mut rand_core::OsRng));
@@ -1756,7 +1923,7 @@ impl Messenger {
         peer_username: String,
         now_millis: i64,
     ) -> Result<(), FfiError> {
-        let client = self.client()?;
+        let client = self.client_background()?;
         guard(|| {
             client.share_profile_photo_with(
                 &peer_username,
@@ -1781,7 +1948,7 @@ impl Messenger {
                 let _ = guard(|| self.client.warm_receipt_discovery(&peer, now));
             }
         }
-        let client = self.client()?;
+        let client = self.client_background()?;
         guard(|| {
             client.send_delivery_receipts(Timestamp::from_millis(now_millis), &mut rand_core::OsRng)
         })
@@ -2003,7 +2170,7 @@ impl Messenger {
         active: bool,
         now_millis: i64,
     ) -> Result<(), FfiError> {
-        let client = self.client()?;
+        let client = self.client_background()?;
 
         guard(|| {
             client.send_typing(
@@ -2039,7 +2206,7 @@ impl Messenger {
             self.client
                 .warm_receipt_discovery(&peer_username, Timestamp::from_millis(now_millis))
         });
-        let client = self.client()?;
+        let client = self.client_background()?;
 
         guard(|| {
             client.send_read_receipt(

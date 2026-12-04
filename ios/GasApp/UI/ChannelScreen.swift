@@ -33,6 +33,10 @@ struct ChannelScreen: View {
     @State private var deleting: FfiChannelPost?
     @State private var photos: [PhotosPickerItem] = []
     @State private var attached: [Data] = []
+    /// Запись, к которой прокрутили (закреплённая): подсвечена на миг.
+    @State private var highlighted: UInt64?
+    /// Первое чтение из базы прошло — «Записей пока нет» не мигает.
+    @State private var loaded = false
     @Environment(\.dismiss) private var dismiss
 
     init(channelId: String, title: String) {
@@ -44,6 +48,38 @@ struct ChannelScreen: View {
     /// Править, закреплять и удалять записи сервер разрешает только владельцу.
     private var isOwner: Bool { channel?.role == .owner }
     private var shown: [FfiChannelPost] { found ?? posts }
+
+    /// Лента по порядку публикации: старые сверху, новые снизу — у поля
+    /// ввода, как в переписке; «Показать раньше» — над самой старой.
+    /// По дням, с разделителем «Сегодня» / «Вчера» / дата: у записи
+    /// тогда только часы, и «2  2 dic» (просмотры рядом с датой) больше
+    /// не читается как одно число.
+    private var feed: [FeedDay] {
+        let calendar = Calendar.current
+        var days: [FeedDay] = []
+        for post in shown.sorted(by: { $0.seq < $1.seq }) {
+            let day = calendar.startOfDay(for: Date(timeIntervalSince1970: TimeInterval(post.createdAtMillis) / 1000))
+            if let last = days.last, last.day == day {
+                days[days.count - 1].posts.append(post)
+            } else {
+                days.append(FeedDay(day: day, posts: [post]))
+            }
+        }
+        return days
+    }
+
+    struct FeedDay: Identifiable {
+        let day: Date
+        var posts: [FfiChannelPost]
+        var id: Date { day }
+    }
+
+    private var pinnedPost: FfiChannelPost? {
+        guard let seq = channel?.pinnedSeq, seq != 0 else { return nil }
+        return posts.first { $0.seq == seq }
+    }
+
+    private static let bottomId = "channel-bottom"
 
     var body: some View {
         VStack(spacing: 0) {
@@ -65,37 +101,109 @@ struct ChannelScreen: View {
                 }
                 .buttonStyle(.plain)
             }
-            ScrollView {
-                LazyVStack(spacing: 10) {
-                    if shown.isEmpty {
-                        Text(found == nil ? L10n.t("Записей пока нет", "No posts yet", "Ancora nessun post") : L10n.t("Ничего не нашлось", "Nothing found", "Nessun risultato"))
-                            .foregroundStyle(GasAppColor.textTertiary).padding(.top, 40)
-                    }
-                    ForEach(shown, id: \.seq) { post in
-                        ChannelPostView(channelId: channelId, post: post, pinned: channel?.pinnedSeq == post.seq) { emoji in
-                            react(post, emoji)
+            ScrollViewReader { proxy in
+                VStack(spacing: 0) {
+                    // Закреплённая — полоской сверху, как в Telegram:
+                    // нажать — прокрутить к ней.
+                    if let pinned = pinnedPost, found == nil {
+                        PinnedStrip(post: pinned) {
+                            withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(pinned.seq, anchor: .center) }
+                            highlighted = pinned.seq
                         }
-                        .contextMenu { if isOwner { postMenu(post) } }
+                        .transition(.move(edge: .top).combined(with: .opacity))
                     }
-                    if found == nil && !posts.isEmpty && !historyEnded {
-                        Button {
-                            loadOlder()
-                        } label: {
-                            if loadingOlder {
-                                ProgressView().tint(GasAppColor.accent)
-                            } else {
-                                Text(L10n.t("Показать раньше", "Show earlier", "Mostra precedenti")).foregroundStyle(GasAppColor.accent)
+                    ScrollView {
+                        LazyVStack(spacing: 10) {
+                            if found == nil && !posts.isEmpty && !historyEnded {
+                                Button { loadOlder() } label: {
+                                    HStack(spacing: 8) {
+                                        if loadingOlder {
+                                            ProgressView().tint(GasAppColor.accent).controlSize(.small)
+                                        } else {
+                                            Image(systemName: "arrow.up").font(.system(size: 12, weight: .bold))
+                                        }
+                                        Text(L10n.t("Показать раньше", "Show earlier", "Mostra precedenti"))
+                                            .font(GasFont.text(14, .semibold))
+                                    }
+                                    .foregroundStyle(GasAppColor.accent)
+                                    .padding(.horizontal, 16).padding(.vertical, 9)
+                                    .background(Capsule().fill(GasAppColor.bgRaised))
+                                    .overlay(Capsule().strokeBorder(GasAppColor.line.opacity(0.6), lineWidth: 1))
+                                }
+                                .buttonStyle(PressScale())
+                                .disabled(loadingOlder)
+                                .padding(.top, 4)
                             }
+                            if shown.isEmpty && loaded {
+                                VStack(spacing: 12) {
+                                    Image(systemName: found == nil ? "megaphone.fill" : "magnifyingglass")
+                                        .font(.system(size: 26, weight: .semibold))
+                                        .foregroundStyle(GasAppColor.accentOn)
+                                        .frame(width: 60, height: 60)
+                                        .background(Circle().fill(GasAppColor.accent))
+                                    Text(found == nil ? L10n.t("Записей пока нет", "No posts yet", "Ancora nessun post")
+                                                      : L10n.t("Ничего не нашлось", "Nothing found", "Nessun risultato"))
+                                        .font(GasFont.text(17, .bold)).foregroundStyle(GasAppColor.textPrimary)
+                                    if found == nil && canPost {
+                                        Text(L10n.t("Первая запись — в поле ниже. Подписчики увидят её сразу.",
+                                                    "Write the first post below. Subscribers will see it right away.",
+                                                    "Scrivi il primo post qui sotto. Gli iscritti lo vedranno subito."))
+                                            .font(GasFont.text(14)).foregroundStyle(GasAppColor.textTertiary)
+                                            .multilineTextAlignment(.center)
+                                    }
+                                }
+                                .padding(.top, 80).padding(.horizontal, 32)
+                            }
+                            ForEach(feed) { day in
+                                DaySeparator(date: day.day)
+                                ForEach(day.posts, id: \.seq) { post in
+                                    ChannelPostView(channelId: channelId, post: post, channel: channel, title: title,
+                                                    pinned: channel?.pinnedSeq == post.seq,
+                                                    highlighted: highlighted == post.seq) { emoji in
+                                        react(post, emoji)
+                                    }
+                                    .id(post.seq)
+                                    .contextMenu { postMenu(post) }
+                                    .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity),
+                                                            removal: .opacity))
+                                }
+                            }
+                            Color.clear.frame(height: 1).id(Self.bottomId)
                         }
-                        .padding(.vertical, 12)
+                        .padding(.horizontal, 12).padding(.vertical, 8)
+                        .animation(.snappy(duration: 0.3), value: posts.map(\.seq))
+                    }
+                    .defaultScrollAnchor(.bottom)
+                    .scrollDismissesKeyboard(.interactively)
+                    .refreshable { await sync() }
+                    // Новая запись — вниз, к ней.
+                    .onChange(of: posts.map(\.seq).max()) { old, new in
+                        guard found == nil, let new, new != old else { return }
+                        withAnimation(.snappy(duration: 0.3)) { proxy.scrollTo(Self.bottomId, anchor: .bottom) }
                     }
                 }
-                .padding(12)
+                .animation(.snappy(duration: 0.25), value: pinnedPost?.seq)
             }
-            .refreshable { await sync() }
+            .onChange(of: highlighted) { _, seq in
+                guard seq != nil else { return }
+                Task {
+                    try? await Task.sleep(nanoseconds: 1_400_000_000)
+                    withAnimation(.easeOut(duration: 0.4)) { highlighted = nil }
+                }
+            }
 
             if let message {
-                Text(message).font(GasFont.text(13)).foregroundStyle(GasAppColor.warn).padding(6)
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.circle.fill")
+                    Text(message).font(GasFont.text(13, .semibold))
+                    Spacer(minLength: 0)
+                    Button { self.message = nil } label: { Image(systemName: "xmark").font(.system(size: 11, weight: .bold)) }
+                        .accessibilityLabel(L10n.t("Закрыть", "Close", "Chiudi"))
+                }
+                .foregroundStyle(GasAppColor.warn)
+                .padding(.horizontal, 14).padding(.vertical, 8)
+                .background(GasAppColor.warn.opacity(0.12))
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             if channel?.keyMissing == true {
                 Banner(title: L10n.t("Нет ключа канала", "Channel key missing", "Manca la chiave del canale"),
@@ -105,7 +213,9 @@ struct ChannelScreen: View {
             }
             if canPost { composer }
         }
+        .animation(.snappy(duration: 0.25), value: message)
         .gasScreen()
+        .gasPushed()
         .navigationTitle(title)
         // Ссылка в записи: GasApp — в приложении, чужая — браузер после
         // вопроса с адресом целиком (аудит 2026-11-28, как в чате).
@@ -131,6 +241,40 @@ struct ChannelScreen: View {
         .searchable(text: $query, prompt: L10n.t("Поиск по каналу", "Search the channel", "Cerca nel canale"))
         .onChange(of: query) { _, text in search(text) }
         .toolbar {
+            // Шапка канала: аватар, имя и подписчики — нажать, сведения.
+            ToolbarItem(placement: .principal) {
+                Button { showInfo = true } label: {
+                    HStack(spacing: 8) {
+                        if let channel {
+                            ChannelAvatar(channel: channel, size: 30)
+                        } else {
+                            Avatar(name: title, size: 30)
+                        }
+                        VStack(alignment: .leading, spacing: 0) {
+                            HStack(spacing: 4) {
+                                Text(channel?.title ?? title)
+                                    .font(GasFont.text(16, .bold))
+                                    .foregroundStyle(GasAppColor.textPrimary)
+                                    .lineLimit(1)
+                                if channel?.closed == true {
+                                    Image(systemName: "lock.fill").font(.system(size: 10, weight: .bold))
+                                        .foregroundStyle(GasAppColor.textTertiary)
+                                }
+                            }
+                            if let channel {
+                                Text(L10n.t("подписчиков: \(channel.subscribers)", "\(channel.subscribers) subscribers",
+                                            "\(channel.subscribers) iscritti"))
+                                    .font(GasFont.text(12))
+                                    .foregroundStyle(GasAppColor.textTertiary)
+                                    .lineLimit(1)
+                                    .contentTransition(.numericText())
+                            }
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(channel?.title ?? title)
+            }
             if isOwner {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { showManage = true } label: { Image(systemName: "slider.horizontal.3") }
@@ -175,49 +319,98 @@ struct ChannelScreen: View {
 
     @ViewBuilder
     private func postMenu(_ post: FfiChannelPost) -> some View {
-        Button { editText = post.text; editing = post } label: { Label(L10n.t("Править", "Edit", "Modifica"), systemImage: "pencil") }
-        if channel?.pinnedSeq == post.seq {
-            Button { pin(0) } label: { Label(L10n.t("Открепить", "Unpin", "Sblocca"), systemImage: "pin.slash") }
-        } else {
-            Button { pin(post.seq) } label: { Label(L10n.t("Закрепить", "Pin", "Fissa"), systemImage: "pin") }
+        if !post.text.isEmpty {
+            Button { UIPasteboard.general.string = post.text } label: {
+                Label(L10n.t("Скопировать текст", "Copy text", "Copia testo"), systemImage: "doc.on.doc")
+            }
         }
-        Button(role: .destructive) { deleting = post } label: { Label(L10n.t("Удалить", "Delete", "Elimina"), systemImage: "trash") }
+        if isOwner {
+            Button { editText = post.text; editing = post } label: { Label(L10n.t("Править", "Edit", "Modifica"), systemImage: "pencil") }
+            if channel?.pinnedSeq == post.seq {
+                Button { pin(0) } label: { Label(L10n.t("Открепить", "Unpin", "Sblocca"), systemImage: "pin.slash") }
+            } else {
+                Button { pin(post.seq) } label: { Label(L10n.t("Закрепить", "Pin", "Fissa"), systemImage: "pin") }
+            }
+            Button(role: .destructive) { deleting = post } label: { Label(L10n.t("Удалить", "Delete", "Elimina"), systemImage: "trash") }
+        }
     }
 
+    private var canPublish: Bool {
+        !sending && !(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attached.isEmpty)
+    }
+
+    /// Поле новой записи — того же вида, что в переписке.
     private var composer: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: 8) {
             if !attached.isEmpty {
-                HStack {
-                    Label(L10n.t("Фото: \(attached.count)", "Photos: \(attached.count)", "Foto: \(attached.count)"), systemImage: "photo.on.rectangle")
-                        .font(GasFont.text(13)).foregroundStyle(GasAppColor.textSecondary)
-                    Spacer()
-                    Button(L10n.t("Убрать", "Remove", "Rimuovi")) { attached = []; photos = [] }
-                        .font(GasFont.text(13)).foregroundStyle(GasAppColor.accent)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(Array(attached.enumerated()), id: \.offset) { index, data in
+                            ZStack(alignment: .topTrailing) {
+                                if let image = UIImage(data: data) {
+                                    Image(uiImage: image).resizable().scaledToFill()
+                                        .frame(width: 64, height: 64)
+                                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                }
+                                Button {
+                                    attached.remove(at: index)
+                                    if attached.isEmpty { photos = [] }
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 9, weight: .heavy))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 20, height: 20)
+                                        .background(Circle().fill(.black.opacity(0.6)))
+                                }
+                                .padding(3)
+                                .accessibilityLabel(L10n.t("Убрать", "Remove", "Rimuovi"))
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 12)
                 }
-                .padding(.horizontal, 12)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            HStack(spacing: 10) {
-            PhotosPicker(selection: $photos, maxSelectionCount: Int(channelPostAttachmentLimit()), matching: .images) {
-                Image(systemName: "photo").font(.system(size: 22)).foregroundStyle(GasAppColor.textSecondary)
-            }
-            .accessibilityLabel(L10n.t("Фото в запись", "Add photos", "Aggiungi foto"))
-            TextField(L10n.t("Новая запись", "New post", "Nuovo post"), text: $draft, axis: .vertical)
-                .lineLimit(1...6)
-                .padding(12)
-                .background(RoundedRectangle(cornerRadius: 18).fill(GasAppColor.bgCard))
-                .foregroundStyle(GasAppColor.textPrimary)
-            Button(action: publish) {
-                if sending {
-                    ProgressView().tint(GasAppColor.accent)
-                } else {
-                    Image(systemName: "paperplane.circle.fill").font(.system(size: 34)).foregroundStyle(GasAppColor.accent)
+            HStack(alignment: .bottom, spacing: 8) {
+                PhotosPicker(selection: $photos, maxSelectionCount: Int(channelPostAttachmentLimit()), matching: .images) {
+                    Image(systemName: "photo.on.rectangle.angled")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(GasAppColor.textSecondary)
+                        .frame(width: 40, height: 40)
+                        .background(Circle().fill(GasAppColor.bgCard))
                 }
+                .accessibilityLabel(L10n.t("Фото в запись", "Add photos", "Aggiungi foto"))
+                TextField(L10n.t("Новая запись", "New post", "Nuovo post"), text: $draft, axis: .vertical)
+                    .font(GasFont.text(16))
+                    .lineLimit(1...8)
+                    .padding(.horizontal, 14).padding(.vertical, 10)
+                    .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(GasAppColor.bgCard))
+                    .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(GasAppColor.line.opacity(0.5), lineWidth: 1))
+                    .foregroundStyle(GasAppColor.textPrimary)
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    publish()
+                } label: {
+                    ZStack {
+                        if sending {
+                            ProgressView().tint(GasAppColor.accentOn)
+                        } else {
+                            Image(systemName: "arrow.up").font(.system(size: 17, weight: .bold))
+                        }
+                    }
+                    .foregroundStyle(GasAppColor.accentOn)
+                    .frame(width: 40, height: 40)
+                    .background(Circle().fill(canPublish || sending ? GasAppColor.accent : GasAppColor.bgHover))
+                }
+                .disabled(!canPublish)
+                .animation(.snappy(duration: 0.2), value: canPublish)
+                .accessibilityLabel(L10n.t("Опубликовать", "Publish", "Pubblica"))
             }
-            .disabled(sending || (draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attached.isEmpty))
-            }
+            .padding(.horizontal, 10)
         }
-        .padding(10)
-        .background(GasAppColor.bgRaised)
+        .padding(.vertical, 8)
+        .background(GasAppColor.bgRaised.ignoresSafeArea(edges: .bottom))
+        .animation(.snappy(duration: 0.25), value: attached.count)
     }
 
     /// Фото — без метаданных (тот же пересжатый JPEG, что в чате) и не
@@ -323,8 +516,9 @@ struct ChannelScreen: View {
         }
         if let state {
             channel = state.0
-            posts = state.1.sorted { $0.seq > $1.seq }
+            posts = state.1.sorted { $0.seq < $1.seq }
         }
+        loaded = true
     }
 
     private func sync() async {
@@ -351,25 +545,34 @@ struct ChannelScreen: View {
     }
 
     private func publish() {
-        guard let messenger = try? CoreStore.shared.current() else { return }
+        guard canPublish, let messenger = try? CoreStore.shared.current() else { return }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let id = channelId
-        let files = attached.map {
+        let images = attached
+        let files = images.map {
             FfiAttachmentFile(kind: .image, bytes: $0, name: "photo.jpg", description: nil, durationMillis: nil, waveform: nil)
         }
+        // Поле — пустое сразу: можно писать дальше. Не ушло — текст и фото
+        // возвращаются в поле, ничего не теряется.
+        draft = ""
+        attached = []
+        photos = []
+        message = nil
         sending = true
         Task {
             do {
                 _ = try await Background.run {
                     try messenger.publishChannelPost(channelId: id, text: text, files: files, nowMillis: CoreStore.nowMillis)
                 }
-                draft = ""
-                attached = []
-                photos = []
-                message = nil
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
                 await reload()
             } catch {
-                message = L10n.t("Не опубликовано", "Not published", "Non pubblicato")
+                if draft.isEmpty { draft = text }
+                if attached.isEmpty { attached = images }
+                message = L10n.t("Не опубликовано — проверьте связь и нажмите ещё раз",
+                                 "Not published — check the connection and tap again",
+                                 "Non pubblicato: controlla la connessione e riprova")
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
             }
             sending = false
         }
@@ -381,91 +584,344 @@ struct ChannelScreen: View {
         let seq = post.seq
         // Та же реакция ещё раз — снять.
         let choice = post.myReaction == emoji ? nil : emoji
-        Task {
-            _ = try? await Background.run {
-                try messenger.reactToChannelPost(channelId: id, seq: seq, emoji: choice, nowMillis: CoreStore.nowMillis)
-            }
-            await reload()
+        // На экране — сразу; сервер подтвердит перечитыванием.
+        let before = posts
+        if let index = posts.firstIndex(where: { $0.seq == seq }) {
+            withAnimation(.snappy(duration: 0.25)) { posts[index] = Self.reacted(posts[index], choice) }
         }
+        Task {
+            do {
+                _ = try await Background.run {
+                    try messenger.reactToChannelPost(channelId: id, seq: seq, emoji: choice, nowMillis: CoreStore.nowMillis)
+                }
+                await reload()
+            } catch {
+                withAnimation(.snappy(duration: 0.25)) { posts = before }
+                message = L10n.t("Реакция не ушла. Проверьте связь.", "The reaction didn't go through. Check the connection.",
+                                 "La reazione non è stata inviata. Controlla la connessione.")
+            }
+        }
+    }
+
+    /// Запись с новой своей реакцией (или без неё) — счётчики тоже.
+    static func reacted(_ post: FfiChannelPost, _ emoji: String?) -> FfiChannelPost {
+        var post = post
+        var reactions = post.reactions
+        if let old = post.myReaction, let index = reactions.firstIndex(where: { $0.emoji == old }) {
+            if reactions[index].count <= 1 {
+                reactions.remove(at: index)
+            } else {
+                reactions[index].count -= 1
+            }
+        }
+        if let emoji {
+            if let index = reactions.firstIndex(where: { $0.emoji == emoji }) {
+                reactions[index].count += 1
+            } else {
+                reactions.append(FfiChannelReaction(emoji: emoji, count: 1))
+            }
+        }
+        post.reactions = reactions
+        post.myReaction = emoji
+        return post
     }
 }
 
+/// Закреплённая запись — полоской над лентой.
+struct PinnedStrip: View {
+    let post: FfiChannelPost
+    let onTap: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            HStack(spacing: 10) {
+                RoundedRectangle(cornerRadius: 1.5).fill(GasAppColor.accent).frame(width: 3, height: 32)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L10n.t("Закреплённая запись", "Pinned post", "Post fissato"))
+                        .font(GasFont.text(12, .bold)).foregroundStyle(GasAppColor.accent)
+                    Text(post.text.isEmpty ? L10n.t("Фото", "Photo", "Foto") : post.text)
+                        .font(GasFont.text(14)).foregroundStyle(GasAppColor.textSecondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "pin.fill").font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(GasAppColor.textTertiary)
+                    .rotationEffect(.degrees(45))
+            }
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            .frame(maxWidth: .infinity)
+            .background(GasAppColor.bgRaised)
+            .overlay(alignment: .bottom) { Rectangle().fill(GasAppColor.line.opacity(0.5)).frame(height: 0.5) }
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Запись канала: шапка канала, медиа, текст, реакции, а внизу справа —
+/// «изм.», просмотры и время, как в Telegram. Дата — у разделителя дня.
 struct ChannelPostView: View {
     let channelId: String
     let post: FfiChannelPost
+    let channel: FfiChannel?
+    let title: String
     let pinned: Bool
+    let highlighted: Bool
     let onReact: (String?) -> Void
+    @State private var picking = false
 
-    init(channelId: String, post: FfiChannelPost, pinned: Bool, onReact: @escaping (String?) -> Void) {
+    init(channelId: String, post: FfiChannelPost, channel: FfiChannel?, title: String, pinned: Bool,
+         highlighted: Bool = false, onReact: @escaping (String?) -> Void) {
         self.channelId = channelId
         self.post = post
+        self.channel = channel
+        self.title = title
         self.pinned = pinned
+        self.highlighted = highlighted
         self.onReact = onReact
     }
 
+    private var date: Date { Date(timeIntervalSince1970: TimeInterval(post.createdAtMillis) / 1000) }
+    private var images: [FfiChannelAttachment] { post.attachments.filter { $0.kind == .image } }
+    private var files: [FfiChannelAttachment] { post.attachments.filter { $0.kind != .image } }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if pinned {
-                Label(L10n.t("Закреплено", "Pinned", "Fissato"), systemImage: "pin.fill")
-                    .font(GasFont.text(12, .semibold)).foregroundStyle(GasAppColor.accent)
+        VStack(alignment: .leading, spacing: 0) {
+            header
+                .padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 10)
+            if !images.isEmpty {
+                ChannelGallery(channelId: channelId, images: images)
+                    .padding(.horizontal, 6)
+                    .padding(.bottom, post.text.isEmpty ? 4 : 10)
             }
-            ForEach(Array(post.attachments.enumerated()), id: \.offset) { _, attachment in
-                ChannelMediaView(channelId: channelId, attachment: attachment)
+            ForEach(Array(files.enumerated()), id: \.offset) { _, file in
+                ChannelMediaView(channelId: channelId, attachment: file)
+                    .padding(.horizontal, 14).padding(.bottom, 8)
             }
             if !post.text.isEmpty {
-                Text(LinkText.attributed(post.text, link: GasAppColor.accent)).font(GasFont.text(16)).foregroundStyle(GasAppColor.textPrimary)
+                Text(LinkText.attributed(post.text, link: GasAppColor.accent))
+                    .font(GasFont.text(16))
+                    .lineSpacing(3)
+                    .foregroundStyle(GasAppColor.textPrimary)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14)
             }
-            HStack(spacing: 6) {
-                ForEach(post.reactions, id: \.emoji) { reaction in
-                    Button { onReact(reaction.emoji) } label: {
-                        Text("\(reaction.emoji) \(reaction.count)").font(GasFont.text(13))
-                            .padding(.horizontal, 8).padding(.vertical, 3)
-                            .background(Capsule().fill(post.myReaction == reaction.emoji ? GasAppColor.accentDim : GasAppColor.bgHover))
+            footer
+                .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 10)
+            if picking {
+                picker
+                    .padding(.horizontal, 10).padding(.bottom, 10)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(highlighted ? GasAppColor.bgHover : GasAppColor.bgCard)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(highlighted ? GasAppColor.accent.opacity(0.7) : GasAppColor.line.opacity(0.35), lineWidth: 1)
+        )
+        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .animation(.snappy(duration: 0.25), value: picking)
+        .animation(.easeOut(duration: 0.3), value: highlighted)
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            if let channel {
+                ChannelAvatar(channel: channel, size: 34)
+            } else {
+                Avatar(name: title, size: 34)
+            }
+            Text(channel?.title ?? title)
+                .font(GasFont.text(15, .bold))
+                .foregroundStyle(GasAppColor.textPrimary)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+            if pinned {
+                Image(systemName: "pin.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .rotationEffect(.degrees(45))
+                    .foregroundStyle(GasAppColor.accent)
+                    .accessibilityLabel(L10n.t("Закреплено", "Pinned", "Fissato"))
+            }
+        }
+    }
+
+    private var footer: some View {
+        HStack(alignment: .center, spacing: 6) {
+            // Реакции — в ряд, не помещаются — прокрутка вбок.
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(post.reactions, id: \.emoji) { reaction in
+                        let mine = post.myReaction == reaction.emoji
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            onReact(reaction.emoji)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(reaction.emoji).font(.system(size: 15))
+                                Text(Self.compact(reaction.count))
+                                    .font(GasFont.text(13, .semibold))
+                                    .foregroundStyle(mine ? GasAppColor.accent : GasAppColor.textSecondary)
+                                    .contentTransition(.numericText())
+                            }
+                            .padding(.horizontal, 9).padding(.vertical, 5)
+                            .background(Capsule().fill(mine ? GasAppColor.accentDim : GasAppColor.bgRaised))
+                            .overlay(Capsule().strokeBorder(mine ? GasAppColor.accent.opacity(0.8) : .clear, lineWidth: 1))
+                        }
+                        .buttonStyle(PressScale())
                     }
-                }
-                Menu {
-                    ForEach(channelReactions(), id: \.self) { emoji in
-                        Button(emoji) { onReact(emoji) }
+                    Button { picking.toggle() } label: {
+                        Image(systemName: picking ? "xmark" : "face.smiling")
+                            .font(.system(size: picking ? 12 : 16, weight: .semibold))
+                            .foregroundStyle(GasAppColor.textTertiary)
+                            .frame(width: 32, height: 28)
+                            .background(Capsule().fill(GasAppColor.bgRaised))
                     }
-                } label: {
-                    Image(systemName: "face.smiling").foregroundStyle(GasAppColor.textTertiary)
+                    .buttonStyle(PressScale())
+                    .accessibilityLabel(L10n.t("Реакция", "React", "Reagisci"))
                 }
-                Spacer()
-                Label("\(post.views)", systemImage: "eye").font(GasFont.text(12)).foregroundStyle(GasAppColor.textTertiary)
-                Text(formatChatTime(post.createdAtMillis)).font(GasFont.text(12)).foregroundStyle(GasAppColor.textTertiary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 5) {
                 if post.editedAtMillis != nil {
-                    Text(L10n.t("изм.", "edited", "modificato")).font(GasFont.text(12)).foregroundStyle(GasAppColor.textTertiary)
+                    Text(L10n.t("изм.", "edited", "modificato"))
+                }
+                Image(systemName: "eye.fill").font(.system(size: 10))
+                Text(Self.compact(post.views))
+                Text("·")
+                Text(date.formatted(date: .omitted, time: .shortened))
+            }
+            .font(GasFont.text(12, .medium))
+            .foregroundStyle(GasAppColor.textTertiary)
+            .lineLimit(1)
+            .fixedSize()
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(L10n.t("Просмотров: \(post.views), \(date.formatted(date: .omitted, time: .shortened))",
+                                       "\(post.views) views, \(date.formatted(date: .omitted, time: .shortened))",
+                                       "\(post.views) visualizzazioni, \(date.formatted(date: .omitted, time: .shortened))"))
+        }
+    }
+
+    /// Выбор реакции — рядом под записью, а не системным списком.
+    private var picker: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                ForEach(channelReactions(), id: \.self) { emoji in
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        picking = false
+                        onReact(emoji)
+                    } label: {
+                        Text(emoji).font(.system(size: 24))
+                            .frame(width: 42, height: 42)
+                            .background(Circle().fill(post.myReaction == emoji ? GasAppColor.accentDim : .clear))
+                    }
+                    .buttonStyle(PressScale())
+                }
+            }
+            .padding(.horizontal, 6).padding(.vertical, 2)
+        }
+        .background(Capsule().fill(GasAppColor.bgRaised))
+    }
+
+    /// 1234 → «1,2K»: просмотры не распирают строку.
+    static func compact(_ value: UInt64) -> String {
+        Int(clamping: value).formatted(.number.notation(.compactName))
+    }
+}
+
+/// Фото записи: одно — во всю ширину, несколько — сеткой квадратов.
+struct ChannelGallery: View {
+    let channelId: String
+    let images: [FfiChannelAttachment]
+
+    var body: some View {
+        if images.count == 1, let only = images.first {
+            ChannelMediaView(channelId: channelId, attachment: only)
+        } else {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 4), GridItem(.flexible(), spacing: 4)], spacing: 4) {
+                ForEach(Array(images.enumerated()), id: \.offset) { _, image in
+                    Color.clear
+                        .aspectRatio(1, contentMode: .fit)
+                        .overlay { ChannelMediaView(channelId: channelId, attachment: image, fill: true) }
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
             }
         }
-        .padding(14)
-        .background(RoundedRectangle(cornerRadius: 16).fill(GasAppColor.bgCard))
     }
 }
 
 /// Медиа записи канала: качается и расшифровывается при показе, в памяти.
+/// Нажать — во весь экран.
 struct ChannelMediaView: View {
     let channelId: String
     let attachment: FfiChannelAttachment
+    var fill = false
     @State private var image: UIImage?
     @State private var failed = false
+    @State private var fullScreen = false
 
-    init(channelId: String, attachment: FfiChannelAttachment) {
+    init(channelId: String, attachment: FfiChannelAttachment, fill: Bool = false) {
         self.channelId = channelId
         self.attachment = attachment
+        self.fill = fill
     }
 
     var body: some View {
         Group {
             if let image {
-                Image(uiImage: image).resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius: 12))
+                Button { fullScreen = true } label: {
+                    if fill {
+                        Image(uiImage: image).resizable().scaledToFill()
+                    } else {
+                        Image(uiImage: image).resizable().scaledToFit()
+                            .frame(maxWidth: .infinity, maxHeight: 460)
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                }
+                .buttonStyle(.plain)
+                .transition(.opacity)
             } else if failed || attachment.kind != .image {
-                Label(attachment.name ?? L10n.t("Вложение", "Attachment", "Allegato"), systemImage: "doc.fill")
-                    .foregroundStyle(GasAppColor.textSecondary)
+                HStack(spacing: 10) {
+                    Image(systemName: failed && attachment.kind == .image ? "photo.badge.exclamationmark" : "doc.fill")
+                        .font(.system(size: 18))
+                        .foregroundStyle(GasAppColor.accentOn)
+                        .frame(width: 38, height: 38)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(GasAppColor.accent))
+                    Text(attachment.name ?? L10n.t("Вложение", "Attachment", "Allegato"))
+                        .font(GasFont.text(14, .semibold))
+                        .foregroundStyle(GasAppColor.textSecondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                }
             } else {
-                ProgressView().tint(GasAppColor.accent).frame(height: 120)
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(GasAppColor.bgRaised)
+                    .frame(height: fill ? nil : 200)
+                    .overlay(ProgressView().tint(GasAppColor.accent))
             }
+        }
+        .animation(.easeOut(duration: 0.2), value: image != nil)
+        .fullScreenCover(isPresented: $fullScreen) {
+            ZStack(alignment: .topTrailing) {
+                Color.black.ignoresSafeArea()
+                if let image {
+                    Image(uiImage: image).resizable().scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                Button { fullScreen = false } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .background(Circle().fill(.white.opacity(0.18)))
+                }
+                .padding(16)
+                .accessibilityLabel(L10n.t("Закрыть", "Close", "Chiudi"))
+            }
+            .onTapGesture { fullScreen = false }
         }
         .task {
             guard attachment.kind == .image else { return }

@@ -684,6 +684,7 @@ No GasApp yet? The link shows where to get it.</string>
     <string name="delivery_delivered">Delivered</string>
     <string name="delivery_read">Read</string>
     <string name="delivery_failed">Not sent</string>
+    <string name="message_retry">Retry sending</string>
     <string name="onboarding_stage_keys">Encryption keys on this phone</string>
     <string name="onboarding_stage_tor">Connecting through Tor</string>
     <string name="onboarding_stage_register">Sending the code to your email</string>

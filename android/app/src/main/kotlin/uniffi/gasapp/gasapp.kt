@@ -1180,6 +1180,12 @@ internal open class UniffiVTableCallbackInterfaceHttpTransport(
 
 
 
+
+
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -1415,6 +1421,8 @@ fun uniffi_gasapp_checksum_method_messenger_finish_device_link(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_flush_acknowledgements(
 ): Short
+fun uniffi_gasapp_checksum_method_messenger_flush_outbox(
+): Short
 fun uniffi_gasapp_checksum_method_messenger_follow_default_disappearing_timer(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_forget_backup_chain(
@@ -1495,6 +1503,8 @@ fun uniffi_gasapp_checksum_method_messenger_publish_channel_post(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_purge_expired(
 ): Short
+fun uniffi_gasapp_checksum_method_messenger_queue_message(
+): Short
 fun uniffi_gasapp_checksum_method_messenger_react_to_channel_post(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_receive_messages(
@@ -1530,6 +1540,8 @@ fun uniffi_gasapp_checksum_method_messenger_request_channel_join(
 fun uniffi_gasapp_checksum_method_messenger_request_email_code(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_restore_backup(
+): Short
+fun uniffi_gasapp_checksum_method_messenger_retry_message(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_revoke_channel_invite(
 ): Short
@@ -1833,6 +1845,8 @@ fun uniffi_gasapp_fn_method_messenger_finish_device_link(`ptr`: Pointer,`nowMill
 ): RustBuffer.ByValue
 fun uniffi_gasapp_fn_method_messenger_flush_acknowledgements(`ptr`: Pointer,`deviceId`: RustBuffer.ByValue,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
+fun uniffi_gasapp_fn_method_messenger_flush_outbox(`ptr`: Pointer,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_gasapp_fn_method_messenger_follow_default_disappearing_timer(`ptr`: Pointer,`peerUsername`: RustBuffer.ByValue,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_gasapp_fn_method_messenger_forget_backup_chain(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
@@ -1913,6 +1927,8 @@ fun uniffi_gasapp_fn_method_messenger_publish_channel_post(`ptr`: Pointer,`chann
 ): RustBuffer.ByValue
 fun uniffi_gasapp_fn_method_messenger_purge_expired(`ptr`: Pointer,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): Int
+fun uniffi_gasapp_fn_method_messenger_queue_message(`ptr`: Pointer,`peerUsername`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,`replyTo`: RustBuffer.ByValue,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_gasapp_fn_method_messenger_react_to_channel_post(`ptr`: Pointer,`channelId`: RustBuffer.ByValue,`seq`: Long,`emoji`: RustBuffer.ByValue,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_gasapp_fn_method_messenger_receive_messages(`ptr`: Pointer,`deviceId`: RustBuffer.ByValue,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -1949,6 +1965,8 @@ fun uniffi_gasapp_fn_method_messenger_request_email_code(`ptr`: Pointer,`email`:
 ): Unit
 fun uniffi_gasapp_fn_method_messenger_restore_backup(`ptr`: Pointer,`recoveryKey`: RustBuffer.ByValue,`links`: RustBuffer.ByValue,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_gasapp_fn_method_messenger_retry_message(`ptr`: Pointer,`messageId`: RustBuffer.ByValue,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): Byte
 fun uniffi_gasapp_fn_method_messenger_revoke_channel_invite(`ptr`: Pointer,`channelId`: RustBuffer.ByValue,`link`: RustBuffer.ByValue,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_gasapp_fn_method_messenger_run_post_send(`ptr`: Pointer,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -2595,6 +2613,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_gasapp_checksum_method_messenger_flush_acknowledgements() != 6474.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_gasapp_checksum_method_messenger_flush_outbox() != 6639.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_gasapp_checksum_method_messenger_follow_default_disappearing_timer() != 25832.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2715,6 +2736,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_gasapp_checksum_method_messenger_purge_expired() != 55076.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_gasapp_checksum_method_messenger_queue_message() != 44966.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_gasapp_checksum_method_messenger_react_to_channel_post() != 8778.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2767,6 +2791,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_method_messenger_restore_backup() != 45011.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_gasapp_checksum_method_messenger_retry_message() != 44557.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_method_messenger_revoke_channel_invite() != 8170.toShort()) {
@@ -4507,6 +4534,19 @@ public interface MessengerInterface {
     fun `flushAcknowledgements`(`deviceId`: kotlin.String, `nowMillis`: kotlin.Long)
     
     /**
+     * Доставляет очередь отправки по порядку написания. Отправка
+     * человека: фоновая работа уступает ей замок ядра.
+     *
+     * Нет сети — `offline`, сообщения остаются «отправляется» и уходят
+     * при следующем вызове. Не ушедшее за пять минут — «не отправлено».
+     *
+     * # Errors
+     *
+     * [`FfiError::Core`] — очередь не прочиталась.
+     */
+    fun `flushOutbox`(`nowMillis`: kotlin.Long): FfiOutboxReport
+    
+    /**
      * Чат снова следует общему таймеру. Сетевой вызов: собеседник узнаёт
      * срок сразу.
      *
@@ -4955,6 +4995,20 @@ public interface MessengerInterface {
     fun `purgeExpired`(`nowMillis`: kotlin.Long): kotlin.UInt
     
     /**
+     * Ставит текст в очередь отправки: в переписке сразу, «отправляется»,
+     * без сети и без замка ядра. Доставка — [`Messenger::flush_outbox`].
+     *
+     * `None` — чат с собеседником ещё не заведён (первое сообщение):
+     * тогда отправлять прямо, `send_message`.
+     *
+     * # Errors
+     *
+     * [`FfiError::InvalidArgument`] — идентификатор ответа не разобран;
+     * [`FfiError::Core`] — запись не удалась.
+     */
+    fun `queueMessage`(`peerUsername`: kotlin.String, `text`: kotlin.String, `replyTo`: kotlin.String?, `nowMillis`: kotlin.Long): kotlin.String?
+    
+    /**
      * Ставит, меняет либо (с `None`) снимает свою реакцию на запись.
      * Сетевой вызов, без подписи устройства.
      *
@@ -5200,6 +5254,17 @@ public interface MessengerInterface {
      * ключ не тот.
      */
     fun `restoreBackup`(`recoveryKey`: kotlin.String, `links`: List<kotlin.ByteArray>, `nowMillis`: kotlin.Long): FfiRestore
+    
+    /**
+     * «Повторить» у не ушедшего текста: снова в очередь тем же
+     * сообщением. Затем — [`Messenger::flush_outbox`].
+     *
+     * # Errors
+     *
+     * [`FfiError::InvalidArgument`] — идентификатор не разобран;
+     * [`FfiError::Core`] — запись не удалась.
+     */
+    fun `retryMessage`(`messageId`: kotlin.String, `nowMillis`: kotlin.Long): kotlin.Boolean
     
     /**
      * Отзывает ссылку-приглашение. Сетевой вызов.
@@ -7376,6 +7441,30 @@ open class Messenger: Disposable, AutoCloseable, MessengerInterface
 
     
     /**
+     * Доставляет очередь отправки по порядку написания. Отправка
+     * человека: фоновая работа уступает ей замок ядра.
+     *
+     * Нет сети — `offline`, сообщения остаются «отправляется» и уходят
+     * при следующем вызове. Не ушедшее за пять минут — «не отправлено».
+     *
+     * # Errors
+     *
+     * [`FfiError::Core`] — очередь не прочиталась.
+     */
+    @Throws(FfiException::class)override fun `flushOutbox`(`nowMillis`: kotlin.Long): FfiOutboxReport {
+            return FfiConverterTypeFfiOutboxReport.lift(
+    callWithPointer {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_method_messenger_flush_outbox(
+        it, FfiConverterLong.lower(`nowMillis`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Чат снова следует общему таймеру. Сетевой вызов: собеседник узнаёт
      * срок сразу.
      *
@@ -8254,6 +8343,31 @@ open class Messenger: Disposable, AutoCloseable, MessengerInterface
 
     
     /**
+     * Ставит текст в очередь отправки: в переписке сразу, «отправляется»,
+     * без сети и без замка ядра. Доставка — [`Messenger::flush_outbox`].
+     *
+     * `None` — чат с собеседником ещё не заведён (первое сообщение):
+     * тогда отправлять прямо, `send_message`.
+     *
+     * # Errors
+     *
+     * [`FfiError::InvalidArgument`] — идентификатор ответа не разобран;
+     * [`FfiError::Core`] — запись не удалась.
+     */
+    @Throws(FfiException::class)override fun `queueMessage`(`peerUsername`: kotlin.String, `text`: kotlin.String, `replyTo`: kotlin.String?, `nowMillis`: kotlin.Long): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    callWithPointer {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_method_messenger_queue_message(
+        it, FfiConverterString.lower(`peerUsername`),FfiConverterString.lower(`text`),FfiConverterOptionalString.lower(`replyTo`),FfiConverterLong.lower(`nowMillis`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Ставит, меняет либо (с `None`) снимает свою реакцию на запись.
      * Сетевой вызов, без подписи устройства.
      *
@@ -8683,6 +8797,28 @@ open class Messenger: Disposable, AutoCloseable, MessengerInterface
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.INSTANCE.uniffi_gasapp_fn_method_messenger_restore_backup(
         it, FfiConverterString.lower(`recoveryKey`),FfiConverterSequenceByteArray.lower(`links`),FfiConverterLong.lower(`nowMillis`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * «Повторить» у не ушедшего текста: снова в очередь тем же
+     * сообщением. Затем — [`Messenger::flush_outbox`].
+     *
+     * # Errors
+     *
+     * [`FfiError::InvalidArgument`] — идентификатор не разобран;
+     * [`FfiError::Core`] — запись не удалась.
+     */
+    @Throws(FfiException::class)override fun `retryMessage`(`messageId`: kotlin.String, `nowMillis`: kotlin.Long): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithPointer {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_method_messenger_retry_message(
+        it, FfiConverterString.lower(`messageId`),FfiConverterLong.lower(`nowMillis`),_status)
 }
     }
     )
@@ -11711,6 +11847,61 @@ public object FfiConverterTypeFfiMessageButton: FfiConverterRustBuffer<FfiMessag
             FfiConverterString.write(value.`label`, buf)
             FfiConverterBoolean.write(value.`isLink`, buf)
             FfiConverterBoolean.write(value.`isWebApp`, buf)
+    }
+}
+
+
+
+/**
+ * Итог прохода по очереди отправки ([`Messenger::flush_outbox`]).
+ */
+data class FfiOutboxReport (
+    /**
+     * Доставлено.
+     */
+    var `sent`: kotlin.UInt, 
+    /**
+     * Стало «не отправлено».
+     */
+    var `failed`: kotlin.UInt, 
+    /**
+     * Осталось в очереди.
+     */
+    var `remaining`: kotlin.UInt, 
+    /**
+     * Остановились из-за сети: повторить, когда она появится.
+     */
+    var `offline`: kotlin.Boolean
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiOutboxReport: FfiConverterRustBuffer<FfiOutboxReport> {
+    override fun read(buf: ByteBuffer): FfiOutboxReport {
+        return FfiOutboxReport(
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiOutboxReport) = (
+            FfiConverterUInt.allocationSize(value.`sent`) +
+            FfiConverterUInt.allocationSize(value.`failed`) +
+            FfiConverterUInt.allocationSize(value.`remaining`) +
+            FfiConverterBoolean.allocationSize(value.`offline`)
+    )
+
+    override fun write(value: FfiOutboxReport, buf: ByteBuffer) {
+            FfiConverterUInt.write(value.`sent`, buf)
+            FfiConverterUInt.write(value.`failed`, buf)
+            FfiConverterUInt.write(value.`remaining`, buf)
+            FfiConverterBoolean.write(value.`offline`, buf)
     }
 }
 

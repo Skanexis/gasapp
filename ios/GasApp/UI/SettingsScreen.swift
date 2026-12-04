@@ -54,6 +54,7 @@ struct SettingsScreen: View {
     @State private var photoMenu = false
     @State private var pickingPhoto = false
     @State private var savingPhoto = false
+    @State private var showProfile = false
 
     /// 🔐 Действия только для владельца (аудит 2026-10-02, A-3; как
     /// `Reauth.require` на Android): включать защиту можно сразу,
@@ -168,31 +169,30 @@ struct SettingsScreen: View {
                         .font(GasFont.display(24))
                         .foregroundStyle(GasAppColor.textPrimary)
                     if premium {
-                        Label(L10n.t("Премиум", "Premium", "Premium"), systemImage: "crown.fill")
-                            .font(GasFont.text(13, .bold))
-                            .foregroundStyle(GasAppColor.accent)
-                            .padding(.horizontal, 12).padding(.vertical, 5)
-                            .background(Capsule().fill(GasAppColor.accent.opacity(0.14)))
+                        PremiumBadge()
+                            .transition(.scale(scale: 0.8).combined(with: .opacity))
                     }
+                    // Плитки, а не ссылка списка: у NavigationLink в строке
+                    // Form система дорисовывала стрелку снаружи кнопки, а
+                    // «Il mio link e QR» переносилось на две строки.
                     HStack(spacing: 10) {
-                        NavigationLink { ProfileSheet(username: username) } label: {
-                            Label(L10n.t("Моя ссылка и QR", "My link and QR", "Il mio link e QR"), systemImage: "qrcode")
-                                .font(GasFont.text(15, .semibold))
-                                .frame(maxWidth: .infinity).padding(.vertical, 11)
-                                .background(RoundedRectangle(cornerRadius: 14).fill(GasAppColor.bgRaised))
+                        Button { showProfile = true } label: {
+                            ActionTile(icon: "qrcode",
+                                       title: L10n.t("Ссылка и QR", "Link & QR", "Link e QR"))
                         }
-                        Button { model.lock() } label: {
-                            Label(L10n.t("Заблокировать", "Lock", "Blocca"), systemImage: "lock.fill")
-                                .font(GasFont.text(15, .semibold))
-                                .frame(maxWidth: .infinity).padding(.vertical, 11)
-                                .background(RoundedRectangle(cornerRadius: 14).fill(GasAppColor.bgRaised))
+                        Button {
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            model.lock()
+                        } label: {
+                            ActionTile(icon: "lock.fill", title: L10n.t("Заблокировать", "Lock", "Blocca"))
                         }
                     }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(GasAppColor.accent)
+                    .buttonStyle(PressScale())
+                    .padding(.top, 4)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)
+                .animation(.spring(response: 0.35, dampingFraction: 0.8), value: premium)
             }
             .listRowBackground(GasAppColor.bgCard)
 
@@ -435,6 +435,7 @@ struct SettingsScreen: View {
         .scrollContentBackground(.hidden)
         .background(GasAppColor.bgBase.ignoresSafeArea())
         .navigationTitle(L10n.t("Настройки", "Settings", "Impostazioni"))
+        .navigationDestination(isPresented: $showProfile) { ProfileSheet(username: username) }
         .confirmationDialog(L10n.t("Удалить аккаунт навсегда?", "Delete the account forever?", "Eliminare l’account per sempre?"),
                             isPresented: $confirmDelete, titleVisibility: .visible) {
             Button(L10n.t("Удалить", "Delete", "Elimina"), role: .destructive) { deleteAccount() }

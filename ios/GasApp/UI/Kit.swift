@@ -258,6 +258,92 @@ extension View {
             .toolbarBackground(GasAppColor.bgBase, for: .navigationBar)
             .toolbarColorScheme(.dark, for: .navigationBar)
     }
+
+    /// Вложенный экран, где главное — содержимое (переписка, канал, новый
+    /// чат): компактный заголовок и без нижней панели вкладок. Прежде
+    /// панель висела и здесь — над полем ввода, поверх QR-кода, — а большой
+    /// заголовок списка наезжал на кнопку «назад».
+    func gasPushed() -> some View {
+        self
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.hidden, for: .tabBar)
+    }
+}
+
+/// Знак премиума: золотой жетон с короной.
+///
+/// `.pill` — с подписью, под именем в профиле; `.mark` — одна корона в
+/// кружке, рядом с именем в списках. Один вид везде — тот же золотой
+/// градиент и кромка, что у главной кнопки (`GoldButtonStyle`).
+struct PremiumBadge: View {
+    enum Style { case pill, mark }
+    var style: Style = .pill
+
+    private static let gold = LinearGradient(
+        colors: [Color(hex: 0xFFE58A), GasAppColor.accent, GasAppColor.accentPressed],
+        startPoint: .topLeading, endPoint: .bottomTrailing)
+
+    var body: some View {
+        switch style {
+        case .pill:
+            HStack(spacing: 6) {
+                Image(systemName: "crown.fill")
+                    .font(.system(size: 11, weight: .heavy))
+                Text(L10n.t("Премиум", "Premium", "Premium"))
+                    .font(GasFont.text(13, .bold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(GasAppColor.accentOn)
+            .padding(.leading, 10).padding(.trailing, 12).padding(.vertical, 5)
+            .background(Capsule().fill(Self.gold))
+            .overlay(Capsule().strokeBorder(GasAppColor.accentEdge.opacity(0.55), lineWidth: 1))
+            .shadow(color: GasAppColor.accent.opacity(0.35), radius: 8, y: 2)
+            .accessibilityElement(children: .combine)
+        case .mark:
+            Image(systemName: "crown.fill")
+                .font(.system(size: 8, weight: .heavy))
+                .foregroundStyle(GasAppColor.accentOn)
+                .frame(width: 16, height: 16)
+                .background(Circle().fill(Self.gold))
+                .accessibilityLabel(L10n.t("Премиум", "Premium", "Premium"))
+        }
+    }
+}
+
+/// Нажатие — лёгкое сжатие, без системной подсветки строки списка.
+struct PressScale: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+            .opacity(configuration.isPressed ? 0.85 : 1)
+            .animation(.spring(response: 0.25, dampingFraction: 0.7), value: configuration.isPressed)
+    }
+}
+
+/// Плитка действия в карточке профиля: значок над подписью, подпись в одну
+/// строку (длинная — мельче, а не переносом).
+struct ActionTile: View {
+    let icon: String
+    let title: String
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.system(size: 18, weight: .semibold))
+                .frame(height: 22)
+            Text(title)
+                .font(GasFont.text(13, .semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+        .foregroundStyle(GasAppColor.accent)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 12)
+        .padding(.horizontal, 6)
+        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(GasAppColor.bgRaised))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(GasAppColor.line.opacity(0.6), lineWidth: 1))
+        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
 }
 
 /// Пустой верхний список (чаты, каналы) — как на Android: карточка ночного

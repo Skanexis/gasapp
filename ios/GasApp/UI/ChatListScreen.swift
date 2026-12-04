@@ -51,13 +51,20 @@ struct ChatListScreen: View {
             List {
                 if !rows.isEmpty {
                     // Все чаты или только с новым — как в Telegram.
-                    Picker("", selection: $onlyUnread) {
-                        Text(L10n.t("Все", "All", "Tutte")).tag(false)
-                        Text(unreadChats > 0
-                             ? L10n.t("Непрочитанные · \(unreadChats)", "Unread · \(unreadChats)", "Non lette · \(unreadChats)")
-                             : L10n.t("Непрочитанные", "Unread", "Non lette")).tag(true)
+                    // Чипы, а не системный серый переключатель: выбранный —
+                    // золотом, число непрочитанных — прямо на чипе.
+                    HStack(spacing: 8) {
+                        FilterChip(title: L10n.t("Все", "All", "Tutte"), count: nil, selected: !onlyUnread) {
+                            onlyUnread = false
+                        }
+                        FilterChip(title: L10n.t("Непрочитанные", "Unread", "Non lette"),
+                                   count: unreadChats > 0 ? unreadChats : nil, selected: onlyUnread) {
+                            onlyUnread = true
+                        }
+                        Spacer(minLength: 0)
                     }
-                    .pickerStyle(.segmented)
+                    .animation(.snappy(duration: 0.2), value: onlyUnread)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
                     .listRowBackground(GasAppColor.bgBase)
                     .listRowSeparator(.hidden)
                 }
@@ -74,7 +81,14 @@ struct ChatListScreen: View {
                         .listRowSeparator(.hidden)
                 }
                 ForEach(shown) { row in
-                    NavigationLink(value: Route.chat(row)) { ChatRowView(row: row) }
+                    // Строка без системной стрелки справа: ссылка — под ней,
+                    // невидимая (стрелка отнимала место у времени и счётчика).
+                    ZStack {
+                        NavigationLink(value: Route.chat(row)) { EmptyView() }.opacity(0)
+                        ChatRowView(row: row)
+                    }
+                    // Разделитель — от текста, а не от края аватара.
+                    .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] + 64 }
                         .listRowBackground(row.pinnedAt > 0 ? GasAppColor.bgRaised.opacity(0.55) : GasAppColor.bgBase)
                         .listRowSeparatorTint(GasAppColor.line)
                         // Свайп вправо — прочитано и закрепить, влево — звук
@@ -362,6 +376,39 @@ func formatChatTime(_ millis: Int64) -> String {
     return Calendar.current.isDateInToday(date)
         ? date.formatted(date: .omitted, time: .shortened)
         : date.formatted(.dateTime.day().month(.abbreviated))
+}
+
+/// Чип фильтра списка: выбранный — золотой, с числом справа.
+struct FilterChip: View {
+    let title: String
+    let count: Int?
+    let selected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button {
+            UISelectionFeedbackGenerator().selectionChanged()
+            action()
+        } label: {
+            HStack(spacing: 6) {
+                Text(title).font(GasFont.text(14, .semibold)).lineLimit(1)
+                if let count {
+                    Text("\(count)")
+                        .font(GasFont.text(12, .bold))
+                        .padding(.horizontal, 6).padding(.vertical, 1)
+                        .background(Capsule().fill(selected ? GasAppColor.accentOn.opacity(0.18) : GasAppColor.accent))
+                        .foregroundStyle(selected ? GasAppColor.accentOn : GasAppColor.accentOn)
+                        .contentTransition(.numericText())
+                }
+            }
+            .foregroundStyle(selected ? GasAppColor.accentOn : GasAppColor.textSecondary)
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            .background(Capsule().fill(selected ? GasAppColor.accent : GasAppColor.bgRaised))
+            .overlay(Capsule().strokeBorder(selected ? .clear : GasAppColor.line.opacity(0.6), lineWidth: 1))
+        }
+        .buttonStyle(PressScale())
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
 }
 
 struct ChatRowView: View {

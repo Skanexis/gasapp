@@ -233,8 +233,13 @@ impl<T: Transport> Client<T> {
     /// [`gasapp_types::GasAppError::Storage`] — запись не удалась.
     pub fn fail_stale_sends(&self, now: Timestamp) -> Result<usize> {
         const STALE_MILLIS: i64 = 5 * 60 * 1000;
+        // Текст стоит в очереди отправки и уходит сам, как только есть
+        // сеть (`flush_outbox`); не ушёл за пять минут — «не отправлено»,
+        // с повтором по нажатию (`retry_message`).
+        const STALE_TEXT_MILLIS: i64 = 5 * 60 * 1000;
         self.storage.fail_stale_sends(
             Timestamp::from_millis(now.as_millis().saturating_sub(STALE_MILLIS)),
+            Timestamp::from_millis(now.as_millis().saturating_sub(STALE_TEXT_MILLIS)),
             now,
         )
     }

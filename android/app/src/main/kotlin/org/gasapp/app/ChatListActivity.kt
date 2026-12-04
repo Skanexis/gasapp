@@ -362,6 +362,9 @@ class ChatListActivity : AppCompatActivity() {
                     }
                     if (fetched) {
                         NotificationHub.fetched(startedAt)
+                        // Сервер отвечает — очередь отправки в путь (в том
+                        // числе неотправленное с прошлого запуска).
+                        org.gasapp.app.core.Outbox.kick()
                         // Две галочки собеседнику — за принятое, в фоне.
                         lifecycleScope.launch(Dispatchers.IO) {
                             runCatching { Core.messenger().sendDeliveryReceipts(System.currentTimeMillis()) }

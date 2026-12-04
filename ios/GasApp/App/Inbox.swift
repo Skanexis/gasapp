@@ -57,6 +57,8 @@ final class Inbox {
     /// Каждый пустой опрос — подписанный запрос и чтение базы на
     /// сервере; втрое реже в затишье — втрое меньше такой работы.
     private static let slowInterval: Double = 20
+    /// Потолок паузы, пока сервер не отвечает.
+    private static let errorInterval: Double = 10
     private static let slowIntervalWithPush: Double = 45
     private var ceiling: Double {
         Push.shared.isRegistered ? Self.slowIntervalWithPush : Self.slowInterval
@@ -73,6 +75,8 @@ final class Inbox {
         if let messenger = try? CoreStore.shared.current() {
             Background.detach { _ = try? messenger.failStaleSends(nowMillis: CoreStore.nowMillis) }
         }
+        // Неотправленное с прошлого раза — в путь.
+        Outbox.shared.kick()
         loop = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
@@ -169,6 +173,8 @@ final class Inbox {
             network.requestSucceeded()
             failuresInRow = 0
             lastError = nil
+            // Сервер отвечает — очередь отправки в путь (если что-то ждёт).
+            Outbox.shared.kick()
             // Сеть есть — дошёл ли токен уведомлений до сервера.
             Push.shared.retryPending()
             // Новое уже сохранено и сейчас покажется; подтверждение сервера —
@@ -209,10 +215,11 @@ final class Inbox {
                 interval = Self.fastInterval
                 return
             }
-            // Сбой подряд — реже: прежде при недоступном сервере опрос шёл
-            // каждые четыре секунды без конца — и батарея, и сервер, которому
-            // и так плохо, получали поток повторов.
-            interval = min(Self.slowInterval, interval * 1.5)
+            // Через Tor сбой подряд — чаще всего перестройка цепочки, секунды.
+            // Первые попытки — быстро: «Нет связи» не должна висеть минуту,
+            // когда связь уже вернулась. Дальше — реже: при действительно
+            // недоступном сервере поток повторов не нужен ни батарее, ни ему.
+            interval = failuresInRow < 6 ? Self.chatInterval : min(Self.errorInterval, interval * 1.5)
             lastError = ClockCheck.off
                 ? L10n.t("Неверное время на телефоне", "Phone clock is wrong", "L’orologio del telefono è sbagliato")
                 : L10n.t("Нет связи с сервером", "No connection", "Nessuna connessione")
@@ -257,6 +264,12 @@ final class Inbox {
         if pushed.more { hurry() }
     }
 
+    /// Очередь отправки что-то доставила или пометила «не отправлено»:
+    /// экраны перечитывают, приём не торопится (он здесь ни при чём).
+    func outboxChanged() {
+        revision += 1
+    }
+
     /// Что-то поменялось локально (отправили, приняли запрос).
     func touch() {
         revision += 1
@@ -270,6 +283,7 @@ final class Inbox {
     /// есть — старая ошибка приёма больше не правда.
     func serverReachable() {
         failuresInRow = 0
+        Outbox.shared.kick()
         if lastError != nil {
             lastError = nil
             ConnectionStatus.shared.refresh()

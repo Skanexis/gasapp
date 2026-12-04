@@ -66,6 +66,7 @@ mod kt;
 mod linking;
 mod network;
 mod notify;
+mod outbox;
 mod pq;
 mod profile;
 mod requests;
@@ -93,6 +94,7 @@ pub use kt::{KtSelfCheck, KtVerdict};
 pub use linking::{LinkOffer, OwnDevice};
 pub use network::{SecurityReport, BACKUP_MAX_AGE_MILLIS, PROXY_SETTING};
 pub use notify::{new_notify_token, PushProvider, NOTIFY_TOKEN_LEN};
+pub use outbox::OutboxReport;
 use rand_core::{CryptoRng, RngCore};
 pub use signup::PendingRegistration;
 pub use timers::ChatTimer;
@@ -346,6 +348,8 @@ pub struct Client<T: Transport> {
     /// Квитанции доставки, ждущие отправки: чат → последнее принятое
     /// ([`Client::send_delivery_receipts`]).
     pending_deliveries: Mutex<HashMap<ChatId, MessageId>>,
+    /// Неудачные попытки доставки из очереди отправки (`client::outbox`).
+    outbox_attempts: Mutex<HashMap<MessageId, u32>>,
     /// Открытый ключ улик к жалобам, вшитый сборкой
     /// ([`Client::pin_report_evidence_key`]); `None` — сборка его не знает.
     evidence_pin: Mutex<Option<[u8; 32]>>,
@@ -392,6 +396,7 @@ impl<T: Transport> Client<T> {
             deferred_acks: Mutex::new(Vec::new()),
             post_send: Mutex::new(Vec::new()),
             pending_deliveries: Mutex::new(HashMap::new()),
+            outbox_attempts: Mutex::new(HashMap::new()),
             evidence_pin: Mutex::new(None),
             linking: linking::LinkState::default(),
         }
@@ -856,10 +861,40 @@ impl<T: Transport> Client<T> {
     ///
     /// [`GasAppError::Storage`] — ключи не прочитались.
     pub fn run_post_send<R: RngCore + CryptoRng>(&self, now: Timestamp, rng: &mut R) -> Result<()> {
-        let jobs = std::mem::take(&mut *self.post_send.lock().map_err(|_| GasAppError::Storage)?);
-        if jobs.is_empty() {
-            return Ok(());
-        }
+        while self.run_post_send_next(now, rng)? {}
+        Ok(())
+    }
+
+    /// Одно отложенное после отправки — чтобы замок ядра отпускался между
+    /// ними и следующая отправка не ждала все сразу (они ходят в сеть).
+    /// Возвращает, осталось ли ещё.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Storage`] — ключи не прочитались.
+    pub fn run_post_send_next<R: RngCore + CryptoRng>(
+        &self,
+        now: Timestamp,
+        rng: &mut R,
+    ) -> Result<bool> {
+        let (job, more) = {
+            let mut jobs = self.post_send.lock().map_err(|_| GasAppError::Storage)?;
+            if jobs.is_empty() {
+                return Ok(false);
+            }
+            let job = jobs.remove(0);
+            (job, !jobs.is_empty())
+        };
+        self.run_post_send_jobs(vec![job], now, rng)?;
+        Ok(more)
+    }
+
+    fn run_post_send_jobs<R: RngCore + CryptoRng>(
+        &self,
+        jobs: Vec<(PublicKeyBytes, String, Content)>,
+        now: Timestamp,
+        rng: &mut R,
+    ) -> Result<()> {
         let (identity, _) = self.load_identity()?;
         let own = self.own_account(&identity)?;
         for (peer_identity, peer_username, content) in jobs {
@@ -1035,18 +1070,25 @@ impl<T: Transport> Client<T> {
         // с proof-of-work и доставка через Tor, и сбой любого из них
         // прежде терял текст бесследно (он был только в поле ввода).
         // Теперь неудача оставляет его в переписке «не отправленным».
-        self.store_message(
-            &chat_id,
-            message_id,
-            text,
-            now,
-            true,
-            MessageStatus::Pending,
-        )?;
-        if let Some(target) = &reply_to {
-            self.storage.set_reply(&message_id, target)?;
+        //
+        // Уже записанное в этот чат (очередь отправки, `client::outbox`,
+        // либо известный чат в `send_message_with`) не трогается: иначе
+        // повтор из очереди поднимал бы переписку наверх списка временем
+        // доставки и закрывал бы её превью более новым входящим.
+        if early_chat != Some(&chat_id) {
+            self.store_message(
+                &chat_id,
+                message_id,
+                text,
+                now,
+                true,
+                MessageStatus::Pending,
+            )?;
+            if let Some(target) = &reply_to {
+                self.storage.set_reply(&message_id, target)?;
+            }
+            self.storage.touch_chat(&chat_id, Some(&message_id), now)?;
         }
-        self.storage.touch_chat(&chat_id, Some(&message_id), now)?;
 
         let delivered = self
             .peer_targets(&peer, &peer_identity, &peer_pq, &peer_kem, now)

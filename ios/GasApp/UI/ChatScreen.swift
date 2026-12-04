@@ -322,6 +322,7 @@ struct ChatScreen: View {
         .animation(.snappy(duration: 0.2), value: searching)
         .onChange(of: searchText) { _, text in findHits(text) }
         .gasScreen()
+        .gasPushed()
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -1068,6 +1069,23 @@ struct ChatScreen: View {
         }
         guard !message.text.isEmpty else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        // Записанное в базу — то же сообщение снова в очередь: у
+        // собеседника оно будет одно, без дубля.
+        if !message.id.hasPrefix("local-"), let messenger = try? CoreStore.shared.current() {
+            let id = message.id
+            toast = nil
+            if let index = messages.firstIndex(where: { $0.id == id }) {
+                withAnimation(.snappy(duration: 0.2)) { messages[index].status = .pending }
+            }
+            Task {
+                let queued = (try? await Background.run {
+                    try messenger.retryMessage(messageId: id, nowMillis: CoreStore.nowMillis)
+                }) ?? false
+                await refresh()
+                if queued { Outbox.shared.kick() }
+            }
+            return
+        }
         discard(message)
         send(text: message.text)
     }
@@ -1093,18 +1111,57 @@ struct ChatScreen: View {
     private func send(text: String) {
         guard let messenger = try? CoreStore.shared.current() else { return }
         toast = nil
+        let reply = replying?.id
+        if replying != nil { withAnimation(.snappy(duration: 0.2)) { replying = nil } }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        let peer = peerUsername
+        let now = CoreStore.nowMillis
+        // Заранее запрошенный discovery этой отправкой израсходован: для
+        // следующего сообщения — новый, как только начнут печатать. Прежде
+        // ограничение «раз в 15 секунд» оставляло второе сообщение без него,
+        // и оно ждало ещё один запрос через Tor (5 секунд — первое, 10 —
+        // остальные).
+        lastPrefetch = .distantPast
+        Task {
+            // ⚡ В очередь отправки: запись в базу — миллисекунды, без сети и
+            // без замка ядра. Сообщение уже не пропадёт — ни при выходе из
+            // чата, ни при выгрузке приложения; доставка — `Outbox`.
+            let queued = try? await Background.run {
+                try messenger.queueMessage(peerUsername: peer, text: text, replyTo: reply, nowMillis: now)
+            }
+            if let queued, let id = queued {
+                let startsDay = messages.last.map {
+                    !Calendar.current.isDate(Self.date(of: $0), inSameDayAs: Date(timeIntervalSince1970: TimeInterval(now) / 1000))
+                } ?? true
+                let row = MessageRow(id: id, text: text, timestamp: now, outgoing: true, status: .pending,
+                                     time: formatBubbleTime(now), startsDay: startsDay, replyTo: reply)
+                if !messages.contains(where: { $0.id == id }) {
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { messages.append(row) }
+                }
+                Outbox.shared.kick()
+                // Список чатов — сразу с этим сообщением. Приём не
+                // торопится: лишний запрос через Tor отправке ни к чему.
+                inbox.outboxChanged()
+                return
+            }
+            // Чата ещё нет (первое сообщение новому собеседнику) — прямо.
+            sendDirect(text: text, reply: reply)
+        }
+    }
+
+    /// Первое сообщение новому собеседнику: его ключ узнаётся из сети,
+    /// очереди без чата писать некуда.
+    private func sendDirect(text: String, reply: String?) {
+        guard let messenger = try? CoreStore.shared.current() else { return }
 
         // «Отправляется», а не «отправлено»: на сервер оно ещё не ушло.
         let now = CoreStore.nowMillis
         let startsDay = messages.last.map {
             !Calendar.current.isDate(Self.date(of: $0), inSameDayAs: Date(timeIntervalSince1970: TimeInterval(now) / 1000))
         } ?? true
-        let reply = replying?.id
-        if replying != nil { withAnimation(.snappy(duration: 0.2)) { replying = nil } }
         let local = MessageRow(id: "local-\(UUID().uuidString)", text: text, timestamp: now,
                                outgoing: true, status: .pending, time: formatBubbleTime(now), startsDay: startsDay,
                                replyTo: reply)
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
         withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { messages.append(local) }
         inFlight.append(local)
         let peer = peerUsername

@@ -10,21 +10,37 @@ struct ContactsScreen: View {
     @State private var contacts: [FfiContact] = []
     @State private var blocked: [FfiBlockedChat] = []
     @State private var showProfile = false
+    @State private var photos = PhotoStore.shared
 
     var body: some View {
         List {
             Section {
                 Button { showProfile = true } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: "qrcode").font(.system(size: 26)).foregroundStyle(GasAppColor.accent)
-                        VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 14) {
+                        ZStack(alignment: .bottomTrailing) {
+                            Avatar(name: username.isEmpty ? "?" : username, size: 52, image: photos.own)
+                            Image(systemName: "qrcode")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(GasAppColor.accentOn)
+                                .frame(width: 22, height: 22)
+                                .background(Circle().fill(GasAppColor.accent))
+                                .overlay(Circle().stroke(GasAppColor.bgCard, lineWidth: 2))
+                                .offset(x: 3, y: 3)
+                        }
+                        VStack(alignment: .leading, spacing: 3) {
                             Text(username.isEmpty ? "—" : "@\(username)")
                                 .font(GasFont.text(17, .bold)).foregroundStyle(GasAppColor.textPrimary)
                             Text(L10n.t("Моя ссылка и QR-код", "My link and QR code", "Il mio link e codice QR"))
                                 .font(GasFont.text(13)).foregroundStyle(GasAppColor.textTertiary)
                         }
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(GasAppColor.textQuaternary)
                     }
+                    .padding(.vertical, 4)
                 }
+                .buttonStyle(.plain)
             }
             .listRowBackground(GasAppColor.bgCard)
 
@@ -37,16 +53,27 @@ struct ContactsScreen: View {
                     NavigationLink {
                         ChatScreen(chatId: contact.chatId ?? "", peerUsername: contact.username ?? "", title: name)
                     } label: {
-                        HStack {
-                            Text(name).foregroundStyle(GasAppColor.textPrimary)
-                            Spacer()
-                            // 🔐 Зелёный — только у лично сверенных.
-                            if contact.verified {
-                                Image(systemName: "checkmark.seal.fill").foregroundStyle(GasAppColor.ok)
-                            } else if contact.keyChanged {
-                                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(GasAppColor.error)
+                        HStack(spacing: 12) {
+                            Avatar(name: name, size: 44, image: contact.chatId.flatMap { photos.chats[$0] })
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(name)
+                                    .font(GasFont.text(16, .semibold))
+                                    .foregroundStyle(GasAppColor.textPrimary)
+                                    .lineLimit(1)
+                                // 🔐 Зелёный — только у лично сверенных.
+                                if contact.verified {
+                                    Label(L10n.t("Сверен лично", "Verified in person", "Verificato di persona"), systemImage: "checkmark.seal.fill")
+                                        .font(GasFont.text(12, .medium)).foregroundStyle(GasAppColor.ok)
+                                } else if contact.keyChanged {
+                                    Label(L10n.t("Ключ сменился", "Key changed", "Chiave cambiata"), systemImage: "exclamationmark.triangle.fill")
+                                        .font(GasFont.text(12, .medium)).foregroundStyle(GasAppColor.error)
+                                } else {
+                                    Text(L10n.t("Не сверен", "Not verified", "Non verificato"))
+                                        .font(GasFont.text(12)).foregroundStyle(GasAppColor.textTertiary)
+                                }
                             }
                         }
+                        .padding(.vertical, 2)
                     }
                 }
             }
@@ -78,7 +105,7 @@ struct ContactsScreen: View {
             }
         }
         .sheet(isPresented: $showProfile) { NavigationStack { ProfileSheet(username: username) } }
-        .task { await reload() }
+        .task { await reload(); await photos.reloadChats() }
         .onChange(of: inbox.revision) { _, _ in Task { await reload() } }
     }
 

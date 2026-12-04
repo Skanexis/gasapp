@@ -729,6 +729,7 @@
     <string name="delivery_delivered">Доставлено</string>
     <string name="delivery_read">Прочитано</string>
     <string name="delivery_failed">Не отправлено</string>
+    <string name="message_retry">Повторить отправку</string>
     <string name="onboarding_stage_keys">Ключи шифрования на этом телефоне</string>
     <string name="onboarding_stage_tor">Подключение через Tor</string>
     <string name="onboarding_stage_register">Письмо с кодом на вашу почту</string>
