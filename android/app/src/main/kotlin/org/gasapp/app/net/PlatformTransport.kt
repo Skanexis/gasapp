@@ -158,14 +158,16 @@ class PlatformTransport(private val baseUrl: String) : HttpTransport {
 
     @Throws(IOException::class)
     private fun openConnection(method: String, path: String, anonymous: Boolean): HttpURLConnection {
-        // Через встроенный Tor с TLS моста — открытым HTTP до моста (он
-        // ведёт TLS с пиннингом сам, заранее); иначе — https сборки.
-        val url = URL("${NetworkProxy.frontBase() ?: baseUrl}$path")
+        // Через мост с TLS (встроенный Tor; напрямую — анонимный запрос,
+        // `DirectFront`) — открытым HTTP до моста: он ведёт TLS с пиннингом
+        // сам, заранее. Иначе — https сборки. Прокси и адрес — одним снимком.
+        val route = NetworkProxy.route(anonymous)
+        val url = URL("${route.base ?: baseUrl}$path")
 
         // 🔐 Прокси передаётся явно: `openConnection()` без аргумента
         // спросил бы системный ProxySelector и при недоступном прокси
         // мог бы уйти напрямую. Явный прокси так не делает.
-        val connection = url.openConnection(NetworkProxy.current(anonymous)) as HttpURLConnection
+        val connection = url.openConnection(route.proxy) as HttpURLConnection
 
         // 🔐 Анонимный запрос не переиспользует соединение: соединение —
         // это цепочка Tor, и соседние анонимные запросы на одной цепочке

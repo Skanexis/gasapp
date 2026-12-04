@@ -337,14 +337,20 @@ object EmbeddedTor {
 
     /**
      * 🔐 Отдаёт пароль моста — только для SOCKS на 127.0.0.1 и только
-     * на портах запущенного моста. Любой другой запрос пароля (другой
-     * хост, другой порт, HTTP) — `null`: пароль моста никуда больше
-     * не уходит.
+     * на портах запущенного моста (Tor либо прямого подключения,
+     * [DirectFront]). Любой другой запрос пароля (другой хост, другой порт,
+     * HTTP) — `null`: пароль моста никуда больше не уходит.
      */
     private object BridgeAuthenticator : Authenticator() {
         override fun getPasswordAuthentication(): PasswordAuthentication? {
             if (requestingProtocol?.startsWith("SOCKS", ignoreCase = true) != true) return null
             if (requestingHost != BRIDGE_HOST) return null
+
+            DirectFront.current()?.let { direct ->
+                if (requestingPort == direct.port.toInt()) {
+                    return PasswordAuthentication(direct.socksUsername, direct.socksPassword.toCharArray())
+                }
+            }
 
             val status = status()
             val ours = status.running &&

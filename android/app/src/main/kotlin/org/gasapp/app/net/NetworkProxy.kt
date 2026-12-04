@@ -117,6 +117,10 @@ object NetworkProxy {
             EmbeddedTor.stop()
         }
 
+        // Напрямую — мост с TLS, открытым заранее, для анонимных запросов
+        // ([DirectFront]); в других режимах он не нужен.
+        if (mode is FfiProxy.Direct) DirectFront.ensureStarted(context) else DirectFront.stop()
+
         // Заранее — только Tor без мостов (см. EmbeddedTor, «Прогрев»).
         EmbeddedTor.rememberPrewarm(context, mode is FfiProxy.Tor && bridges != null && bridges.isEmpty())
     }
@@ -126,6 +130,34 @@ object NetworkProxy {
      * ([EmbeddedTor.frontBase]); `null` — обычный `https` сборки.
      */
     fun frontBase(): String? = if (state is State.Embedded) EmbeddedTor.frontBase() else null
+
+    /** Куда и через что идти запросу: прокси и адрес сервера (`null` — `https` сборки). */
+    class Route(val proxy: Proxy, val base: String?)
+
+    /**
+     * Маршрут очередного HTTP-запроса — прокси и адрес одним снимком.
+     *
+     * Напрямую анонимный запрос идёт через мост прямого подключения
+     * ([DirectFront]), если он запущен: TLS до сервера открыт заранее, и
+     * запросу остаётся один круг. 🔐 Прокси и адрес берутся из одного снимка
+     * моста: открытый HTTP на адрес моста без самого моста не уйдёт.
+     *
+     * @throws IOException сеть закрыта (см. [current]).
+     */
+    @Throws(IOException::class)
+    fun route(anonymous: Boolean): Route {
+        val snapshot = state
+        if (snapshot is State.Direct && anonymous) {
+            val direct = DirectFront.current()
+            if (direct != null) {
+                return Route(
+                    Proxy(Proxy.Type.SOCKS, InetSocketAddress.createUnresolved(LOCALHOST, direct.port.toInt())),
+                    "http://${direct.frontHost}:${direct.frontPort}",
+                )
+            }
+        }
+        return Route(current(anonymous), if (snapshot is State.Embedded) EmbeddedTor.frontBase() else null)
+    }
 
     /** Идёт ли сеть через встроенный Tor — для индикатора подключения. */
     val viaEmbeddedTor: Boolean

@@ -37,11 +37,11 @@ final class PlatformTransport: HttpTransport, @unchecked Sendable {
     ) throws -> FfiHttpResponse {
         // Маршрут — один раз на запрос: и настройка сессии, и её ключ.
         let route = NetworkRoute.current
-        // Через встроенный Tor с TLS моста — открытым HTTP до моста (TLS с
-        // пиннингом ведёт он, заранее); иначе — https сборки.
-        let base = route.frontBase ?? baseURL
-        guard let url = URL(string: base.absoluteString + path),
-              let config = route.configuration(anonymous: anonymous)
+        // Через мост с TLS (встроенный Tor; напрямую — анонимный запрос,
+        // мост прямого подключения) — открытым HTTP до моста: TLS с
+        // пиннингом ведёт он, заранее. Иначе — https сборки.
+        guard let (config, base) = route.plan(anonymous: anonymous, server: baseURL),
+              let url = URL(string: base.absoluteString + path)
         else {
             // Сеть закрыта (Tor выбран, но не готов) — сбой сети для ядра,
             // а не запрос в обход.

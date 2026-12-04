@@ -1188,6 +1188,10 @@ internal open class UniffiVTableCallbackInterfaceHttpTransport(
 
 
 
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -1277,7 +1281,11 @@ fun uniffi_gasapp_checksum_func_protocol_version(
 ): Short
 fun uniffi_gasapp_checksum_func_safety_number_qr(
 ): Short
+fun uniffi_gasapp_checksum_func_start_direct_front(
+): Short
 fun uniffi_gasapp_checksum_func_start_embedded_tor(
+): Short
+fun uniffi_gasapp_checksum_func_stop_direct_front(
 ): Short
 fun uniffi_gasapp_checksum_func_stop_embedded_tor(
 ): Short
@@ -2149,8 +2157,12 @@ fun uniffi_gasapp_fn_func_protocol_version(uniffi_out_err: UniffiRustCallStatus,
 ): Byte
 fun uniffi_gasapp_fn_func_safety_number_qr(`digits`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_gasapp_fn_func_start_direct_front(`settings`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_gasapp_fn_func_start_embedded_tor(`settings`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Short
+fun uniffi_gasapp_fn_func_stop_direct_front(uniffi_out_err: UniffiRustCallStatus, 
+): Unit
 fun uniffi_gasapp_fn_func_stop_embedded_tor(uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_gasapp_fn_func_tor_network_changed(uniffi_out_err: UniffiRustCallStatus, 
@@ -2400,13 +2412,19 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_gasapp_checksum_func_safety_number_qr() != 24559.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_gasapp_checksum_func_start_direct_front() != 61782.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_gasapp_checksum_func_start_embedded_tor() != 36184.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_gasapp_checksum_func_stop_direct_front() != 17216.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_func_stop_embedded_tor() != 48495.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_gasapp_checksum_func_tor_network_changed() != 64688.toShort()) {
+    if (lib.uniffi_gasapp_checksum_func_tor_network_changed() != 61095.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_func_update_required() != 42322.toShort()) {
@@ -11594,6 +11612,125 @@ public object FfiConverterTypeFfiContactLink: FfiConverterRustBuffer<FfiContactL
 
 
 /**
+ * Запущенный мост прямого подключения.
+ */
+data class FfiDirectFront (
+    /**
+     * Порт SOCKS5 на 127.0.0.1.
+     */
+    var `port`: kotlin.UShort, 
+    /**
+     * 🔐 Логин SOCKS5 — случайный на запуск.
+     */
+    var `socksUsername`: kotlin.String, 
+    /**
+     * Пароль SOCKS5.
+     */
+    var `socksPassword`: kotlin.String, 
+    /**
+     * Адрес, по которому анонимный запрос идёт через мост открытым HTTP
+     * (`http://адрес:порт`); 🔐 в зоне `.invalid` — мимо моста никуда.
+     */
+    var `frontHost`: kotlin.String, 
+    /**
+     * Порт [`FfiDirectFront::front_host`].
+     */
+    var `frontPort`: kotlin.UShort
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiDirectFront: FfiConverterRustBuffer<FfiDirectFront> {
+    override fun read(buf: ByteBuffer): FfiDirectFront {
+        return FfiDirectFront(
+            FfiConverterUShort.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterUShort.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiDirectFront) = (
+            FfiConverterUShort.allocationSize(value.`port`) +
+            FfiConverterString.allocationSize(value.`socksUsername`) +
+            FfiConverterString.allocationSize(value.`socksPassword`) +
+            FfiConverterString.allocationSize(value.`frontHost`) +
+            FfiConverterUShort.allocationSize(value.`frontPort`)
+    )
+
+    override fun write(value: FfiDirectFront, buf: ByteBuffer) {
+            FfiConverterUShort.write(value.`port`, buf)
+            FfiConverterString.write(value.`socksUsername`, buf)
+            FfiConverterString.write(value.`socksPassword`, buf)
+            FfiConverterString.write(value.`frontHost`, buf)
+            FfiConverterUShort.write(value.`frontPort`, buf)
+    }
+}
+
+
+
+/**
+ * Что нужно мосту прямого подключения от платформы.
+ */
+data class FfiDirectFrontSettings (
+    /**
+     * Хост сервера GasApp — единственное, куда мост открывает соединения.
+     */
+    var `serverHost`: kotlin.String, 
+    /**
+     * Порт сервера.
+     */
+    var `serverPort`: kotlin.UShort, 
+    /**
+     * Пины TLS сервера (base64 SHA-256 SPKI, как в конфиге сборки); меньше
+     * двух — мост не запускается, анонимные запросы ведёт платформа.
+     */
+    var `pins`: List<kotlin.String>, 
+    /**
+     * До какого времени (мс Unix) пины действуют; `None` — всегда.
+     */
+    var `pinsExpireMillis`: kotlin.Long?
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiDirectFrontSettings: FfiConverterRustBuffer<FfiDirectFrontSettings> {
+    override fun read(buf: ByteBuffer): FfiDirectFrontSettings {
+        return FfiDirectFrontSettings(
+            FfiConverterString.read(buf),
+            FfiConverterUShort.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterOptionalLong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiDirectFrontSettings) = (
+            FfiConverterString.allocationSize(value.`serverHost`) +
+            FfiConverterUShort.allocationSize(value.`serverPort`) +
+            FfiConverterSequenceString.allocationSize(value.`pins`) +
+            FfiConverterOptionalLong.allocationSize(value.`pinsExpireMillis`)
+    )
+
+    override fun write(value: FfiDirectFrontSettings, buf: ByteBuffer) {
+            FfiConverterString.write(value.`serverHost`, buf)
+            FfiConverterUShort.write(value.`serverPort`, buf)
+            FfiConverterSequenceString.write(value.`pins`, buf)
+            FfiConverterOptionalLong.write(value.`pinsExpireMillis`, buf)
+    }
+}
+
+
+
+/**
  * Заголовок HTTP.
  *
  * Отдельная запись, а не карта: UniFFI не переносит `HashMap`
@@ -15659,6 +15796,28 @@ public object FfiConverterSequenceSequenceTypeFfiMessageButton: FfiConverterRust
     
 
         /**
+         * Запускает мост прямого подключения: анонимные запросы (отправка,
+         * квитанции) идут по TLS-соединениям, открытым заранее, — круг до сервера
+         * вместо трёх. Уже запущен — тот же. Соединения мост открывает только
+         * после подсказки «скоро отправка».
+         *
+         * # Errors
+         *
+         * * [`FfiError::InvalidArgument`] — пустой хост, нулевой порт либо пинов
+         * меньше двух (тогда анонимные запросы ведёт платформа, как прежде);
+         * * [`FfiError::Core`] — не поднялся рантайм.
+         */
+    @Throws(FfiException::class) fun `startDirectFront`(`settings`: FfiDirectFrontSettings): FfiDirectFront {
+            return FfiConverterTypeFfiDirectFront.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_func_start_direct_front(
+        FfiConverterTypeFfiDirectFrontSettings.lower(`settings`),_status)
+}
+    )
+    }
+    
+
+        /**
          * Запускает встроенный Tor и возвращает порт моста на 127.0.0.1.
          *
          * Повторный вызов с теми же мостами возвращает порт уже запущенного:
@@ -15683,6 +15842,17 @@ public object FfiConverterSequenceSequenceTypeFfiMessageButton: FfiConverterRust
     
 
         /**
+         * Останавливает мост прямого подключения (выбран Tor или свой прокси).
+         */ fun `stopDirectFront`()
+        = 
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_func_stop_direct_front(
+        _status)
+}
+    
+    
+
+        /**
          * Останавливает встроенный Tor (например, при выборе прямого
          * соединения или SOCKS5): незачем держать цепочки, которыми никто
          * не пользуется.
@@ -15698,8 +15868,9 @@ public object FfiConverterSequenceSequenceTypeFfiMessageButton: FfiConverterRust
         /**
          * Сеть устройства сменилась (Wi-Fi ↔ мобильная): заранее построенные
          * цепочки Tor и открытые потоки шли через прежнюю — сбросить и построить
-         * заново ([`EmbeddedTor::network_changed`]). Встроенный Tor не запущен —
-         * ничего. Не ждёт.
+         * заново ([`EmbeddedTor::network_changed`]); то же с запасом соединений
+         * моста прямого подключения ([`DirectFront::network_changed`]). Ничего
+         * не запущено — ничего. Не ждёт.
          */ fun `torNetworkChanged`()
         = 
     uniffiRustCall() { _status ->

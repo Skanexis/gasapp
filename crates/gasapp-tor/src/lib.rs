@@ -35,6 +35,7 @@
 //! свой клиент в этом крейте); свежие мосты — от Tor Project ([`moat`]).
 
 mod bridge;
+mod direct;
 mod front;
 mod meek;
 pub mod moat;
@@ -58,6 +59,7 @@ use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use tokio::sync::watch;
 
+pub use direct::DirectFront;
 pub use front::{FrontSettings, FRONT_HOST, FRONT_PORT};
 pub use socks::{Allowlist, OnionError};
 
@@ -363,7 +365,12 @@ impl EmbeddedTor {
             runtime.spawn(warm_onion(Arc::clone(&client), host, port));
         }
 
-        let warm = spawn_warm_pool(&runtime, &client, destinations.onion_targets(), front.clone());
+        let warm = spawn_warm_pool(
+            &runtime,
+            &client,
+            destinations.onion_targets(),
+            front.clone(),
+        );
 
         runtime.spawn(bridge::serve(
             listener,
@@ -1131,7 +1138,12 @@ fn with_front(
         return Ok((destinations, None));
     };
     let destinations = destinations
-        .with_tls_front(FRONT_HOST, FRONT_PORT, &settings.server_name, settings.server_port)
+        .with_tls_front(
+            FRONT_HOST,
+            FRONT_PORT,
+            &settings.server_name,
+            settings.server_port,
+        )
         .map_err(|_| TorError::Config)?;
     Ok((destinations, Some(front::TlsFront::new(settings)?)))
 }
@@ -1152,7 +1164,12 @@ fn spawn_warm_pool<R: tor_rtcompat::Runtime>(
             Arc::clone(&warm),
             onion_targets.clone(),
         ));
-        runtime.spawn(keep_hot(Arc::clone(client), Arc::clone(&warm), onion_targets, front));
+        runtime.spawn(keep_hot(
+            Arc::clone(client),
+            Arc::clone(&warm),
+            onion_targets,
+            front,
+        ));
     }
     warm
 }
@@ -1468,14 +1485,20 @@ mod tests {
     fn slow_circuits_are_dropped_and_fast_ones_taken_first() {
         let pool = WarmPool::default();
         let ms = Duration::from_millis;
-        assert!(pool.offer(target(), IsolationToken::new(), Some(ms(5_000))), "замеров мало");
+        assert!(
+            pool.offer(target(), IsolationToken::new(), Some(ms(5_000))),
+            "замеров мало"
+        );
         assert!(pool.offer(target(), IsolationToken::new(), Some(ms(400))));
         let fast = IsolationToken::new();
         assert!(pool.offer(target(), fast, Some(ms(300))));
         // Медиана из 300, 400, 5000 — 400: 900 — медленно, 700 — нет.
         assert!(!pool.offer(target(), IsolationToken::new(), Some(ms(900))));
         assert!(pool.offer(target(), IsolationToken::new(), Some(ms(700))));
-        assert!(pool.offer(target(), IsolationToken::new(), None), "без замера — берётся");
+        assert!(
+            pool.offer(target(), IsolationToken::new(), None),
+            "без замера — берётся"
+        );
 
         let Some(Taken::Token(token)) = pool.take(&target(), false) else {
             panic!("ожидалась изоляция");

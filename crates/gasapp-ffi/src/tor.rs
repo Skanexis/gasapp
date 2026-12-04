@@ -12,7 +12,9 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use gasapp_tor::moat::MoatError;
-use gasapp_tor::{Allowlist, EmbeddedTor, FrontSettings, TorError, TorSettings, TorStatus};
+use gasapp_tor::{
+    Allowlist, DirectFront, EmbeddedTor, FrontSettings, TorError, TorSettings, TorStatus,
+};
 use gasapp_types::GasAppError;
 
 use crate::FfiError;
@@ -33,12 +35,18 @@ pub(crate) fn prepare_send() {
             tor.prepare_send();
         }
     }
+    if let Ok(running) = DIRECT.try_lock() {
+        if let Some(direct) = running.as_ref() {
+            direct.prepare_send();
+        }
+    }
 }
 
 /// Сеть устройства сменилась (Wi-Fi ↔ мобильная): заранее построенные
 /// цепочки Tor и открытые потоки шли через прежнюю — сбросить и построить
-/// заново ([`EmbeddedTor::network_changed`]). Встроенный Tor не запущен —
-/// ничего. Не ждёт.
+/// заново ([`EmbeddedTor::network_changed`]); то же с запасом соединений
+/// моста прямого подключения ([`DirectFront::network_changed`]). Ничего
+/// не запущено — ничего. Не ждёт.
 #[uniffi::export]
 pub fn tor_network_changed() {
     if let Ok(running) = TOR.try_lock() {
@@ -46,6 +54,106 @@ pub fn tor_network_changed() {
             tor.network_changed();
         }
     }
+    if let Ok(running) = DIRECT.try_lock() {
+        if let Some(direct) = running.as_ref() {
+            direct.network_changed();
+        }
+    }
+}
+
+/// Мост прямого подключения процесса (`gasapp_tor::DirectFront`).
+static DIRECT: Mutex<Option<DirectFront>> = Mutex::new(None);
+
+/// Что нужно мосту прямого подключения от платформы.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiDirectFrontSettings {
+    /// Хост сервера GasApp — единственное, куда мост открывает соединения.
+    pub server_host: String,
+    /// Порт сервера.
+    pub server_port: u16,
+    /// Пины TLS сервера (base64 SHA-256 SPKI, как в конфиге сборки); меньше
+    /// двух — мост не запускается, анонимные запросы ведёт платформа.
+    pub pins: Vec<String>,
+    /// До какого времени (мс Unix) пины действуют; `None` — всегда.
+    pub pins_expire_millis: Option<i64>,
+}
+
+/// Запущенный мост прямого подключения.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiDirectFront {
+    /// Порт SOCKS5 на 127.0.0.1.
+    pub port: u16,
+    /// 🔐 Логин SOCKS5 — случайный на запуск.
+    pub socks_username: String,
+    /// Пароль SOCKS5.
+    pub socks_password: String,
+    /// Адрес, по которому анонимный запрос идёт через мост открытым HTTP
+    /// (`http://адрес:порт`); 🔐 в зоне `.invalid` — мимо моста никуда.
+    pub front_host: String,
+    /// Порт [`FfiDirectFront::front_host`].
+    pub front_port: u16,
+}
+
+impl FfiDirectFront {
+    fn of(direct: &DirectFront) -> Self {
+        let (front_host, front_port) = direct.front();
+        Self {
+            port: direct.port(),
+            socks_username: direct.socks_credentials().0.to_owned(),
+            socks_password: direct.socks_credentials().1.to_owned(),
+            front_host: front_host.to_owned(),
+            front_port,
+        }
+    }
+}
+
+/// Запускает мост прямого подключения: анонимные запросы (отправка,
+/// квитанции) идут по TLS-соединениям, открытым заранее, — круг до сервера
+/// вместо трёх. Уже запущен — тот же. Соединения мост открывает только
+/// после подсказки «скоро отправка».
+///
+/// # Errors
+///
+/// * [`FfiError::InvalidArgument`] — пустой хост, нулевой порт либо пинов
+///   меньше двух (тогда анонимные запросы ведёт платформа, как прежде);
+/// * [`FfiError::Core`] — не поднялся рантайм.
+#[uniffi::export]
+pub fn start_direct_front(settings: FfiDirectFrontSettings) -> Result<FfiDirectFront, FfiError> {
+    if settings.server_host.trim().is_empty() || settings.server_port == 0 {
+        return Err(FfiError::InvalidArgument);
+    }
+    let front = front_of(
+        &settings.server_host,
+        settings.server_port,
+        &settings.pins,
+        settings.pins_expire_millis,
+    )
+    .ok_or(FfiError::InvalidArgument)?;
+
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut slot = DIRECT.lock().map_err(|_| FfiError::Panic)?;
+        if let Some(direct) = slot.as_ref() {
+            return Ok(FfiDirectFront::of(direct));
+        }
+        let direct = DirectFront::start(&front).map_err(|error| match error {
+            TorError::Config | TorError::NoDestinations => FfiError::InvalidArgument,
+            TorError::Runtime => FfiError::Core(GasAppError::Network),
+        })?;
+        let info = FfiDirectFront::of(&direct);
+        *slot = Some(direct);
+        Ok(info)
+    }))
+    .unwrap_or(Err(FfiError::Panic))
+}
+
+/// Останавливает мост прямого подключения (выбран Tor или свой прокси).
+#[uniffi::export]
+pub fn stop_direct_front() {
+    let _ = catch_unwind(|| {
+        if let Ok(mut slot) = DIRECT.lock() {
+            *slot = None;
+        }
+    });
 }
 
 /// Что нужно встроенному Tor от платформы.
@@ -147,7 +255,10 @@ impl FfiTorStatus {
             bridges: !tor.bridges().is_empty(),
             socks_username: tor.socks_credentials().0.to_owned(),
             socks_password: tor.socks_credentials().1.to_owned(),
-            front_host: tor.tls_front().map(|(host, _)| host.to_owned()).unwrap_or_default(),
+            front_host: tor
+                .tls_front()
+                .map(|(host, _)| host.to_owned())
+                .unwrap_or_default(),
             front_port: tor.tls_front().map_or(0, |(_, port)| port),
         }
     }
@@ -318,9 +429,24 @@ pub fn embedded_tor_status() -> FfiTorStatus {
 /// Настройки TLS моста из пинов сборки; `None` — пинов меньше двух или
 /// хоть один не разобрался: тогда TLS ведёт платформа со своими пинами.
 fn front_settings(settings: &FfiTorSettings) -> Option<FrontSettings> {
+    front_of(
+        &settings.server_host,
+        settings.server_port,
+        &settings.pins,
+        settings.pins_expire_millis,
+    )
+}
+
+/// Настройки TLS моста по хосту, порту и пинам сборки (общие у моста Tor
+/// и моста прямого подключения).
+fn front_of(
+    server_host: &str,
+    server_port: u16,
+    pins: &[String],
+    pins_expire_millis: Option<i64>,
+) -> Option<FrontSettings> {
     use base64::Engine as _;
-    let pins = settings
-        .pins
+    let pins = pins
         .iter()
         .map(|pin| pin.trim())
         .filter(|pin| !pin.is_empty())
@@ -335,11 +461,10 @@ fn front_settings(settings: &FfiTorSettings) -> Option<FrontSettings> {
         return None;
     }
     Some(FrontSettings {
-        server_name: settings.server_host.trim().to_owned(),
-        server_port: settings.server_port,
+        server_name: server_host.trim().to_owned(),
+        server_port,
         pins,
-        pins_expire: settings
-            .pins_expire_millis
+        pins_expire: pins_expire_millis
             .map(|millis| u64::try_from(millis.max(0) / 1000).unwrap_or(0)),
     })
 }
@@ -384,6 +509,31 @@ mod tests {
         let mut broken = with;
         broken.pins.push("не base64".to_owned());
         assert!(front_settings(&broken).is_none());
+    }
+
+    /// Мост прямого подключения: без пинов либо сервера — не запускается
+    /// (анонимные запросы ведёт платформа); с ними — один на процесс.
+    #[test]
+    fn a_direct_front_needs_pins_and_is_shared() {
+        let mut settings = FfiDirectFrontSettings {
+            server_host: "gasapp.example.org".to_owned(),
+            server_port: 443,
+            pins: vec!["MBTjAAasPRzKnp6gIy6c03Yf0VKluvRmF2pfpjwKHpo=".to_owned()],
+            pins_expire_millis: None,
+        };
+        assert!(matches!(
+            start_direct_front(settings.clone()),
+            Err(FfiError::InvalidArgument)
+        ));
+        settings
+            .pins
+            .push("s/tdAOmUzd8syaTuqfgGvFcn6DzA5Cmb+Vby1ST+U3Y=".to_owned());
+        let first = start_direct_front(settings.clone()).expect("мост");
+        let second = start_direct_front(settings).expect("тот же мост");
+        assert_eq!(first.port, second.port);
+        assert_eq!(first.socks_password, second.socks_password);
+        assert_eq!(first.front_host, gasapp_tor::FRONT_HOST);
+        stop_direct_front();
     }
 
     /// 🔐 Без назначения мост не запускается.

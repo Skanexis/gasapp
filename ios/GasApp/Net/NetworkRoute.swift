@@ -36,11 +36,49 @@ enum NetworkRoute: Equatable, Sendable {
         set { lock.lock(); _current = newValue; lock.unlock() }
     }
 
-    /// Настройка сессии под маршрут; nil — сеть закрыта.
+    /// Мост прямого подключения (`DirectFront` ядра): анонимные запросы
+    /// напрямую — по TLS, открытому заранее, через SOCKS5 на 127.0.0.1.
+    struct DirectFront: Equatable, Sendable {
+        let port: UInt16
+        let username: String
+        let password: String
+        /// `http://api.gasapp.invalid:80` — 🔐 мимо моста никуда не ведёт.
+        let front: URL
+    }
+
+    nonisolated(unsafe) private static var _directFront: DirectFront?
+
+    /// Запущенный мост прямого подключения; nil — анонимные запросы
+    /// напрямую ведёт платформа, как прежде.
+    static var directFront: DirectFront? {
+        get { lock.lock(); defer { lock.unlock() }; return _directFront }
+        set { lock.lock(); _directFront = newValue; lock.unlock() }
+    }
+
+    /// Настройка сессии и адрес сервера для запроса — одним снимком.
+    ///
+    /// Напрямую анонимный запрос идёт через мост прямого подключения, если
+    /// он запущен: TLS до сервера открыт заранее, запросу — один круг.
+    /// 🔐 Адрес моста и прокси до него — из одного снимка: открытый HTTP без
+    /// моста не уйдёт. nil — сеть закрыта.
+    func plan(anonymous: Bool, server: URL) -> (config: URLSessionConfiguration, base: URL)? {
+        if anonymous, self == .direct, let direct = Self.directFront {
+            guard let config = Self.apply(socks: "127.0.0.1", port: direct.port,
+                                          credentials: (direct.username, direct.password),
+                                          to: Self.baseConfiguration())
+            else { return nil }
+            config.timeoutIntervalForRequest = 20
+            return (config, direct.front)
+        }
+        guard let config = configuration(anonymous: anonymous) else { return nil }
+        return (config, frontBase ?? server)
+    }
+
+    /// Общая часть настройки сессии.
     ///
     /// 🔐 Сессия «эфемерная»: без кеша, cookie и сохранённых учётных
     /// данных — на диске не остаётся следов запросов.
-    func configuration(anonymous: Bool) -> URLSessionConfiguration? {
+    private static func baseConfiguration() -> URLSessionConfiguration {
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
         config.httpCookieStorage = nil
@@ -53,6 +91,12 @@ enum NetworkRoute: Equatable, Sendable {
         #if !os(Linux)
         config.waitsForConnectivity = false
         #endif
+        return config
+    }
+
+    /// Настройка сессии под маршрут; nil — сеть закрыта.
+    func configuration(anonymous: Bool) -> URLSessionConfiguration? {
+        let config = Self.baseConfiguration()
 
         switch self {
         case .closed:

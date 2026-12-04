@@ -149,6 +149,41 @@ final class NetworkController: @unchecked Sendable {
         // `torStatus`) — интерфейс замирал на всё время остановки.
         // Маршрут к этому моменту уже переключён.
         if stopTor { stopEmbeddedTor() }
+        // Мост прямого подключения — тоже без замка (запуск ядра, проверка порта).
+        if case .direct = chosen { Self.ensureDirectFront() } else { Self.endDirectFront() }
+    }
+
+    /// Запускает мост прямого подключения (`DirectFront` ядра): анонимные
+    /// запросы напрямую — по TLS, открытому заранее, на круг вместо трёх.
+    /// Без пинов (отладочная сборка) — не запускается, запросы ведёт
+    /// платформа. Уже запущен и порт отвечает — тот же.
+    static func ensureDirectFront() {
+        if let running = NetworkRoute.directFront {
+            if portAlive(running.port) { return }
+            // iOS забрала слушающий сокет в фоне — заново.
+            NetworkRoute.directFront = nil
+            stopDirectFront()
+        }
+        guard let server = AppConfig.serverURL, server.scheme == "https", let host = server.host else { return }
+        let pins = bridgePins
+        guard pins.pins.count >= 2 else { return }
+        let settings = FfiDirectFrontSettings(
+            serverHost: host,
+            serverPort: UInt16(server.port ?? 443),
+            pins: pins.pins,
+            pinsExpireMillis: pins.expireMillis
+        )
+        guard let started = try? startDirectFront(settings: settings),
+              let front = URL(string: "http://\(started.frontHost):\(started.frontPort)")
+        else { return }
+        NetworkRoute.directFront = .init(port: started.port, username: started.socksUsername,
+                                         password: started.socksPassword, front: front)
+    }
+
+    /// Останавливает мост прямого подключения (выбран Tor или свой прокси).
+    static func endDirectFront() {
+        NetworkRoute.directFront = nil
+        stopDirectFront()
     }
 
     /// Состояние встроенного Tor (для экрана сети и регистрации) — без
@@ -179,7 +214,15 @@ final class NetworkController: @unchecked Sendable {
 
     /// Приложение снова на экране после `seconds` в фоне.
     func didReturnToForeground(afterSeconds seconds: TimeInterval) {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
+        // Напрямую — мост прямого подключения: слушающий сокет iOS могла
+        // забрать в фоне; мёртвый порт — запустить заново (без замка).
+        if case .direct? = mode {
+            lock.unlock()
+            Self.ensureDirectFront()
+            return
+        }
+        defer { lock.unlock() }
         guard case .tor = mode ?? .direct, seconds >= 3 else { return }
         // Маршрут не закрываем заранее: если порт жив, он и остаётся
         // открытым, и первый запрос уходит без ожидания.
