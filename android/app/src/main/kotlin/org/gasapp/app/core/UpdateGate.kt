@@ -28,7 +28,11 @@ object UpdateGate {
                 shown = false
                 val store = Uri.parse("market://details?id=" + activity.packageName)
                 val site = Uri.parse(BuildConfig.GASAPP_DOCS_URL.trimEnd('/') + "/download/")
-                runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, store)) }
+                // APK с сайта (foss) — сразу на сайт. На телефоне с Play
+                // Store ссылка market:// не падает, а открывает «приложение
+                // не найдено»: до запасного адреса дело не доходило.
+                val first = if (BuildConfig.FLAVOR == "foss") site else store
+                runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, first)) }
                     .onFailure { runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, site)) } }
             }
             .show()

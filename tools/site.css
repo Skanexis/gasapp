@@ -228,3 +228,6 @@ footer{border-top:1px solid var(--line);background:var(--raised)}
   html{scroll-behavior:auto}*{transition:none!important}
 }
 @media (forced-colors:active){.button.primary{forced-color-adjust:auto;border:1px solid}}
+
+/* Кнопки на странице /download/: в тексте статьи — по левому краю. */
+.article-body .hero-actions{justify-content:flex-start;margin:28px 0 12px}

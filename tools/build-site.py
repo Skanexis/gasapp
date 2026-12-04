@@ -64,6 +64,7 @@ MENU = {
 # Та же страница на другом языке.
 TWIN = {
     "documents/": "ru/documents/",
+    "download/": "ru/download/",
     "privacy/": "ru/privacy/",
     "terms/": "ru/terms/",
     "community-guidelines/": "ru/community-guidelines/",
@@ -79,6 +80,24 @@ ASSETS_SOURCE = ROOT / "tools/site-assets"
 
 # Приложение iPhone для Universal Links: Team ID и Bundle ID (ios/project.yml).
 IOS_APP_ID = "5W8C3K79N4.org.gasapp.messenger"
+
+# APK для Android — страница /download/ (её же открывает экран «Обновите
+# GasApp» в сборке foss, core/UpdateGate.kt).
+#
+# Файл лежит не в сайте, а в /var/www/gasapp-files (nginx: /files/):
+# выкладка сайта идёт с rsync --delete и стёрла бы его. Значения — из
+# сборки, порядок в server/deploy/APK-НА-САЙТ.md.
+#
+# Пустое имя файла — кнопка «Скоро» вместо ссылки. Ссылка без суммы
+# файла и отпечатка подписи сборку роняет: проверить подлинность APK
+# человеку больше нечем.
+ANDROID_APK = {
+    "version": "1.3",
+    "file": "",
+    "size_mb": "",
+    "sha256": "",
+    "cert_sha256": "",
+}
 
 # Значки — нарисованные SVG одной толщины (24 × 24, обводка 1.75), а не
 # символы шрифта: на разных системах те выглядят по-разному.
@@ -181,7 +200,34 @@ TEXT = {
             ("Does GasApp cost anything?", "No. There are no ads, no subscriptions and no in-app purchases."),
         ),
         "closing_title": "Say it privately",
-        "closing_lead": "GasApp is coming to Android and iPhone.",
+        "closing_lead": "GasApp is on the App Store, and on Android as an APK from this site. Google Play is coming soon.",
+        "apk_small": "Download for",
+        "apk_name": "Android (APK)",
+        "nav_download": "Download for Android",
+        "download_title": "GasApp for Android",
+        "download_lead": "GasApp is coming to Google Play soon. Until then, install it straight from this site: the same app, signed with our key.",
+        "download_button": "Download APK",
+        "download_pending": "The file will be here within hours",
+        "download_meta": "Version {version} · {size} MB · Android 9 or newer",
+        "download_meta_nosize": "Version {version} · Android 9 or newer",
+        "install_title": "How to install",
+        "install_steps": (
+            "On your Android phone, tap “Download APK” above.",
+            "Open the downloaded file. Android asks whether your browser may install apps: allow it for this install.",
+            "Tap Install, then open GasApp.",
+        ),
+        "install_note": "You can turn that permission off again afterwards: Settings → Apps → your browser → Install unknown apps.",
+        "verify_title": "Check the file",
+        "verify_lead": "You can make sure the file is ours and was not changed on the way. Both values are also in the app's source repository.",
+        "verify_file": "SHA-256 of the APK file",
+        "verify_cert": "SHA-256 of the signing certificate",
+        "verify_note": "Android installs an update only if it is signed with the same key as the installed app, so after the first install updates can come only from us.",
+        "updates_title": "Updates",
+        "updates_body": "When a new version is required, GasApp tells you and opens this page. Install the new APK over the old one: your chats, contacts and keys stay on the phone.",
+        "notify_title": "Notifications",
+        "notify_body": "This version does not use Google services. On a direct connection the app checks for new messages itself, about every 15 minutes. With Tor turned on it does not go online in the background at all, so notifications arrive while the app is open.",
+        "play_title": "Google Play",
+        "play_body": "GasApp is coming to Google Play soon. The version from this site keeps working and keeps getting its updates here.",
         "footer_lead": "An end-to-end encrypted messenger. No phone number, open source.",
         "footer_product": "GasApp",
         "footer_docs": "Documents",
@@ -264,7 +310,34 @@ TEXT = {
             ("Сколько стоит GasApp?", "Нисколько. В приложении нет рекламы, подписок и покупок."),
         ),
         "closing_title": "Скажите это приватно",
-        "closing_lead": "GasApp скоро появится на Android и iPhone.",
+        "closing_lead": "GasApp уже в App Store, а на Android — файлом APK с этого сайта. Google Play — скоро.",
+        "apk_small": "Скачать для",
+        "apk_name": "Android (APK)",
+        "nav_download": "Скачать для Android",
+        "download_title": "GasApp для Android",
+        "download_lead": "Скоро GasApp появится в Google Play. А пока установите его прямо с этого сайта: то же приложение, подписанное нашим ключом.",
+        "download_button": "Скачать APK",
+        "download_pending": "Файл появится здесь в ближайшие часы",
+        "download_meta": "Версия {version} · {size} МБ · Android 9 и новее",
+        "download_meta_nosize": "Версия {version} · Android 9 и новее",
+        "install_title": "Как установить",
+        "install_steps": (
+            "На телефоне Android нажмите «Скачать APK» выше.",
+            "Откройте скачанный файл. Android спросит, можно ли браузеру устанавливать приложения, — разрешите для этой установки.",
+            "Нажмите «Установить» и откройте GasApp.",
+        ),
+        "install_note": "Разрешение потом можно снова выключить: Настройки → Приложения → ваш браузер → Установка неизвестных приложений.",
+        "verify_title": "Проверить файл",
+        "verify_lead": "Можно убедиться, что файл наш и по дороге не изменился. Те же значения есть в репозитории с исходным кодом.",
+        "verify_file": "SHA-256 файла APK",
+        "verify_cert": "SHA-256 сертификата подписи",
+        "verify_note": "Android ставит обновление, только если оно подписано тем же ключом, что и установленное приложение. После первой установки обновления могут прийти только от нас.",
+        "updates_title": "Обновления",
+        "updates_body": "Когда нужна новая версия, GasApp скажет об этом и откроет эту страницу. Установите новый APK поверх старого: чаты, контакты и ключи останутся на телефоне.",
+        "notify_title": "Уведомления",
+        "notify_body": "Эта версия не использует сервисы Google. При прямом соединении приложение само проверяет новые сообщения — примерно раз в 15 минут. С включённым Tor в фоне оно в сеть не выходит вовсе, и уведомления приходят, пока приложение открыто.",
+        "play_title": "Google Play",
+        "play_body": "Скоро GasApp появится в Google Play. Версия с этого сайта продолжит работать и получать обновления здесь.",
         "footer_lead": "Мессенджер со сквозным шифрованием. Без номера телефона, с открытым кодом.",
         "footer_product": "GasApp",
         "footer_docs": "Документы",
@@ -634,6 +707,7 @@ def footer(page, language):
         f'<a href="{up}{home}#features">{html.escape(text["nav_features"])}</a>'
         f'<a href="{up}{home}#server">{html.escape(text["nav_server"])}</a>'
         f'<a href="{up}{home}#faq">{html.escape(text["nav_faq"])}</a>'
+        f'<a href="{up}{home}download/">{html.escape(text["nav_download"])}</a>'
         f'<a href="{up}{"documents/" if language == "en" else "ru/documents/"}">{html.escape(text["documents"])}</a>'
     )
     documents = "".join(
@@ -655,15 +729,78 @@ def footer(page, language):
 APP_STORE_URL = "https://apps.apple.com/us/app/gasapp-encrypted/id6833851369"
 
 
-def store_badges(text):
+def store_badges(text, download):
     soon = html.escape(text["store_soon"])
     get = html.escape(text["store_get"])
     return (
         '<div class="hero-actions">'
         f'<a class="store" href="{APP_STORE_URL}" rel="noopener">{icon("phone")}<span><small>{get}</small><b>App Store</b></span></a>'
+        f'<a class="store" href="{download}">{icon("phone")}<span><small>{html.escape(text["apk_small"])}</small>'
+        f'<b>{html.escape(text["apk_name"])}</b></span></a>'
         f'<span class="store" aria-disabled="true">{icon("phone")}<span><small>Google Play</small><b>{soon}</b></span></span>'
         "</div>"
     )
+
+
+def check_android_apk():
+    """Ссылка на APK — только вместе с суммой файла и отпечатком подписи."""
+    apk = ANDROID_APK
+    if not apk["file"]:
+        return
+    if not re.fullmatch(r"gasapp-[0-9.]+\.apk", apk["file"]):
+        raise BuildError(f"ANDROID_APK: странное имя файла {apk['file']!r}")
+    for key in ("sha256", "cert_sha256"):
+        if not re.fullmatch(r"[0-9a-f]{64}", apk[key]):
+            raise BuildError(f"ANDROID_APK: {key} — нужны 64 шестнадцатеричных знака (строчные)")
+
+
+def download_page(language, base_url):
+    text = TEXT[language]
+    page = "download/" if language == "en" else "ru/download/"
+    up = "../" * page.count("/")
+    apk = ANDROID_APK
+    version = html.escape(apk["version"])
+
+    if apk["file"]:
+        button = (
+            f'<a class="store" href="/files/{html.escape(apk["file"])}" download>{icon("phone")}'
+            f'<span><small>{html.escape(text["download_button"])}</small><b>GasApp {version}</b></span></a>'
+        )
+    else:
+        button = (
+            f'<span class="store" aria-disabled="true">{icon("clock")}'
+            f'<span><small>{html.escape(text["download_button"])}</small><b>{html.escape(text["download_pending"])}</b></span></span>'
+        )
+    meta = (
+        text["download_meta"].format(version=apk["version"], size=apk["size_mb"])
+        if apk["size_mb"]
+        else text["download_meta_nosize"].format(version=apk["version"])
+    )
+    steps = "".join(f"<li>{html.escape(step)}</li>" for step in text["install_steps"])
+    verify = ""
+    if apk["file"]:
+        verify = (
+            f'<h2 id="verify">{html.escape(text["verify_title"])}</h2>'
+            f'<p>{html.escape(text["verify_lead"])}</p>'
+            f'<p><b>{html.escape(text["verify_file"])}</b></p><pre><code>{apk["sha256"]}</code></pre>'
+            f'<p><b>{html.escape(text["verify_cert"])}</b></p><pre><code>{apk["cert_sha256"]}</code></pre>'
+            f'<p>{html.escape(text["verify_note"])}</p>'
+        )
+
+    body = (
+        f'<h1>{html.escape(text["download_title"])}</h1>'
+        f'<p>{html.escape(text["download_lead"])}</p>'
+        f'<div class="hero-actions">{button}'
+        f'<a class="store" href="{APP_STORE_URL}" rel="noopener">{icon("phone")}<span><small>iPhone</small><b>App Store</b></span></a></div>'
+        f"<p>{html.escape(meta)}</p>"
+        f'<h2 id="install">{html.escape(text["install_title"])}</h2><ol>{steps}</ol>'
+        f'<p>{html.escape(text["install_note"])}</p>'
+        f"{verify}"
+        f'<h2 id="updates">{html.escape(text["updates_title"])}</h2><p>{html.escape(text["updates_body"])}</p>'
+        f'<h2 id="notifications">{html.escape(text["notify_title"])}</h2><p>{html.escape(text["notify_body"])}</p>'
+        f'<h2 id="google-play">{html.escape(text["play_title"])}</h2><p>{html.escape(text["play_body"])}</p>'
+    )
+    return shell(page, language, text["download_title"], body, base_url, description=text["download_lead"])
 
 
 def index_page(language, base_url):
@@ -707,7 +844,7 @@ def index_page(language, base_url):
         f'<img class="hero-logo" src="{assets}/gas-logo.webp" width="1200" height="675" alt="{text["logo_alt"]}" fetchpriority="high">'
         f'<h1>{html.escape(text["index_title"])}</h1>'
         f'<p class="lead">{html.escape(text["index_lead"])}</p>'
-        f"{store_badges(text)}"
+        f"{store_badges(text, 'download/')}"
         f'<p class="hero-note">{html.escape(text["hero_note"])}</p>'
         '<div class="phones">'
         + shot("lock", text["shot_lock"], "side left")
@@ -733,7 +870,7 @@ def index_page(language, base_url):
         '<div class="wrap"><section class="closing">'
         f'<img src="{assets}/gas-logo.webp" width="1200" height="675" alt="" loading="lazy">'
         f'<h2>{html.escape(text["closing_title"])}</h2><p>{html.escape(text["closing_lead"])}</p>'
-        f"{store_badges(text)}</section></div>"
+        f"{store_badges(text, 'download/')}</section></div>"
     )
     if language == "en" and re.search(r"[А-Яа-яЁё]", re.sub(r'lang="ru"[^>]*>[^<]*', "", body)):
         raise BuildError("English home page contains untranslated Cyrillic text")
@@ -811,6 +948,11 @@ def build(out, base_url):
         target = out / page / "index.html"
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(documents_page(language, base_url), encoding="utf-8", newline="\n")
+    check_android_apk()
+    for language, page in (("en", "download/"), ("ru", "ru/download/")):
+        target = out / page / "index.html"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(download_page(language, base_url), encoding="utf-8", newline="\n")
 
     # Картинки, шрифты, значки сайта — как есть (tools/site-assets).
     assets = out / "assets"
@@ -869,7 +1011,7 @@ def build(out, base_url):
     )
     if base_url:
         urls = "".join(
-            f"<url><loc>{base_url.rstrip('/')}/{page}</loc></url>" for page in ["", "ru/", "documents/", "ru/documents/", *PAGES]
+            f"<url><loc>{base_url.rstrip('/')}/{page}</loc></url>" for page in ["", "ru/", "download/", "ru/download/", "documents/", "ru/documents/", *PAGES]
         )
         (out / "sitemap.xml").write_text(
             f'<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{urls}</urlset>\n',
@@ -879,7 +1021,7 @@ def build(out, base_url):
     # GitHub Pages: не обрабатывать сайт Jekyll'ом (иначе пропадёт .well-known).
     (out / ".nojekyll").write_text("", encoding="utf-8")
 
-    return len(PAGES) + 4
+    return len(PAGES) + 6
 
 
 def main():
