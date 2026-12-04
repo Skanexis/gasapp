@@ -35,6 +35,19 @@ pub(crate) fn prepare_send() {
     }
 }
 
+/// Сеть устройства сменилась (Wi-Fi ↔ мобильная): заранее построенные
+/// цепочки Tor и открытые потоки шли через прежнюю — сбросить и построить
+/// заново ([`EmbeddedTor::network_changed`]). Встроенный Tor не запущен —
+/// ничего. Не ждёт.
+#[uniffi::export]
+pub fn tor_network_changed() {
+    if let Ok(running) = TOR.try_lock() {
+        if let Some(tor) = running.as_ref() {
+            tor.network_changed();
+        }
+    }
+}
+
 /// Что нужно встроенному Tor от платформы.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct FfiTorSettings {

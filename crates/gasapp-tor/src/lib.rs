@@ -423,6 +423,17 @@ impl EmbeddedTor {
         }
     }
 
+    /// Сеть устройства сменилась (Wi-Fi ↔ мобильная, новая точка): цепочки,
+    /// построенные заранее, и открытые на них потоки шли через прежнюю и
+    /// мертвы, а пул считал их готовыми — первые запросы после смены висели
+    /// до таймаута. Пул сбрасывается и сразу строится заново (запас пуст —
+    /// по две постройки сразу).
+    ///
+    /// Не ждёт: зовётся из потока платформы.
+    pub fn network_changed(&self) {
+        self.warm.reset();
+    }
+
     /// Адрес и порт, по которым платформа говорит с сервером через мост
     /// открытым HTTP (мост ведёт TLS сам, `front.rs`); `None` — TLS ведёт
     /// платформа.
@@ -978,6 +989,15 @@ impl WarmPool {
             .is_some_and(|until| Instant::now() < until)
     }
 
+    /// Сеть сменилась: всё готовое — на выброс, постройка — сразу.
+    fn reset(&self) {
+        if let Ok(mut ready) = self.ready.lock() {
+            ready.clear();
+        }
+        self.taken.notify_one();
+        self.hot_wake.notify_one();
+    }
+
     /// Закрыть все открытые потоки: отправки не ждут.
     fn cool(&self) {
         if let Ok(mut ready) = self.ready.lock() {
@@ -1418,6 +1438,17 @@ mod tests {
         assert!(matches!(pool.take(&target(), false), Some(Taken::Token(_))));
         pool.heated(heating[0].0, None, Duration::ZERO);
         assert!(pool.ready.lock().expect("замок").is_empty());
+        assert!(pool.take(&target(), false).is_none());
+    }
+
+    /// Смена сети: всё готовое выбрасывается.
+    #[test]
+    fn a_network_change_drops_everything() {
+        let pool = WarmPool::default();
+        pool.put(target(), IsolationToken::new());
+        pool.put(target(), IsolationToken::new());
+        pool.reset();
+        assert_eq!(pool.fresh(&target()), 0);
         assert!(pool.take(&target(), false).is_none());
     }
 

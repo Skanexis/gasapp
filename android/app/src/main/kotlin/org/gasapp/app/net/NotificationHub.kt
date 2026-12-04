@@ -118,14 +118,32 @@ object NotificationHub {
         // прежний сокет адресован не ему.
         if (socket != null && socketDevice != device) closeNow()
 
-        if (socket == null) {
-            socketDevice = device
-            socket = NotificationSocket(
-                baseUrl = BuildConfig.GASAPP_SERVER_URL,
-                deviceId = device,
-                onEnvelope = { main.post { dispatch(fresh = false) } },
-                onPushed = { json -> receivePushed(device, json) },
-            ).also { it.connect() }
+        if (socket == null) open(device)
+    }
+
+    private fun open(device: String) {
+        socketDevice = device
+        socket = NotificationSocket(
+            baseUrl = BuildConfig.GASAPP_SERVER_URL,
+            deviceId = device,
+            onEnvelope = { main.post { dispatch(fresh = false) } },
+            onPushed = { json -> receivePushed(device, json) },
+        ).also { it.connect() }
+    }
+
+    /**
+     * Сеть устройства сменилась ([NetworkWatch]): прежний сокет шёл через
+     * мёртвую сеть — переоткрыть сразу, а не ждать его пинга (до 35 с), и
+     * дать экранам забрать то, что пришло, пока соединения не было.
+     */
+    fun networkChanged() {
+        main.post {
+            val device = socketDevice
+            if (socket != null && device != null && listeners.isNotEmpty()) {
+                closeNow()
+                open(device)
+            }
+            if (listeners.isNotEmpty()) dispatch(fresh = false)
         }
     }
 

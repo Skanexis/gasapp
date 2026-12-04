@@ -40,6 +40,8 @@ class GasAppApplication : Application() {
         Language.applyStored(this)
         AutoLock.install(this)
         SafeArea.install(this)
+        // Смена сети — сразу новые соединения, а не таймауты (NetworkWatch).
+        org.gasapp.app.net.NetworkWatch.install(this)
 
         // В фоне: запуск Tor читает каталог состояния с диска.
         Thread({ EmbeddedTor.prewarmIfChosen(this) }, "gasapp-tor-prewarm").start()

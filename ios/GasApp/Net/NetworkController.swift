@@ -2,6 +2,7 @@
 
 import Darwin
 import Foundation
+import Network
 
 /// Применяет выбранный режим сети: напрямую, SOCKS или встроенный Tor
 /// (аналог `NetworkProxy` + `EmbeddedTor` на Android).
@@ -55,7 +56,48 @@ final class NetworkController: @unchecked Sendable {
         bridges: false, socksUsername: "", socksPassword: "", frontHost: "", frontPort: 0
     )
 
-    private init() {}
+    private init() {
+        startPathMonitor()
+    }
+
+    // MARK: - Смена сети
+
+    /// Сеть устройства: Wi-Fi ↔ мобильная, новая точка, пропала и вернулась.
+    private let pathMonitor = NWPathMonitor()
+    /// Только с очереди монитора (последовательной).
+    private var lastPath: String?
+    private var pathWasDown = false
+
+    /// Соединения прежней сети мертвы, но узнавали об этом поздно: сокет —
+    /// по пингу (до 35 с), запросы — по таймауту, а встроенный Tor держал
+    /// «готовыми» цепочки и потоки через прежнюю сеть. Теперь сразу: Tor
+    /// строит заново, общие соединения сбрасываются, сокет переоткрывается
+    /// и пропущенное забирается. Первое «сеть есть» — не смена.
+    private func startPathMonitor() {
+        pathMonitor.pathUpdateHandler = { [weak self] path in self?.pathChanged(path) }
+        pathMonitor.start(queue: DispatchQueue(label: "gasapp.network.path"))
+    }
+
+    private func pathChanged(_ path: NWPath) {
+        guard path.status == .satisfied else {
+            pathWasDown = true
+            return
+        }
+        let signature = path.availableInterfaces
+            .map { "\($0.type)-\($0.name)" }
+            .joined(separator: ",")
+        let previous = lastPath
+        let returned = pathWasDown
+        lastPath = signature
+        pathWasDown = false
+        guard previous != nil, previous != signature || returned else { return }
+        torNetworkChanged()
+        PlatformTransport.resetConnections()
+        Task { @MainActor in
+            NotificationSocket.shared.reconnectNow()
+            Inbox.shared.hurry()
+        }
+    }
 
     /// Как поднимать Tor заново.
     enum Restart {
