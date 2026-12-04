@@ -194,7 +194,7 @@ components:
 
 GasApp is a clearing in a pine forest at night: a deep indigo sky full of stars, a moon, dark firs, and one warm thing that glows — gold. The world comes from the owner's reference (a cartoon night-forest scene with chunky yellow-orange 3D lettering outlined in red-brown) and replaces the previous "Intaglio Document" world on 2026-10-07, together with the rename from AEGIS to GasApp.
 
-The owner's decision is **"game accent", not a full game skin.** The camp is staged where a person arrives or waits — onboarding welcome, lock screen, empty top-level lists — and in the controls that carry the primary action: chunky gold buttons with a darker bottom edge that sink when pressed, a gold floating button, a gold token holding the section icon. Conversations, channel feeds and settings stay calm: same palette, flat surfaces, Inter, no scenery. A person reading a message or changing a security setting is not playing.
+The owner's decision is **"game accent", not a full game skin.** The camp is staged where a person arrives or waits — onboarding welcome, lock screen, empty top-level lists — and in the controls that carry the primary action: chunky gold buttons with a darker bottom edge that sink when pressed, a gold floating button, a gold token holding the section icon. Conversations, channel feeds and settings stay calm: same palette, flat surfaces, Inter, no scenery. A person reading a message or changing a security setting is not playing. Since 2026-12-04 a conversation and a channel feed sit on the **quiet sky** — the ground colour with two soft glows and sparse dim stars, no moon, firs, logo or token — because a flat fill behind the bubbles read as empty (owner: "сделать дизайн красивее").
 
 The logo, the welcome sky and the app icon arrived on 2026-11-07 (`design/brand/README.md`). One thing is still owed by the owner and has a slot waiting: the **mascot** (a transparent PNG shown on the welcome scene). `design/art/README.md` lists files, sizes and rules; until it arrives the app is complete without it.
 
@@ -203,7 +203,7 @@ The logo, the welcome sky and the app icon arrived on 2026-11-07 (`design/brand/
 - One action colour, Camp Gold, with dark-brown text on it; status colours green / orange / red keep their security meaning.
 - Chunky depth on primary actions only: a 4dp darker bottom edge that collapses on press. Everything else is flat.
 - Rubik Black for the wordmark, screen titles and big headings; Rubik Bold for button labels; Inter for everything a person reads; monospace for anything compared character by character.
-- The GAS logo and a night sky (an illustration on the welcome screen, the code-drawn `NightSceneView` on the lock screen and empty lists) on entry surfaces only.
+- The GAS logo and a night sky (an illustration on the welcome screen, the code-drawn `NightSceneView` on the lock screen and empty lists) on entry surfaces only; reading surfaces get the quiet sky at most.
 - Always dark. Motion skipped entirely when the system disables animations.
 
 ## Colors
@@ -244,6 +244,9 @@ Violet sky since 2026-11-07, matching the logo and the welcome illustration: #0B
 ### Avatar colours
 Six colours assigned by name hash, drawn as initials over a 16% fill of the same colour. Set in code (`ui/Avatars.kt`), not tokens. They never include green, orange or red.
 
+### Icon tones
+Icon tiles in settings rows and details screens take one of six non-semantic tones — Sky #7FC4F5, Violet #C4A9FF, Teal #5ED3C9, Pink #F59AB8, Peach #F5B08A, Slate #A3ABDD — plus two semantic ones that follow the Semantic Colours Rule: **Danger** (Alarm Red) only for rows that erase or act against someone (erase after 10 PINs, duress PIN, block, report) and **Verified** (Verified Green) only where something is actually verified. The symbol is drawn in the tone over a 24%→12% fill of the same tone with a 22% edge. iOS: `GasTone`. Before 2026-12-04 iOS used system colours, which made Notifications red, Face ID green and the Security center orange.
+
 ### Named Rules
 **The One Gold Rule.** Camp Gold is the only action colour. If something is tappable and primary, it is gold; if it is not, it is not gold. Gold never fills a reading surface: not a message bubble, not a channel post, not a card.
 
@@ -256,6 +259,8 @@ Six colours assigned by name hash, drawn as initials over a 16% fill of the same
 **Display Font:** Rubik 900 and 700 (bundled in `res/font`, subset to Latin and Cyrillic, SIL OFL 1.1 — `design/fonts/Rubik-OFL.txt`)
 **Body Font:** Inter 400 / 600 / 700 (bundled)
 **Mono Font:** platform monospace, for safety numbers, keys, the recovery key, channel links and the email code
+
+On iOS the scale below is `GasFont.headline / headlineSmall / title / titleSmall / body / callout / caption / meta / label`; new code takes a role, not a point size. Group headers in forms use `.gasLabel()`, footers `GasFont.caption` in Muted.
 
 **Character:** A compact, rounded heavy grotesque does the signage — it is the closest bundled voice to the reference's chunky lettering that also carries Cyrillic at the same weight and stays narrow enough for Russian headings. A sober grotesque does the reading. The two never swap: Rubik is never body text, Inter is never a screen title.
 
@@ -297,7 +302,7 @@ Two systems, kept apart.
 
 ## Shapes
 
-Gently rounded, tiered by role: inputs 12dp, buttons 14dp, cards, dialogs, channel posts 16dp, floating buttons 18dp, composer 22dp, sheets and the empty-state scene card 24dp. Message bubbles are 16dp with a 6dp tail corner on the speaker's side. Pills are 24dp capsules; avatars, PIN dots, the send button and the token are circles.
+Gently rounded, tiered by role: chips 10dp, inputs 12dp, buttons and notices 14dp, cards, dialogs, channel posts 16dp, floating buttons 18dp, composer 22dp, sheets and the empty-state scene card 24dp (iOS: `GasRadius`). Icon tiles are 30pt squares with 9pt corners. Message bubbles are 16dp with a 6dp tail corner on the speaker's side. Pills are 24dp capsules; avatars, PIN dots, the send button and the token are circles.
 
 ## Components
 
@@ -324,15 +329,27 @@ A 56dp gold circle with the lip, holding the section icon in On-Gold Brown. Mark
 The code-drawn rosette (`components/GuillocheView`) survives from the previous world as a **gold medallion** on the lock screen and the security center, where its behaviour carries meaning: each PIN digit turns it a notch, a correct PIN opens it, a wrong PIN shakes it and flashes it red; in the security center each ring is one check. It left the welcome screen and the empty chat list, which now belong to the scene.
 
 ### Inputs / Fields
-Card Indigo fill, 1dp Hairline, 12dp corners, 48dp minimum height. Focus: 4dp Gold Dim halo plus a 1dp gold stroke. Error: 1dp Alarm Red stroke, with the error text replacing the helper under the field rather than adding to it. The email code field is monospace with wide tracking.
+Card Indigo fill, 1dp Hairline, 12dp corners, 48dp minimum height (iOS: a Raised Indigo well, so a field reads both on the ground and inside a card). Focus: 4dp Gold Dim halo plus a gold stroke, and the field label brightens to Star White. Error: 1dp Alarm Red stroke, with the error text replacing the helper under the field rather than adding to it. The email code field is monospace with wide tracking.
 
 ### Navigation
 - **Bottom navigation:** Chats, Channels, Contacts, Settings on Raised Indigo. The selected tab is gold on a Gold Dim pill. The Calls tab stays hidden: the product has no calls.
 - **App bar:** Night Indigo; top-level screens carry a Rubik 900 title at 28sp, nested screens a quieter 18sp title with a back arrow.
 
+### Quiet sky (reading surfaces)
+The backdrop of a conversation and a channel feed: Night Indigo, an indigo glow (#2A3490 at 55%) from the top-leading corner over 520pt, a gold glow at 7% from the bottom-trailing corner over 460pt, and stars on a 46pt grid (about one cell in three, radius 0.5–1.6pt, white at 10–32%) from a fixed seed, so the sky is the same every time and on both platforms. Static: no twinkle, does not scroll with the list, drawn once per size (iOS `ChatWallpaper`, Android `QuietSkyDrawable`). It is not the night scene: no moon, firs, clearing, logo or token, and nothing drawn in it sits under text darker than the bubble fills.
+
+### Settings rows
+An icon tile (see Icon tones), the title in Inter, an optional second line in Muted caption, a value on the right. Group headers are the Label style; footers are Muted caption and carry the privacy and security explanations verbatim.
+
+### Status pill and notice
+**Status pill:** a capsule with an optional 10pt symbol and Inter 600 11pt text, the tone over a 13% fill with a 25% edge ("This device"). **Notice (Banner):** a 14dp tinted panel with a leading symbol for its meaning (triangle, octagon, info, seal), the title in the status colour and the explanation in Secondary text.
+
+### Premium badge
+A gold capsule with a crown and "Premium" in On-Gold Brown (`.pill`), or a 16pt gold disc with the crown next to a name in lists (`.mark`). The gold here is a mark of status, not an action, and it never grows past these two sizes.
+
 ### Message bubbles
-- **Outgoing:** Own Bubble Indigo with Star White text, meta in #D5DAFF. 6dp tail corner bottom right.
-- **Incoming:** Card Indigo with Star White text. 6dp tail corner bottom left.
+- **Outgoing:** Own Bubble Indigo with Star White text, meta in #D5DAFF. 6dp tail corner bottom right. On iOS a gentle top-to-bottom gradient from #4A56D0 into Own Bubble Indigo.
+- **Incoming:** Card Indigo with Star White text and a 45% Hairline edge, so it holds its shape over the quiet sky. 6dp tail corner bottom left.
 - New messages rise 14dp and fade in over 240ms.
 
 ### Channel posts
@@ -346,7 +363,8 @@ Three steps under a three-segment progress bar: username and email, PIN, the cod
 ### Do:
 - **Do** use Camp Gold (#FFCB2E) as the only action colour, with On-Gold Brown (#2B1600) on it.
 - **Do** give the chunky edge to the primary action and to nothing else on the screen.
-- **Do** keep conversations, channel feeds and settings flat and calm, in the same palette.
+- **Do** keep conversations, channel feeds and settings flat and calm, in the same palette; the quiet sky is the most a reading surface gets.
+- **Do** pick an icon tone by what the row is, and give Danger and Verified only to rows that carry that meaning.
 - **Do** set screen titles and button labels in Rubik and everything read for content in Inter.
 - **Do** set safety numbers, keys, links and codes in monospace.
 - **Do** keep touch targets at 48dp or larger and all type in sp.
@@ -356,7 +374,8 @@ Three steps under a three-segment progress bar: username and email, PIN, the cod
 ### Don't:
 - **Don't** fill a reading surface with gold: no gold bubbles, posts or cards.
 - **Don't** use green, orange or red for anything but their security meaning, and don't place the scene next to a status icon.
-- **Don't** put the night scene, the logo or the token inside a conversation, a channel feed, settings or a dialog.
+- **Don't** put the night scene, the logo or the token inside a conversation, a channel feed, settings or a dialog. The quiet sky (stars and glows only) is the one backdrop allowed behind a conversation or a channel feed, and never in settings or dialogs.
+- **Don't** use platform system colours (`.red`, `.green`, `.blue`, `.orange`) in the interface; they drift between OS versions and break the Semantic Colours Rule.
 - **Don't** use gradient or outlined text anywhere: the only glossy lettering is the GAS logo image.
 - **Don't** use pure black as a surface, and don't follow the system light theme; the app is always dark.
 - **Don't** use a "hacker" look: no terminal green, neon cyan on black, glitch, matrix or skull imagery.

@@ -1503,7 +1503,7 @@ struct ChatScreen: View {
                     NavigationLink {
                         ChatMediaScreen(messages: messages)
                     } label: {
-                        SettingRow(icon: "photo.on.rectangle.angled", color: .purple,
+                        SettingRow(icon: "photo.on.rectangle.angled", tone: .pink,
                                    title: L10n.t("Медиа и файлы", "Media and files", "Media e file"),
                                    detail: mediaSummary)
                     }
@@ -1511,7 +1511,7 @@ struct ChatScreen: View {
 
                 Section {
                     Button { Task { await presentAfterSheet { showSafety = true } } } label: {
-                        SettingRow(icon: "checkmark.shield.fill", color: .green,
+                        SettingRow(icon: "checkmark.shield.fill", tone: .sky,
                                    title: L10n.t("Код безопасности", "Safety number", "Numero di sicurezza"),
                                    detail: L10n.t("Сверьте лично — и никто не встанет между вами",
                                                   "Compare in person — then nobody can stand in between",
@@ -1524,7 +1524,7 @@ struct ChatScreen: View {
                         Button(L10n.t("Через сутки", "After 1 day", "Dopo 1 giorno")) { setTimer(86_400) }
                         Button(L10n.t("Через неделю", "After 1 week", "Dopo 1 settimana")) { setTimer(604_800) }
                     } label: {
-                        SettingRow(icon: "timer", color: .purple,
+                        SettingRow(icon: "timer", tone: .peach,
                                    title: L10n.t("Исчезающие сообщения", "Disappearing messages", "Messaggi effimeri"))
                     }
                     .disabled(resolvedChatId.isEmpty)
@@ -1532,12 +1532,12 @@ struct ChatScreen: View {
 
                 Section {
                     Button { toggleBlock() } label: {
-                        SettingRow(icon: blocked ? "hand.raised.slash.fill" : "hand.raised.fill", color: .orange,
+                        SettingRow(icon: blocked ? "hand.raised.slash.fill" : "hand.raised.fill", tone: .danger,
                                    title: blocked ? L10n.t("Разблокировать", "Unblock", "Sblocca")
                                                   : L10n.t("Заблокировать", "Block", "Blocca"))
                     }
                     Button { startReport() } label: {
-                        SettingRow(icon: "flag.fill", color: .red,
+                        SettingRow(icon: "flag.fill", tone: .danger,
                                    title: L10n.t("Пожаловаться", "Report", "Segnala"),
                                    detail: L10n.t("Можно приложить скриншоты", "You can attach screenshots", "Puoi allegare screenshot"))
                     }
@@ -1545,6 +1545,7 @@ struct ChatScreen: View {
                     Text(L10n.t("Собеседник не узнает о блокировке и жалобе.",
                                 "They are not told about a block or a report.",
                                 "Non viene avvisato di blocchi o segnalazioni."))
+                        .font(GasFont.caption).foregroundStyle(GasAppColor.textTertiary)
                 }
                 .disabled(resolvedChatId.isEmpty)
             }
@@ -2139,7 +2140,7 @@ struct ReportSheet: View {
                         .buttonStyle(.plain)
                     }
                 } header: {
-                    Text(L10n.t("Что случилось", "What happened", "Cosa è successo"))
+                    Text(L10n.t("Что случилось", "What happened", "Cosa è successo")).gasLabel()
                 }
 
                 Section {
@@ -2189,7 +2190,7 @@ struct ReportSheet: View {
                         }
                     }
                 } header: {
-                    Text(L10n.t("Доказательства", "Evidence", "Prove"))
+                    Text(L10n.t("Доказательства", "Evidence", "Prove")).gasLabel()
                 } footer: {
                     Label(L10n.t("Шифруются на этом телефоне так, что открыть их может только модератор GasApp. Сервер и его база видят лишь шифр. Удаляются после решения или через 30 дней. Место съёмки и модель телефона из снимков стираются.",
                                  "Encrypted on this phone so that only the GasApp moderator can open them. The server and its database see only ciphertext. Deleted after a decision or within 30 days. Location and device details are removed from screenshots.",
@@ -2205,6 +2206,7 @@ struct ReportSheet: View {
                     Text(L10n.t("Сервер получит доказательство, что @\(username) вам писал. @\(username) о жалобе не узнает.",
                                 "The server gets proof that @\(username) wrote to you. @\(username) is not told about the report.",
                                 "Il server riceve la prova che @\(username) ti ha scritto. @\(username) non viene avvisato."))
+                        .font(GasFont.caption).foregroundStyle(GasAppColor.textTertiary)
                 }
             }
             .listRowBackground(GasAppColor.bgCard)

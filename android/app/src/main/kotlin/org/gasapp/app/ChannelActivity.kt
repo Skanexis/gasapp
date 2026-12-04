@@ -25,6 +25,7 @@ import org.gasapp.app.components.GasAppDialog
 import org.gasapp.app.components.GasAppSheet
 import org.gasapp.app.components.GasAppTextField
 import org.gasapp.app.components.GasAppToast
+import org.gasapp.app.components.QuietSkyDrawable
 import org.gasapp.app.core.AttachmentPrep
 import org.gasapp.app.core.Core
 import org.gasapp.app.core.FileNames
@@ -135,6 +136,8 @@ class ChannelActivity : AppCompatActivity() {
         }
 
         posts = findViewById(R.id.channel_posts)
+        // Тихое небо за записями — как на iOS (DESIGN.md, «Quiet sky»).
+        posts.background = QuietSkyDrawable(this)
         empty = findViewById(R.id.channel_empty)
         input = findViewById(R.id.channel_input)
         send = findViewById(R.id.channel_send)

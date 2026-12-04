@@ -54,9 +54,10 @@ struct NetworkScreen: View {
                             .keyboardType(.numberPad)
                     }
                 } header: {
-                    Text(L10n.t("Подключение", "Connection", "Connessione"))
+                    Text(L10n.t("Подключение", "Connection", "Connessione")).gasLabel()
                 } footer: {
                     Text(hint)
+                        .font(GasFont.caption).foregroundStyle(GasAppColor.textTertiary)
                 }
             }
             .listRowBackground(GasAppColor.bgCard)

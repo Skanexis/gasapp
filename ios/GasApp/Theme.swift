@@ -55,6 +55,47 @@ enum GasAppColor {
     static let bubbleOutgoing = Color(hex: 0x3A45B8)
     static let bubbleOutgoingText = Color(hex: 0xF5F6FF)
     static let bubbleOutgoingMeta = Color(hex: 0xD5DAFF)
+
+    /// Обводка в цвет золота (40 %): фокус поля, выбранное.
+    static let accentLine = Color(hex: 0xFFCB2E, opacity: 0.40)
+}
+
+/// Оттенки значков в строках настроек и в карточках — те же шесть, что у
+/// аватаров (DESIGN.md, «Avatar colours»), плюс два смысловых. Прежде
+/// значки брали системные `.red`, `.green`, `.orange`: «Уведомления»
+/// выходили красными, Face ID — зелёным, и цвета защиты теряли смысл.
+///
+/// 🔐 `.danger` — только для действий, которые стирают, или враждебных
+/// (заблокировать, пожаловаться); `.verified` — только там, где что-то
+/// действительно сверено.
+enum GasTone {
+    case sky, violet, teal, pink, peach, slate
+    case danger, verified
+
+    var ink: Color {
+        switch self {
+        case .sky: Color(hex: 0x7FC4F5)
+        case .violet: Color(hex: 0xC4A9FF)
+        case .teal: Color(hex: 0x5ED3C9)
+        case .pink: Color(hex: 0xF59AB8)
+        case .peach: Color(hex: 0xF5B08A)
+        case .slate: Color(hex: 0xA3ABDD)
+        case .danger: GasAppColor.error
+        case .verified: GasAppColor.ok
+        }
+    }
+}
+
+/// Скругления по ролям (DESIGN.md, «Shapes»): одно число на роль, чтобы
+/// карточки и поля не расходились по экранам на 2–4 точки.
+enum GasRadius {
+    static let chip: CGFloat = 10
+    static let field: CGFloat = 12
+    static let button: CGFloat = 14
+    static let card: CGFloat = 16
+    static let fab: CGFloat = 18
+    static let composer: CGFloat = 22
+    static let sheet: CGFloat = 24
 }
 
 extension Color {

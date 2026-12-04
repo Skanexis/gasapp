@@ -115,11 +115,12 @@ struct ChannelManageScreen: View {
                             }
                         }
                     } header: {
-                        Text(L10n.t("Заявки ждут: \(requests.count)", "Requests waiting: \(requests.count)", "Richieste in attesa: \(requests.count)"))
+                        Text(L10n.t("Заявки ждут: \(requests.count)", "Requests waiting: \(requests.count)", "Richieste in attesa: \(requests.count)")).gasLabel()
                     } footer: {
                         Text(L10n.t("Принятый получает ключ чтения канала — забрать его обратно нельзя.",
                                     "Whoever you approve gets the channel read key — it cannot be taken back.",
                                     "Chi approvi riceve la chiave di lettura del canale e non si può revocare."))
+                            .font(GasFont.caption).foregroundStyle(GasAppColor.textTertiary)
                     }
                 }
 
@@ -139,7 +140,7 @@ struct ChannelManageScreen: View {
                         .transition(.opacity)
                     }
                 } header: {
-                    Text(L10n.t("Канал", "Channel", "Canale"))
+                    Text(L10n.t("Канал", "Channel", "Canale")).gasLabel()
                 }
 
                 // Доступ: текущее состояние — и только подходящие к нему действия.
@@ -178,9 +179,10 @@ struct ChannelManageScreen: View {
                         .disabled(working || channel == nil)
                     }
                 } header: {
-                    Text(L10n.t("Доступ", "Access", "Accesso"))
+                    Text(L10n.t("Доступ", "Access", "Accesso")).gasLabel()
                 } footer: {
                     Text(accessFooter)
+                        .font(GasFont.caption).foregroundStyle(GasAppColor.textTertiary)
                 }
 
                 if channel?.closed == true {
@@ -230,11 +232,12 @@ struct ChannelManageScreen: View {
                             Label(L10n.t("Новое приглашение", "New invite", "Nuovo invito"), systemImage: "plus")
                         }
                     } header: {
-                        Text(L10n.t("Приглашения", "Invites", "Inviti"))
+                        Text(L10n.t("Приглашения", "Invites", "Inviti")).gasLabel()
                     } footer: {
                         Text(L10n.t("По ссылке-приглашению человек присылает заявку, а вступает — когда вы её примете. Свайп влево — отозвать.",
                                     "With an invite link a person sends a request and joins once you approve it. Swipe left to revoke.",
                                     "Con un link di invito una persona invia una richiesta ed entra quando la approvi. Scorri a sinistra per revocare."))
+                            .font(GasFont.caption).foregroundStyle(GasAppColor.textTertiary)
                     }
                 }
 
@@ -257,11 +260,12 @@ struct ChannelManageScreen: View {
                             .font(GasFont.text(16, .semibold))
                     }
                 } header: {
-                    Text(L10n.t("Администраторы", "Admins", "Admin"))
+                    Text(L10n.t("Администраторы", "Admins", "Admin")).gasLabel()
                 } footer: {
                     Text(L10n.t("Администратор публикует, правит и удаляет записи. Выберите собеседника — канал появится у него сам, уже с правом писать. Свайп влево — снять.",
                                 "An admin publishes, edits and deletes posts. Pick a contact — the channel appears for them with posting rights. Swipe left to remove.",
                                 "Un admin pubblica, modifica ed elimina i post. Scegli un contatto: il canale gli apparirà già con i permessi di pubblicazione. Scorri a sinistra per rimuoverlo."))
+                        .font(GasFont.caption).foregroundStyle(GasAppColor.textTertiary)
                 }
 
                 Section {
@@ -279,7 +283,7 @@ struct ChannelManageScreen: View {
                         }
                     }
                 } header: {
-                    Text(L10n.t("Подписчики", "Subscribers", "Iscritti") + (subscribers.isEmpty ? "" : " · \(subscribers.count)"))
+                    Text(L10n.t("Подписчики", "Subscribers", "Iscritti") + (subscribers.isEmpty ? "" : " · \(subscribers.count)")).gasLabel()
                 } footer: {
                     if !subscribers.isEmpty {
                         Text(L10n.t("Свайп влево — удалить подписчика.", "Swipe left to remove a subscriber.", "Scorri a sinistra per rimuovere un iscritto."))

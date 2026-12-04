@@ -25,6 +25,7 @@ import org.gasapp.app.components.GasAppButton
 import org.gasapp.app.components.GasAppDialog
 import org.gasapp.app.components.GasAppSheet
 import org.gasapp.app.components.GasAppTextField
+import org.gasapp.app.components.QuietSkyDrawable
 import org.gasapp.app.core.Core
 import org.gasapp.app.core.Outbox
 import org.gasapp.app.core.ReadMarks
@@ -275,6 +276,8 @@ class ChatActivity : AppCompatActivity() {
             // а короткая прижата к полю ввода.
             layoutManager = LinearLayoutManager(context).apply { stackFromEnd = true }
             adapter = this@ChatActivity.adapter
+            // Тихое небо за пузырями — как на iOS (DESIGN.md, «Quiet sky»).
+            background = QuietSkyDrawable(context)
             itemAnimator = org.gasapp.app.ui.RiseItemAnimator()
             // Размер списка от содержимого не зависит: изменение строк
             // не пересчитывает раскладку всего экрана.

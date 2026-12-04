@@ -89,15 +89,18 @@ struct Card<Content: View>: View {
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 18, style: .continuous).fill(GasAppColor.bgCard)
+                RoundedRectangle(cornerRadius: GasRadius.card, style: .continuous).fill(GasAppColor.bgCard)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(GasAppColor.line, lineWidth: 1)
+                RoundedRectangle(cornerRadius: GasRadius.card, style: .continuous)
+                    .strokeBorder(GasAppColor.line, lineWidth: 1)
             )
     }
 }
 
-/// Поле ввода с подписью и ошибкой.
+/// Поле ввода с подписью и ошибкой. Фокус — золотая обводка и мягкий
+/// золотой ореол (DESIGN.md, «Inputs / Fields»); ошибка — красная обводка,
+/// и её текст встаёт на место подсказки, а не добавляется к ней.
 struct Field: View {
     let title: String
     @Binding var text: String
@@ -106,34 +109,61 @@ struct Field: View {
     var keyboard: UIKeyboardType = .default
     var contentType: UITextContentType?
 
+    @FocusState private var focused: Bool
+
+    private var stroke: Color {
+        if error != nil { return GasAppColor.error }
+        return focused ? GasAppColor.accent : GasAppColor.line
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title)
                 .font(GasFont.text(13, .semibold))
-                .foregroundStyle(GasAppColor.textSecondary)
-            TextField(placeholder, text: $text)
+                .foregroundStyle(focused ? GasAppColor.textPrimary : GasAppColor.textSecondary)
+            TextField(placeholder, text: $text,
+                      prompt: Text(placeholder).foregroundStyle(GasAppColor.textTertiary))
+                .focused($focused)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .keyboardType(keyboard)
                 .textContentType(contentType)
                 .font(GasFont.text(17))
                 .foregroundStyle(GasAppColor.textPrimary)
-                .padding(14)
-                .background(RoundedRectangle(cornerRadius: 12).fill(GasAppColor.bgRaised))
+                .padding(.horizontal, 14)
+                .frame(minHeight: 50)
+                // Вся плашка — цель нажатия, а не только строка текста.
+                .contentShape(RoundedRectangle(cornerRadius: GasRadius.field, style: .continuous))
+                .onTapGesture { focused = true }
+                // Колодец Raised: на фоне чуть светлее ночи, в карточке —
+                // утоплен в неё; поле читается в обоих местах.
+                .background(RoundedRectangle(cornerRadius: GasRadius.field, style: .continuous)
+                    .fill(GasAppColor.bgRaised))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 12)
-                        .stroke(error == nil ? GasAppColor.line : GasAppColor.error, lineWidth: 1.5)
+                    RoundedRectangle(cornerRadius: GasRadius.field, style: .continuous)
+                        .strokeBorder(stroke, lineWidth: focused || error != nil ? 1.5 : 1)
                 )
+                // Ореол — снаружи поля, как на Android (4 dp Gold Dim).
+                .background(
+                    RoundedRectangle(cornerRadius: GasRadius.field + 4, style: .continuous)
+                        .fill(error == nil ? GasAppColor.accentDim : GasAppColor.errorDim)
+                        .padding(-4)
+                        .opacity(focused ? 1 : 0)
+                )
+                .animation(.easeOut(duration: 0.16), value: focused)
             if let error {
-                Text(error)
-                    .font(GasFont.text(13))
+                Label(error, systemImage: "exclamationmark.circle.fill")
+                    .font(GasFont.caption)
                     .foregroundStyle(GasAppColor.error)
+                    .transition(.opacity)
             }
         }
+        .animation(.easeOut(duration: 0.16), value: error)
     }
 }
 
-/// Плашка-предупреждение (смена ключа, запрос, блокировка).
+/// Плашка-предупреждение (смена ключа, запрос, блокировка): значок
+/// смысла, заголовок цветом смысла, пояснение — читаемым цветом.
 struct Banner: View {
     enum Tone { case warn, error, info, ok }
 
@@ -150,15 +180,55 @@ struct Banner: View {
         }
     }
 
+    private var icon: String {
+        switch tone {
+        case .warn: "exclamationmark.triangle.fill"
+        case .error: "xmark.octagon.fill"
+        case .info: "info.circle.fill"
+        case .ok: "checkmark.seal.fill"
+        }
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(GasFont.text(15, .bold)).foregroundStyle(color)
-            Text(message).font(GasFont.text(14)).foregroundStyle(GasAppColor.textSecondary)
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(color)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(GasFont.text(15, .bold)).foregroundStyle(color)
+                Text(message).font(GasFont.text(14)).foregroundStyle(GasAppColor.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 14).fill(color.opacity(0.13)))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(color.opacity(0.5), lineWidth: 1))
+        .background(RoundedRectangle(cornerRadius: GasRadius.button, style: .continuous).fill(color.opacity(0.13)))
+        .overlay(RoundedRectangle(cornerRadius: GasRadius.button, style: .continuous)
+            .strokeBorder(color.opacity(0.45), lineWidth: 1))
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Пилюля состояния: «Это устройство», «Сверено», «Через Tor». Цвет —
+/// по смыслу (GasTone), заливка — 13 % того же цвета.
+struct StatusPill: View {
+    let text: String
+    var tone: GasTone = .slate
+    var icon: String?
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if let icon {
+                Image(systemName: icon).font(.system(size: 10, weight: .bold))
+            }
+            Text(text).font(GasFont.text(11, .semibold)).lineLimit(1)
+        }
+        .foregroundStyle(tone.ink)
+        .padding(.horizontal, 9).padding(.vertical, 4)
+        .background(Capsule().fill(tone.ink.opacity(0.13)))
+        .overlay(Capsule().strokeBorder(tone.ink.opacity(0.25), lineWidth: 1))
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -259,6 +329,26 @@ extension View {
             .toolbarColorScheme(.dark, for: .navigationBar)
     }
 
+    /// Форма и сгруппированный список в цветах GasApp: фон — ночь,
+    /// строки — карточкой, разделители — тонкой линией. Одно место вместо
+    /// трёх модификаторов на каждом экране.
+    func gasForm() -> some View {
+        self
+            .scrollContentBackground(.hidden)
+            .background(GasAppColor.bgBase.ignoresSafeArea())
+            .listRowSeparatorTint(GasAppColor.line)
+    }
+
+    /// Заголовок группы: Inter 600 12, прописными, с разрядкой, приглушённым
+    /// (DESIGN.md, «Label»).
+    func gasLabel() -> some View {
+        self
+            .font(GasFont.label)
+            .textCase(.uppercase)
+            .tracking(1.1)
+            .foregroundStyle(GasAppColor.textTertiary)
+    }
+
     /// Вложенный экран, где главное — содержимое (переписка, канал, новый
     /// чат): компактный заголовок и без нижней панели вкладок. Прежде
     /// панель висела и здесь — над полем ввода, поверх QR-кода, — а большой
@@ -270,7 +360,7 @@ extension View {
     }
 }
 
-/// Фон переписки и канала — ночное небо (DESIGN.md, «Night scene»):
+/// Фон переписки и канала — тихое небо (DESIGN.md, «Quiet sky»):
 /// мягкое индиго сверху, тёплый отсвет снизу и редкие звёзды. Плоская
 /// заливка за пузырями выглядела пустой; узор — неподвижный и рисуется
 /// один раз (`drawingGroup`), прокрутку он не утяжеляет.

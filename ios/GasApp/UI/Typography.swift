@@ -40,6 +40,30 @@ enum GasFont {
         }
     }
 
+    // MARK: - Шкала (DESIGN.md, «Hierarchy»)
+    //
+    // Экраны набирали размеры на глаз — 11, 12, 13, 14, 15, 16, 17, — и
+    // соседние подписи отличались на точку. Шкала — по ролям.
+
+    /// Заголовок верхнего экрана, шаг онбординга: Rubik Black 28.
+    static let headline = display(28, relativeTo: .largeTitle)
+    /// Заголовок пустого экрана и крупной карточки: Rubik Black 22.
+    static let headlineSmall = display(22, relativeTo: .title2)
+    /// Заголовок карточки, имя в шапке: Inter 600 20.
+    static let title = text(20, .semibold, relativeTo: .title3)
+    /// Имя в строке списка, заголовок записи: Inter 600 17.
+    static let titleSmall = text(17, .semibold, relativeTo: .headline)
+    /// Текст сообщения, записи, описания: Inter 16.
+    static let body = text(16, relativeTo: .body)
+    /// Строка списка и пояснение под ней: Inter 15.
+    static let callout = text(15, relativeTo: .callout)
+    /// Подпись, превью, помощь под полем: Inter 13.
+    static let caption = text(13, relativeTo: .footnote)
+    /// Время, счётчики, «изм.»: Inter 12.
+    static let meta = text(12, relativeTo: .caption)
+    /// Заголовок группы и подпись поля: Inter 600 12, прописными (`gasLabel`).
+    static let label = text(12, .semibold, relativeTo: .caption)
+
     /// Шрифты системных панелей (заголовок навигации, вкладки) — один раз
     /// при запуске: SwiftUI сам их не берёт из окружения.
     @MainActor

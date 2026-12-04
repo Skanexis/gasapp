@@ -130,10 +130,10 @@ struct SettingsScreen: View {
                                         .transition(.opacity.combined(with: .scale(scale: 0.92)))
                                 } else {
                                     Circle()
-                                        .fill(LinearGradient(colors: [Color(red: 1, green: 0.85, blue: 0.3), Color(red: 1, green: 0.62, blue: 0.11)],
+                                        .fill(LinearGradient(colors: [GasAppColor.accentHover, GasAppColor.accent, GasAppColor.accentPressed],
                                                              startPoint: .topLeading, endPoint: .bottomTrailing))
                                     Text(initials).font(GasFont.display(30))
-                                        .foregroundStyle(Color(red: 0.16, green: 0.07, blue: 0))
+                                        .foregroundStyle(GasAppColor.accentOn)
                                 }
                                 if savingPhoto {
                                     Color.black.opacity(0.35)
@@ -142,7 +142,7 @@ struct SettingsScreen: View {
                             }
                             .frame(width: 92, height: 92)
                             .clipShape(Circle())
-                            .overlay(Circle().stroke(Color(red: 0.54, green: 0.2, blue: 0.08), lineWidth: 3))
+                            .overlay(Circle().strokeBorder(GasAppColor.accentEdge, lineWidth: 2.5))
                             Image(systemName: "camera.fill")
                                 .font(.system(size: 13, weight: .bold))
                                 .foregroundStyle(GasAppColor.accentOn)
@@ -200,27 +200,28 @@ struct SettingsScreen: View {
                 Section {
                     NavigationLink { NetworkScreen() } label: {
                         HStack {
-                            SettingRow(icon: "network", color: .blue, title: L10n.t("Подключение", "Connection", "Connessione"),
+                            SettingRow(icon: "network", tone: .sky, title: L10n.t("Подключение", "Connection", "Connessione"),
                                        detail: proxyName)
                             ConnectionBadge()
                         }
                     }
                     NavigationLink { DevicesScreen() } label: {
-                        SettingRow(icon: "ipad.and.iphone", color: .indigo, title: L10n.t("Устройства", "Devices", "Dispositivi"))
+                        SettingRow(icon: "ipad.and.iphone", tone: .violet, title: L10n.t("Устройства", "Devices", "Dispositivi"))
                     }
                     Toggle(isOn: $pushEnabled) {
-                        SettingRow(icon: "bell.badge.fill", color: .red, title: L10n.t("Уведомления", "Notifications", "Notifiche"))
+                        SettingRow(icon: "bell.badge.fill", tone: .peach, title: L10n.t("Уведомления", "Notifications", "Notifiche"))
                     }
                     .onChange(of: pushEnabled) { _, value in
                         Push.shared.enabled = value
                         Push.shared.sync()
                     }
                 } header: {
-                    Text(L10n.t("Связь", "Connection", "Connessione"))
+                    Text(L10n.t("Связь", "Connection", "Connessione")).gasLabel()
                 } footer: {
                     Text(L10n.t("Уведомление — только «Новые сообщения», без текста и имени. Напрямую сервер видит ваш IP-адрес, через Tor — нет.",
                                 "A notification only says “New messages” — no text or name. Directly, the server sees your IP address; via Tor it doesn’t.",
                                 "La notifica dice solo «Nuovi messaggi», senza testo né nome. In modalità diretta il server vede il tuo indirizzo IP, tramite Tor no."))
+                        .font(GasFont.caption).foregroundStyle(GasAppColor.textTertiary)
                 }
 
                 Section {
@@ -231,7 +232,7 @@ struct SettingsScreen: View {
                                 if value { askPinForBiometric = true } else { Biometric.disable(); biometricOn = false }
                             }
                         )) {
-                            SettingRow(icon: "faceid", color: .green, title: L10n.t("Вход по \(Biometric.name)", "Unlock with \(Biometric.name)", "Sblocca con \(Biometric.name)"))
+                            SettingRow(icon: "faceid", tone: .teal, title: L10n.t("Вход по \(Biometric.name)", "Unlock with \(Biometric.name)", "Sblocca con \(Biometric.name)"))
                         }
                     }
                     // Дольше — слабее: удлинить срок можно только по PIN.
@@ -251,7 +252,7 @@ struct SettingsScreen: View {
                         Text(L10n.t("Через 1 мин", "After 1 min", "Dopo 1 min")).tag(60)
                         Text(L10n.t("Через 5 мин", "After 5 min", "Dopo 5 min")).tag(300)
                     } label: {
-                        SettingRow(icon: "lock.rotation", color: .indigo, title: L10n.t("Автоблокировка", "Auto-lock", "Blocco automatico"))
+                        SettingRow(icon: "lock.rotation", tone: .violet, title: L10n.t("Автоблокировка", "Auto-lock", "Blocco automatico"))
                     }
                     // Один срок для всех чатов; в самом чате можно задать свой
                     // или выключить — он сильнее этого.
@@ -263,7 +264,7 @@ struct SettingsScreen: View {
                             Text(choice.title).tag(choice.seconds)
                         }
                     } label: {
-                        SettingRow(icon: "timer", color: .orange,
+                        SettingRow(icon: "timer", tone: .peach,
                                    title: L10n.t("Исчезающие сообщения", "Disappearing messages", "Messaggi effimeri"),
                                    detail: L10n.t("Для всех чатов. В чате можно поставить своё",
                                                   "For all chats. A chat can have its own",
@@ -279,7 +280,7 @@ struct SettingsScreen: View {
                             }
                         }
                     )) {
-                        SettingRow(icon: "eye.slash.fill", color: .indigo,
+                        SettingRow(icon: "eye.slash.fill", tone: .violet,
                                    title: L10n.t("Запрет снимков экрана", "Block screenshots", "Blocca screenshot"),
                                    detail: L10n.t("Скриншоты, запись экрана и ИИ-ассистенты видят пустой экран",
                                                   "Screenshots, screen recording and AI assistants see a blank screen",
@@ -291,7 +292,7 @@ struct SettingsScreen: View {
                         get: { lockOnScreenOff },
                         set: { value in if value { setDeviceLock(AppModel.lockOnScreenOffKey, true) } else { reauth = .disableDeviceLock(AppModel.lockOnScreenOffKey) } }
                     )) {
-                        SettingRow(icon: "lock.iphone", color: .blue,
+                        SettingRow(icon: "lock.iphone", tone: .sky,
                                    title: L10n.t("Запирать при блокировке телефона", "Lock when the phone locks", "Blocca quando il telefono si blocca"),
                                    detail: L10n.t("Отобранный телефон не держит переписку открытой", "A seized phone does not keep chats open", "Un telefono sequestrato non tiene le chat aperte"))
                     }
@@ -299,26 +300,26 @@ struct SettingsScreen: View {
                         get: { lockOnUsb },
                         set: { value in if value { setDeviceLock(AppModel.lockOnUsbKey, true) } else { reauth = .disableDeviceLock(AppModel.lockOnUsbKey) } }
                     )) {
-                        SettingRow(icon: "cable.connector", color: .teal,
+                        SettingRow(icon: "cable.connector", tone: .teal,
                                    title: L10n.t("Запирать при подключении кабеля", "Lock when a cable is connected", "Blocca quando si collega un cavo"),
                                    detail: L10n.t("Так подключают криминалистические комплексы. iOS не отличает компьютер от зарядки — запирает и зарядка",
                                                   "Forensic tools connect this way. iOS cannot tell a computer from a charger, so charging locks too",
                                                   "Gli strumenti forensi si collegano così. iOS non distingue un computer da un caricatore: blocca anche la ricarica"))
                     }
                     Toggle(isOn: Binding(get: { maxProtection }, set: { confirmMax = $0 })) {
-                        SettingRow(icon: "lock.shield.fill", color: .red,
+                        SettingRow(icon: "lock.shield.fill", tone: .sky,
                                    title: L10n.t("Максимальная защита", "Maximum protection", "Protezione massima"),
                                    detail: L10n.t("Против Cellebrite, GrayKey: переписка — только после Face ID или пароля iPhone",
                                                   "Against Cellebrite, GrayKey: chats open only after Face ID or the iPhone passcode",
                                                   "Contro Cellebrite, GrayKey: chat solo dopo Face ID o il codice dell’iPhone"))
                     }
                     Button { reauth = .duress } label: {
-                        SettingRow(icon: "exclamationmark.lock.fill", color: .red,
+                        SettingRow(icon: "exclamationmark.lock.fill", tone: .danger,
                                    title: L10n.t("PIN под принуждением", "PIN under duress", "PIN sotto coercizione"),
                                    detail: duressSet ? L10n.t("Задан", "On", "Attivo") : L10n.t("Нет", "Off", "No"))
                     }
                     Toggle(isOn: $presence) {
-                        SettingRow(icon: "eye.fill", color: .teal, title: L10n.t("Показывать, что я в сети", "Show when I’m online", "Mostra quando sono online"))
+                        SettingRow(icon: "eye.fill", tone: .teal, title: L10n.t("Показывать, что я в сети", "Show when I’m online", "Mostra quando sono online"))
                     }
                     .onChange(of: presence) { _, value in setPresence(value) }
                     // Включение — через подтверждение, выключение — по PIN:
@@ -327,48 +328,49 @@ struct SettingsScreen: View {
                         get: { wipeAfterTen },
                         set: { value in if value { confirmWipe = true } else { reauth = .disableWipe } }
                     )) {
-                        SettingRow(icon: "trash.fill", color: .red, title: L10n.t("Стереть всё после 10 неверных PIN", "Erase everything after 10 wrong PINs", "Cancella tutto dopo 10 PIN errati"))
+                        SettingRow(icon: "trash.fill", tone: .danger, title: L10n.t("Стереть всё после 10 неверных PIN", "Erase everything after 10 wrong PINs", "Cancella tutto dopo 10 PIN errati"))
                     }
                     NavigationLink { SecurityScreen() } label: {
-                        SettingRow(icon: "checkmark.shield.fill", color: .orange, title: L10n.t("Центр безопасности", "Security center", "Centro sicurezza"))
+                        SettingRow(icon: "checkmark.shield.fill", tone: .violet, title: L10n.t("Центр безопасности", "Security center", "Centro sicurezza"))
                     }
                     NavigationLink { VaultScreen() } label: {
-                        SettingRow(icon: "lock.square.stack.fill", color: .purple, title: L10n.t("Хранилище файлов", "File vault", "Cassaforte file"))
+                        SettingRow(icon: "lock.square.stack.fill", tone: .pink, title: L10n.t("Хранилище файлов", "File vault", "Cassaforte file"))
                     }
                 } header: {
-                    Text(L10n.t("Защита", "Security", "Sicurezza"))
+                    Text(L10n.t("Защита", "Security", "Sicurezza")).gasLabel()
                 } footer: {
                     Text(L10n.t("Стирание защищает от перебора, но ребёнок, играющий с телефоном, может всё стереть.",
                                 "Erasing stops guessing, but a child playing with the phone could erase everything.",
                                 "La cancellazione ferma i tentativi, ma un bambino che gioca con il telefono potrebbe cancellare tutto."))
+                        .font(GasFont.caption).foregroundStyle(GasAppColor.textTertiary)
                 }
 
                 // Боты — только у премиума: без него сервер их не создаст.
                 if premium {
                     Section {
                         NavigationLink { BotsScreen() } label: {
-                            SettingRow(icon: "cpu.fill", color: .mint, title: L10n.t("Мои боты", "My bots", "I miei bot"))
+                            SettingRow(icon: "cpu.fill", tone: .teal, title: L10n.t("Мои боты", "My bots", "I miei bot"))
                         }
                     } header: {
-                        Text(L10n.t("Боты", "Bots", "Bot"))
+                        Text(L10n.t("Боты", "Bots", "Bot")).gasLabel()
                     }
                 }
 
                 Section {
                     NavigationLink { BackupScreen() } label: {
-                        SettingRow(icon: "externaldrive.fill", color: .blue, title: L10n.t("Резервная копия", "Backup", "Backup"))
+                        SettingRow(icon: "externaldrive.fill", tone: .sky, title: L10n.t("Резервная копия", "Backup", "Backup"))
                     }
                     NavigationLink { RestoreScreen(recovering: false) { Inbox.shared.touch() } } label: {
-                        SettingRow(icon: "arrow.counterclockwise", color: .cyan, title: L10n.t("Восстановить из копии", "Restore from backup", "Ripristina da backup"))
+                        SettingRow(icon: "arrow.counterclockwise", tone: .teal, title: L10n.t("Восстановить из копии", "Restore from backup", "Ripristina da backup"))
                     }
                     NavigationLink { StorageScreen() } label: {
-                        SettingRow(icon: "internaldrive.fill", color: .gray, title: L10n.t("Место на устройстве", "Storage", "Spazio"))
+                        SettingRow(icon: "internaldrive.fill", tone: .slate, title: L10n.t("Место на устройстве", "Storage", "Spazio"))
                     }
                     Button { reauth = .export } label: {
-                        SettingRow(icon: "square.and.arrow.up.fill", color: .brown, title: L10n.t("Выгрузить мои данные", "Export my data", "Esporta i miei dati"))
+                        SettingRow(icon: "square.and.arrow.up.fill", tone: .peach, title: L10n.t("Выгрузить мои данные", "Export my data", "Esporta i miei dati"))
                     }
                 } header: {
-                    Text(L10n.t("Данные", "Data", "Dati"))
+                    Text(L10n.t("Данные", "Data", "Dati")).gasLabel()
                 }
 
                 // Как `DevicesActivity` на Android: только это устройство —
@@ -376,41 +378,40 @@ struct SettingsScreen: View {
                 // только здесь и на сервер не уходит.
                 Section {
                     HStack(spacing: 12) {
-                        SettingIcon(name: "iphone", color: .gray)
+                        SettingIcon(name: "iphone", tone: .slate)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(UIDevice.current.model).foregroundStyle(GasAppColor.textPrimary)
                             Text("ID \(CoreStore.shared.deviceId.map { String($0.prefix(8)) } ?? "—")")
                                 .font(.system(size: 12, design: .monospaced)).foregroundStyle(GasAppColor.textTertiary)
                         }
                         Spacer()
-                        Text(L10n.t("Это устройство", "This device", "Questo dispositivo"))
-                            .font(GasFont.text(11, .semibold)).foregroundStyle(GasAppColor.ok)
-                            .padding(.horizontal, 10).padding(.vertical, 4)
-                            .background(Capsule().fill(GasAppColor.ok.opacity(0.15)))
+                        StatusPill(text: L10n.t("Это устройство", "This device", "Questo dispositivo"), tone: .sky)
                     }
                 } header: {
-                    Text(L10n.t("Связанные устройства", "Linked devices", "Dispositivi collegati"))
+                    Text(L10n.t("Связанные устройства", "Linked devices", "Dispositivi collegati")).gasLabel()
                 } footer: {
                     Text(L10n.t("Каждое связанное устройство читает переписку целиком. Связывание появится вместе с синхронизацией между устройствами; пока аккаунт доступен только отсюда.",
                                 "Every linked device can read all of your messages. Device linking will come with multi-device sync; for now, your account works only on this device.", "Ogni dispositivo collegato può leggere tutti i tuoi messaggi. Il collegamento dei dispositivi arriverà con la sincronizzazione multi-dispositivo; per ora il tuo account funziona solo su questo dispositivo."))
+                        .font(GasFont.caption).foregroundStyle(GasAppColor.textTertiary)
                 }
 
                 Section {
-                    link(icon: "hand.raised.fill", color: .blue, L10n.t("Политика конфиденциальности", "Privacy policy", "Informativa sulla privacy"), "privacy/")
-                    link(icon: "doc.text.fill", color: .gray, L10n.t("Условия использования", "Terms of use", "Termini d’uso"), "terms/")
-                    link(icon: "person.3.fill", color: .orange, L10n.t("Правила сообщества", "Community guidelines", "Linee guida della community"), "community-guidelines/")
-                    link(icon: "questionmark.bubble.fill", color: .green, L10n.t("Поддержка", "Support", "Assistenza"), "support/")
+                    link(icon: "hand.raised.fill", tone: .sky, L10n.t("Политика конфиденциальности", "Privacy policy", "Informativa sulla privacy"), "privacy/")
+                    link(icon: "doc.text.fill", tone: .slate, L10n.t("Условия использования", "Terms of use", "Termini d’uso"), "terms/")
+                    link(icon: "person.3.fill", tone: .pink, L10n.t("Правила сообщества", "Community guidelines", "Linee guida della community"), "community-guidelines/")
+                    link(icon: "questionmark.bubble.fill", tone: .teal, L10n.t("Поддержка", "Support", "Assistenza"), "support/")
                     // Язык приложения выбирается в настройках iOS (как
                     // «Язык приложения» на Android 13+).
                     Button {
                         if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
                     } label: {
-                        SettingRow(icon: "globe", color: .blue, title: L10n.t("Язык приложения", "App language", "Lingua dell’app"), external: true)
+                        SettingRow(icon: "globe", tone: .sky, title: L10n.t("Язык приложения", "App language", "Lingua dell’app"), external: true)
                     }
                 } header: {
-                    Text(L10n.t("О приложении", "About", "Informazioni"))
+                    Text(L10n.t("О приложении", "About", "Informazioni")).gasLabel()
                 } footer: {
                     Text("GasApp · \(L10n.t("ядро", "core", "core")) \(coreVersion()) · \(L10n.t("протокол", "protocol", "protocollo")) \(protocolVersion())")
+                        .font(GasFont.caption).foregroundStyle(GasAppColor.textTertiary)
                 }
 
                 Section {
@@ -428,6 +429,7 @@ struct SettingsScreen: View {
                 } footer: {
                     Text(L10n.t("Аккаунт удаляется на сервере, переписка — с этого телефона. Вернуть нельзя.",
                                 "The account is deleted on the server and messages from this phone. This can’t be undone.", "L’account viene eliminato dal server e i messaggi da questo telefono. Non si può annullare."))
+                        .font(GasFont.caption).foregroundStyle(GasAppColor.textTertiary)
                 }
             }
             .listRowBackground(GasAppColor.bgCard)
@@ -530,9 +532,9 @@ struct SettingsScreen: View {
                       defaultFilename: "gasapp-my-data.json") { _ in exportDocument = nil }
     }
 
-    private func link(icon: String, color: Color, _ title: String, _ path: String) -> some View {
+    private func link(icon: String, tone: GasTone, _ title: String, _ path: String) -> some View {
         Link(destination: AppConfig.docsURL.appendingPathComponent(path)) {
-            SettingRow(icon: icon, color: color, title: title, external: true)
+            SettingRow(icon: icon, tone: tone, title: title, external: true)
         }
     }
 
@@ -772,7 +774,7 @@ struct SettingsScreen: View {
 /// Строка настроек: цветной значок, название, значение справа.
 struct SettingRow: View {
     let icon: String
-    let color: Color
+    let tone: GasTone
     let title: String
     var value: String?
     var detail: String?
@@ -780,7 +782,7 @@ struct SettingRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            SettingIcon(name: icon, color: color)
+            SettingIcon(name: icon, tone: tone)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).foregroundStyle(GasAppColor.textPrimary)
                 if let detail, !detail.isEmpty {
@@ -798,17 +800,24 @@ struct SettingRow: View {
     }
 }
 
-/// Значок строки настроек — белый символ на цветной плашке.
+/// Значок строки настроек: символ цветом оттенка на плашке того же цвета
+/// (16 %, сверху светлее) с тонкой кромкой — как инициалы на аватаре.
+/// Прежде — белый символ на системной заливке (`.red`, `.green`):
+/// «Уведомления» были красными, Face ID — зелёным, а эти цвета в GasApp
+/// означают «опасно» и «сверено» (DESIGN.md, «The Semantic Colours Rule»).
 struct SettingIcon: View {
     let name: String
-    let color: Color
+    let tone: GasTone
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
         Image(systemName: name)
-            .font(.system(size: 15, weight: .semibold))
-            .foregroundStyle(.white)
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(tone.ink)
             .frame(width: 30, height: 30)
-            .background(RoundedRectangle(cornerRadius: 8).fill(color.gradient))
+            .background(shape.fill(LinearGradient(colors: [tone.ink.opacity(0.24), tone.ink.opacity(0.12)],
+                                                  startPoint: .top, endPoint: .bottom)))
+            .overlay(shape.strokeBorder(tone.ink.opacity(0.22), lineWidth: 1))
             .accessibilityHidden(true)
     }
 }

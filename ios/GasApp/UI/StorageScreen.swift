@@ -32,10 +32,11 @@ struct StorageScreen: View {
                         Text(message).foregroundStyle(GasAppColor.ok)
                     }
                 } header: {
-                    Text(L10n.t("Очистка", "Cleanup", "Pulizia"))
+                    Text(L10n.t("Очистка", "Cleanup", "Pulizia")).gasLabel()
                 } footer: {
                     Text(L10n.t("Удаление необратимо: сервер копий не хранит, и восстановить стёртое будет неоткуда.",
                                 "Deletion cannot be undone: the server keeps no copies, so there is nothing to restore from.", "L’eliminazione non si può annullare: il server non conserva copie, quindi non c’è nulla da cui ripristinare."))
+                        .font(GasFont.caption).foregroundStyle(GasAppColor.textTertiary)
                 }
             }
             .listRowBackground(GasAppColor.bgCard)

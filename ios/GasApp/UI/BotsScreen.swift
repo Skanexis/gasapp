@@ -53,7 +53,7 @@ struct BotsScreen: View {
             Group {
             Section {
                 HStack(alignment: .top, spacing: 14) {
-                    SettingIcon(name: "cpu.fill", color: .mint)
+                    SettingIcon(name: "cpu.fill", tone: .teal)
                     Text(L10n.t("Бот — отдельный аккаунт, который ведёт ваша программа: отвечает на сообщения, а назначенный администратором — пишет в канал, одобряет заявки и удаляет подписчиков. Имя бота кончается на bot.",
                                 "A bot is a separate account run by your program: it answers messages and, once made an administrator, posts to a channel, approves requests and removes subscribers. A bot name ends in bot.", "Un bot è un account separato gestito dal tuo programma: risponde ai messaggi e, se nominato amministratore, pubblica in un canale, approva le richieste e rimuove gli iscritti. Il nome di un bot termina con bot."))
                         .font(GasFont.text(14)).foregroundStyle(GasAppColor.textSecondary)
@@ -100,9 +100,9 @@ struct BotsScreen: View {
                     }
                     .disabled(working || nameState != .ok)
                 } header: {
-                    Text(L10n.t("Создать бота", "Create a bot", "Crea un bot"))
+                    Text(L10n.t("Создать бота", "Create a bot", "Crea un bot")).gasLabel()
                 } footer: {
-                    Text(error ?? nameHint)
+                    Text(error ?? nameHint).font(GasFont.caption)
                         .foregroundStyle(error != nil || nameState == .bad ? GasAppColor.error : GasAppColor.textTertiary)
                 }
                 .animation(.easeInOut(duration: 0.15), value: nameState)
@@ -121,7 +121,7 @@ struct BotsScreen: View {
                             .contextMenu { botActions(bot) }
                     }
                 } header: {
-                    Text(L10n.t("Мои боты", "My bots", "I miei bot"))
+                    Text(L10n.t("Мои боты", "My bots", "I miei bot")).gasLabel()
                 } footer: {
                     if bots.contains(where: \.transferring) {
                         Text(L10n.t("«Переносится» — выдан токен переноса: как только программа бота зарегистрируется с ним на новой машине, прежняя отключится. У собеседников сменится ключ бота, администратором каналов его надо назначить заново.",
