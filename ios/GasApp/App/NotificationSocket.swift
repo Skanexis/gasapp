@@ -179,6 +179,16 @@ final class NotificationSocket {
         return true
     }
 
+    /// Отправляет текстовый кадр в открытый сокет — подтверждения приёма
+    /// (`{"ack":[…]}`): без запроса. `false` — сокета нет или кадр не ушёл;
+    /// тогда подтверждения уходят запросом.
+    func send(text: String) async -> Bool {
+        guard connected, let socket = task else { return false }
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            socket.send(.string(text)) { error in continuation.resume(returning: error == nil) }
+        }
+    }
+
     private nonisolated func ping(_ socket: URLSessionWebSocketTask) async -> Bool {
         await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
             socket.sendPing { error in continuation.resume(returning: error == nil) }

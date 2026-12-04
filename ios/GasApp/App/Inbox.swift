@@ -153,6 +153,8 @@ final class Inbox {
     @ObservationIgnored private var postReceiveRunning = false
     /// Пока шло — пришло ещё: пройти снова сразу после.
     @ObservationIgnored private var postReceiveAgain = false
+    /// Сервер принимает подтверждения приёма кадром сокета (`FfiPushed.socketAcks`).
+    @ObservationIgnored private var socketAcks = false
 
     /// Звали ли приём, пока он шёл.
     @ObservationIgnored private var again = false
@@ -246,13 +248,29 @@ final class Inbox {
         Task {
             repeat {
                 postReceiveAgain = false
+                // Подтверждение — по сокету, без запроса, если сервер так
+                // принимает.
+                if socketAcks { await acknowledgeOverSocket(messenger) }
                 _ = try? await Background.run {
-                    _ = try? messenger.flushAcknowledgements(deviceId: device, nowMillis: CoreStore.nowMillis)
+                    // Две галочки собеседнику — раньше подтверждения запросом:
+                    // прежде собеседник ждал ещё и его круг (через Tor — секунды).
                     _ = try? messenger.sendDeliveryReceipts(nowMillis: CoreStore.nowMillis)
+                    // Что не ушло по сокету (или сервер прежний) — запросом.
+                    _ = try? messenger.flushAcknowledgements(deviceId: device, nowMillis: CoreStore.nowMillis)
                     _ = try? messenger.afterReceive(nowMillis: CoreStore.nowMillis)
                 }
             } while postReceiveAgain
             postReceiveRunning = false
+        }
+    }
+
+    /// Подтверждения приёма кадрами сокета (`{"ack":[…]}`). Кадр не ушёл —
+    /// подтверждения возвращаются в ядро и уходят запросом следом.
+    private func acknowledgeOverSocket(_ messenger: Messenger) async {
+        while let acks = try? await Background.run({ try messenger.takeSocketAcks() }) {
+            if await NotificationSocket.shared.send(text: acks.frame) { continue }
+            _ = try? await Background.run { try messenger.returnSocketAcks(ids: acks.ids) }
+            return
         }
     }
 
@@ -274,6 +292,7 @@ final class Inbox {
             return
         }
         serverReachable()
+        socketAcks = pushed.socketAcks
         if pushed.envelopes > 0 {
             afterReceiving(messenger: messenger, device: device)
             // Фото собеседников — не на каждое сообщение пачки: не чаще раза

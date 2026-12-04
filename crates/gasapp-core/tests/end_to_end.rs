@@ -11341,6 +11341,54 @@ fn pushed_envelopes_are_received_like_the_queue() {
     assert!(bob.process_pushed(&bob_device, &huge, later(5)).is_err());
 }
 
+/// ⚡ Подтверждение кадром сокета: узел, объявивший `"ack":true`, получает
+/// подтверждения по сокету (`take_acknowledgements`), без запроса. Кадр не
+/// ушёл — подтверждения возвращаются и уходят запросом; прежний узел (без
+/// признака) — только запросом.
+#[test]
+fn pushed_envelopes_can_be_acknowledged_over_the_socket() {
+    let server = FakeServer::new();
+    let dir = tempfile::tempdir().expect("каталог");
+    let (alice, bob, _alice_device, bob_device) = alice_and_bob(&server, &dir);
+
+    alice
+        .send_message("bob", "по сокету", now(), &mut OsRng)
+        .expect("отправлено");
+    let queue: Vec<EnvelopeResponse> = server
+        .state
+        .borrow()
+        .queues
+        .get(&bob_device)
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        !bob.process_pushed(&bob_device, r#"{"envelopes":[],"more":false}"#, later(1))
+            .expect("принято")
+            .socket_acks,
+        "прежний узел подтверждений по сокету не принимает"
+    );
+
+    let json = serde_json::json!({ "envelopes": queue, "more": false, "ack": true }).to_string();
+    let pushed = bob
+        .process_pushed(&bob_device, &json, later(2))
+        .expect("принято");
+    assert!(pushed.socket_acks);
+
+    let ids = bob.take_acknowledgements().expect("подтверждения");
+    let expected: Vec<String> = queue.iter().map(|e| e.envelope_id.clone()).collect();
+    assert_eq!(ids, expected, "ровно сохранённые конверты, без повторов");
+    assert!(bob.take_acknowledgements().expect("пусто").is_empty());
+    let frame: serde_json::Value =
+        serde_json::from_str(&gasapp_core::client::socket_ack_frame(&ids)).expect("кадр");
+    assert_eq!(frame["ack"].as_array().map(Vec::len), Some(ids.len()));
+
+    // Кадр не ушёл — вернуть: подтверждение уходит запросом.
+    bob.return_acknowledgements(ids).expect("вернуть");
+    bob.flush_acknowledgements(&bob_device, later(3))
+        .expect("подтверждено");
+    assert_eq!(server.queue_len(&bob_device), 0);
+}
+
 /// Приложение выгрузили до подтверждения приёма: сервер выдаёт те же
 /// конверты снова. Они узнаются по отметке «обработан» и подтверждаются
 /// молча — без дублей и без ложных «нечитаемых» в журнале безопасности.

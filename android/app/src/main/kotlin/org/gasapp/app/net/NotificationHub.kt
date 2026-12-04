@@ -62,7 +62,12 @@ object NotificationHub {
         Thread(task, "gasapp-after-receive").apply { isDaemon = true }
     }
 
+    @Volatile
     private var socket: NotificationSocket? = null
+
+    /** Сервер принимает подтверждения приёма кадром сокета (`FfiPushed.socketAcks`). */
+    @Volatile
+    private var socketAcks = false
     private var socketDevice: String? = null
 
     private val closeTask = Runnable { closeNow() }
@@ -181,6 +186,7 @@ object NotificationHub {
             if (pushed.envelopes > 0u || pushed.more) dispatch(fresh = !pushed.more)
         }
 
+        socketAcks = pushed.socketAcks
         if (pushed.envelopes > 0u) afterReceiving(device)
     }
 
@@ -205,16 +211,36 @@ object NotificationHub {
                 while (postReceiveAgain.getAndSet(false)) {
                     val messenger = runCatching { Core.messenger() }.getOrNull() ?: break
                     val now = System.currentTimeMillis()
-                    // Подтверждение — чтобы сервер не прислал эти же снова.
-                    runCatching { messenger.flushAcknowledgements(device, now) }
-                    // Две галочки собеседнику — за принятое.
+                    // Подтверждение — чтобы сервер не прислал эти же снова:
+                    // по сокету, без запроса, если сервер так принимает.
+                    if (socketAcks) acknowledgeOverSocket(messenger)
+                    // Две галочки собеседнику — за принятое. Раньше
+                    // подтверждения запросом: прежде собеседник ждал ещё и его
+                    // круг (через Tor — секунды).
                     runCatching { messenger.sendDeliveryReceipts(now) }
+                    // Что не ушло по сокету (или сервер прежний) — запросом.
+                    runCatching { messenger.flushAcknowledgements(device, now) }
                     runCatching { messenger.afterReceive(now) }
                 }
             } finally {
                 postReceiveRunning.set(false)
                 // Пришло между последней проверкой и снятием отметки.
                 if (postReceiveAgain.get()) afterReceiving(device)
+            }
+        }
+    }
+
+    /**
+     * Подтверждения приёма кадрами сокета (`{"ack":[…]}`). Кадр не ушёл —
+     * подтверждения возвращаются в ядро и уходят запросом следом.
+     */
+    private fun acknowledgeOverSocket(messenger: uniffi.gasapp.Messenger) {
+        val open = socket ?: return
+        while (true) {
+            val acks = runCatching { messenger.takeSocketAcks() }.getOrNull() ?: return
+            if (!open.sendText(acks.frame)) {
+                runCatching { messenger.returnSocketAcks(acks.ids) }
+                return
             }
         }
     }

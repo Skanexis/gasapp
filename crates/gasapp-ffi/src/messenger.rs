@@ -457,7 +457,9 @@ fn outbox_now(now_millis: i64) -> Timestamp {
         now_millis.max(
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |since| i64::try_from(since.as_millis()).unwrap_or(i64::MAX)),
+                .map_or(0, |since| {
+                    i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+                }),
         ),
     )
 }
@@ -497,6 +499,19 @@ pub struct FfiPushed {
     pub envelopes: u32,
     /// На сервере ждёт ещё — забрать очередь запросом.
     pub more: bool,
+    /// Узел принимает подтверждения кадром сокета: отправить их по сокету
+    /// ([`Messenger::take_socket_acks`]), а не запросом.
+    pub socket_acks: bool,
+}
+
+/// Подтверждения приёма для кадра сокета ([`Messenger::take_socket_acks`]).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiSocketAcks {
+    /// Текст кадра: `{"ack":[…]}`.
+    pub frame: String,
+    /// Конверты в кадре — вернуть ([`Messenger::return_socket_acks`]), если
+    /// кадр не ушёл.
+    pub ids: Vec<String>,
 }
 
 /// Клиент под замком каналов ([`Messenger::channel_client`]).
@@ -577,12 +592,12 @@ impl Messenger {
             // Серия: discovery для следующего сообщения — пока это в пути,
             // а не после него. Сообщение — круг через Tor вместо двух.
             // 🔐 Каждый ответ по-прежнему одному сообщению (`prefetched`).
-            let next_needs_discovery =
-                waiting > 1 && self.client.prefetched_count(peer, now) < 2;
+            let next_needs_discovery = waiting > 1 && self.client.prefetched_count(peer, now) < 2;
             let report = std::thread::scope(|scope| {
                 if next_needs_discovery {
                     scope.spawn(|| {
-                        let _ = guard(|| self.client.prefetch_discovery(peer, outbox_now(now_millis)));
+                        let _ =
+                            guard(|| self.client.prefetch_discovery(peer, outbox_now(now_millis)));
                     });
                 }
                 let client = self.client_for_send().ok()?;
@@ -618,8 +633,7 @@ impl Messenger {
     /// Замок для фоновой работы: сначала пропускает ждущие отправки и приём.
     pub(crate) fn client_background(&self) -> Result<Locked<'_>, FfiError> {
         let started = std::time::Instant::now();
-        while self.core.priority_waiting() && started.elapsed() < YIELD_TO_SENDS
-        {
+        while self.core.priority_waiting() && started.elapsed() < YIELD_TO_SENDS {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         self.client()
@@ -863,7 +877,12 @@ impl Messenger {
         crate::tor::prepare_send();
         let writer = self.writer()?;
         let queued = guard(|| {
-            writer.queue_message(&peer_username, &text, reply_to, Timestamp::from_millis(now_millis))
+            writer.queue_message(
+                &peer_username,
+                &text,
+                reply_to,
+                Timestamp::from_millis(now_millis),
+            )
         })?;
         self.outbox_version
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
@@ -903,7 +922,9 @@ impl Messenger {
         let mut reread = true;
         std::thread::scope(|scope| -> Result<(), FfiError> {
             loop {
-                let version = self.outbox_version.load(std::sync::atomic::Ordering::Acquire);
+                let version = self
+                    .outbox_version
+                    .load(std::sync::atomic::Ordering::Acquire);
                 if reread || seen_version != Some(version) {
                     seen_version = Some(version);
                     reread = false;
@@ -996,7 +1017,8 @@ impl Messenger {
         if let Ok(client) = self.client_background() {
             let _yield = gasapp_core::client::YieldAllowed::start();
             let _ = guard(|| {
-                client.send_pending_history(Timestamp::from_millis(now_millis), &mut rand_core::OsRng)
+                client
+                    .send_pending_history(Timestamp::from_millis(now_millis), &mut rand_core::OsRng)
             });
         }
         // Назначения администратором канала — канал добавляется сам, уже с
@@ -1971,7 +1993,35 @@ impl Messenger {
             accepted: u32::try_from(pushed.accepted).unwrap_or(u32::MAX),
             envelopes: u32::try_from(pushed.envelopes).unwrap_or(u32::MAX),
             more: pushed.more,
+            socket_acks: pushed.socket_acks,
         })
+    }
+
+    /// Отложенные подтверждения приёма — кадром для сокета, если узел их так
+    /// принимает ([`FfiPushed::socket_acks`]): по открытому сокету, без
+    /// запроса — через Tor это круг, и две галочки собеседнику уходят на
+    /// него раньше. `None` — подтверждать нечего. Без сети, вне замка ядра.
+    ///
+    /// # Errors
+    ///
+    /// [`FfiError::Core`] — замок отравлен.
+    pub fn take_socket_acks(&self) -> Result<Option<FfiSocketAcks>, FfiError> {
+        let ids = guard(|| self.client.take_acknowledgements())?;
+        if ids.is_empty() {
+            return Ok(None);
+        }
+        let frame = gasapp_core::client::socket_ack_frame(&ids);
+        Ok(Some(FfiSocketAcks { frame, ids }))
+    }
+
+    /// Возвращает подтверждения, кадр с которыми не ушёл: уйдут запросом
+    /// ([`Messenger::flush_acknowledgements`]). Без сети.
+    ///
+    /// # Errors
+    ///
+    /// [`FfiError::Core`] — замок отравлен.
+    pub fn return_socket_acks(&self, ids: Vec<String>) -> Result<(), FfiError> {
+        guard(|| self.client.return_acknowledgements(ids))
     }
 
     /// Сетевые доделки после приёма по сокету — то, что

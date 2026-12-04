@@ -1192,6 +1192,10 @@ internal open class UniffiVTableCallbackInterfaceHttpTransport(
 
 
 
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -1555,6 +1559,8 @@ fun uniffi_gasapp_checksum_method_messenger_restore_backup(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_retry_message(
 ): Short
+fun uniffi_gasapp_checksum_method_messenger_return_socket_acks(
+): Short
 fun uniffi_gasapp_checksum_method_messenger_revoke_channel_invite(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_run_post_send(
@@ -1636,6 +1642,8 @@ fun uniffi_gasapp_checksum_method_messenger_start_device_link(
 fun uniffi_gasapp_checksum_method_messenger_sync_channel(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_sync_channels(
+): Short
+fun uniffi_gasapp_checksum_method_messenger_take_socket_acks(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_tor_bridges(
 ): Short
@@ -1979,6 +1987,8 @@ fun uniffi_gasapp_fn_method_messenger_restore_backup(`ptr`: Pointer,`recoveryKey
 ): RustBuffer.ByValue
 fun uniffi_gasapp_fn_method_messenger_retry_message(`ptr`: Pointer,`messageId`: RustBuffer.ByValue,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): Byte
+fun uniffi_gasapp_fn_method_messenger_return_socket_acks(`ptr`: Pointer,`ids`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
 fun uniffi_gasapp_fn_method_messenger_revoke_channel_invite(`ptr`: Pointer,`channelId`: RustBuffer.ByValue,`link`: RustBuffer.ByValue,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_gasapp_fn_method_messenger_run_post_send(`ptr`: Pointer,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -2061,6 +2071,8 @@ fun uniffi_gasapp_fn_method_messenger_sync_channel(`ptr`: Pointer,`channelId`: R
 ): Int
 fun uniffi_gasapp_fn_method_messenger_sync_channels(`ptr`: Pointer,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): Int
+fun uniffi_gasapp_fn_method_messenger_take_socket_acks(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_gasapp_fn_method_messenger_tor_bridges(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_gasapp_fn_method_messenger_unblock_chat(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2823,6 +2835,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_gasapp_checksum_method_messenger_retry_message() != 44557.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_gasapp_checksum_method_messenger_return_socket_acks() != 50102.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_gasapp_checksum_method_messenger_revoke_channel_invite() != 8170.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2944,6 +2959,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_method_messenger_sync_channels() != 42117.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_gasapp_checksum_method_messenger_take_socket_acks() != 5833.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_method_messenger_tor_bridges() != 37306.toShort()) {
@@ -5294,6 +5312,16 @@ public interface MessengerInterface {
     fun `retryMessage`(`messageId`: kotlin.String, `nowMillis`: kotlin.Long): kotlin.Boolean
     
     /**
+     * Возвращает подтверждения, кадр с которыми не ушёл: уйдут запросом
+     * ([`Messenger::flush_acknowledgements`]). Без сети.
+     *
+     * # Errors
+     *
+     * [`FfiError::Core`] — замок отравлен.
+     */
+    fun `returnSocketAcks`(`ids`: List<kotlin.String>)
+    
+    /**
      * Отзывает ссылку-приглашение. Сетевой вызов.
      *
      * # Errors
@@ -5780,6 +5808,18 @@ public interface MessengerInterface {
      * [`FfiError::Core`] — чтение хранилища не удалось.
      */
     fun `syncChannels`(`nowMillis`: kotlin.Long): kotlin.UInt
+    
+    /**
+     * Отложенные подтверждения приёма — кадром для сокета, если узел их так
+     * принимает ([`FfiPushed::socket_acks`]): по открытому сокету, без
+     * запроса — через Tor это круг, и две галочки собеседнику уходят на
+     * него раньше. `None` — подтверждать нечего. Без сети, вне замка ядра.
+     *
+     * # Errors
+     *
+     * [`FfiError::Core`] — замок отравлен.
+     */
+    fun `takeSocketAcks`(): FfiSocketAcks?
     
     /**
      * Мосты Tor; пусто — прямое подключение к сети Tor.
@@ -8854,6 +8894,26 @@ open class Messenger: Disposable, AutoCloseable, MessengerInterface
 
     
     /**
+     * Возвращает подтверждения, кадр с которыми не ушёл: уйдут запросом
+     * ([`Messenger::flush_acknowledgements`]). Без сети.
+     *
+     * # Errors
+     *
+     * [`FfiError::Core`] — замок отравлен.
+     */
+    @Throws(FfiException::class)override fun `returnSocketAcks`(`ids`: List<kotlin.String>)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_method_messenger_return_socket_acks(
+        it, FfiConverterSequenceString.lower(`ids`),_status)
+}
+    }
+    
+    
+
+    
+    /**
      * Отзывает ссылку-приглашение. Сетевой вызов.
      *
      * # Errors
@@ -9766,6 +9826,29 @@ open class Messenger: Disposable, AutoCloseable, MessengerInterface
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.INSTANCE.uniffi_gasapp_fn_method_messenger_sync_channels(
         it, FfiConverterLong.lower(`nowMillis`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Отложенные подтверждения приёма — кадром для сокета, если узел их так
+     * принимает ([`FfiPushed::socket_acks`]): по открытому сокету, без
+     * запроса — через Tor это круг, и две галочки собеседнику уходят на
+     * него раньше. `None` — подтверждать нечего. Без сети, вне замка ядра.
+     *
+     * # Errors
+     *
+     * [`FfiError::Core`] — замок отравлен.
+     */
+    @Throws(FfiException::class)override fun `takeSocketAcks`(): FfiSocketAcks? {
+            return FfiConverterOptionalTypeFfiSocketAcks.lift(
+    callWithPointer {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_method_messenger_take_socket_acks(
+        it, _status)
 }
     }
     )
@@ -12246,7 +12329,12 @@ data class FfiPushed (
     /**
      * На сервере ждёт ещё — забрать очередь запросом.
      */
-    var `more`: kotlin.Boolean
+    var `more`: kotlin.Boolean, 
+    /**
+     * Узел принимает подтверждения кадром сокета: отправить их по сокету
+     * ([`Messenger::take_socket_acks`]), а не запросом.
+     */
+    var `socketAcks`: kotlin.Boolean
 ) {
     
     companion object
@@ -12261,19 +12349,22 @@ public object FfiConverterTypeFfiPushed: FfiConverterRustBuffer<FfiPushed> {
             FfiConverterUInt.read(buf),
             FfiConverterUInt.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
     override fun allocationSize(value: FfiPushed) = (
             FfiConverterUInt.allocationSize(value.`accepted`) +
             FfiConverterUInt.allocationSize(value.`envelopes`) +
-            FfiConverterBoolean.allocationSize(value.`more`)
+            FfiConverterBoolean.allocationSize(value.`more`) +
+            FfiConverterBoolean.allocationSize(value.`socketAcks`)
     )
 
     override fun write(value: FfiPushed, buf: ByteBuffer) {
             FfiConverterUInt.write(value.`accepted`, buf)
             FfiConverterUInt.write(value.`envelopes`, buf)
             FfiConverterBoolean.write(value.`more`, buf)
+            FfiConverterBoolean.write(value.`socketAcks`, buf)
     }
 }
 
@@ -12792,6 +12883,48 @@ public object FfiConverterTypeFfiSecurityReport: FfiConverterRustBuffer<FfiSecur
             FfiConverterBoolean.write(value.`addressHidden`, buf)
             FfiConverterUInt.write(value.`passed`, buf)
             FfiConverterUInt.write(value.`total`, buf)
+    }
+}
+
+
+
+/**
+ * Подтверждения приёма для кадра сокета ([`Messenger::take_socket_acks`]).
+ */
+data class FfiSocketAcks (
+    /**
+     * Текст кадра: `{"ack":[…]}`.
+     */
+    var `frame`: kotlin.String, 
+    /**
+     * Конверты в кадре — вернуть ([`Messenger::return_socket_acks`]), если
+     * кадр не ушёл.
+     */
+    var `ids`: List<kotlin.String>
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiSocketAcks: FfiConverterRustBuffer<FfiSocketAcks> {
+    override fun read(buf: ByteBuffer): FfiSocketAcks {
+        return FfiSocketAcks(
+            FfiConverterString.read(buf),
+            FfiConverterSequenceString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiSocketAcks) = (
+            FfiConverterString.allocationSize(value.`frame`) +
+            FfiConverterSequenceString.allocationSize(value.`ids`)
+    )
+
+    override fun write(value: FfiSocketAcks, buf: ByteBuffer) {
+            FfiConverterString.write(value.`frame`, buf)
+            FfiConverterSequenceString.write(value.`ids`, buf)
     }
 }
 
@@ -14166,6 +14299,38 @@ public object FfiConverterOptionalTypeFfiPendingRegistration: FfiConverterRustBu
         } else {
             buf.put(1)
             FfiConverterTypeFfiPendingRegistration.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeFfiSocketAcks: FfiConverterRustBuffer<FfiSocketAcks?> {
+    override fun read(buf: ByteBuffer): FfiSocketAcks? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeFfiSocketAcks.read(buf)
+    }
+
+    override fun allocationSize(value: FfiSocketAcks?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeFfiSocketAcks.allocationSize(value)
+        }
+    }
+
+    override fun write(value: FfiSocketAcks?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeFfiSocketAcks.write(value, buf)
         }
     }
 }

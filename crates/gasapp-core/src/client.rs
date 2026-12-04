@@ -27,8 +27,8 @@
 //! обращений к `gasapp-protocol`. Это граница, за которой начинается
 //! проверяемый фаззингом код.
 
-use std::collections::{HashMap, HashSet};
 use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use gasapp_backup::RecoveryKey;
@@ -96,11 +96,11 @@ pub use linking::{LinkOffer, OwnDevice};
 pub use network::{SecurityReport, BACKUP_MAX_AGE_MILLIS, PROXY_SETTING};
 pub use notify::{new_notify_token, PushProvider, NOTIFY_TOKEN_LEN};
 pub use outbox::OutboxReport;
-pub use yielding::{allow_network_yield, network_may_yield, YieldAllowed};
 use rand_core::{CryptoRng, RngCore};
 pub use signup::PendingRegistration;
 pub use timers::ChatTimer;
 pub use web_app::{WebAppLaunch, WebAppUser, WEB_APP_DATA_TTL_SECS};
+pub use yielding::{allow_network_yield, network_may_yield, YieldAllowed};
 
 use crate::session::{self, derive_chat_id};
 
@@ -404,6 +404,19 @@ pub struct Pushed {
     pub envelopes: usize,
     /// На сервере ждёт ещё — забрать очередь запросом.
     pub more: bool,
+    /// Узел принимает подтверждения кадром сокета (`{"ack":[…]}`): их можно
+    /// отправить по сокету ([`Client::take_acknowledgements`]) вместо
+    /// запроса. Прежний узел кадр проигнорировал бы — тогда только запросом.
+    pub socket_acks: bool,
+}
+
+/// Сколько подтверждений в одном кадре сокета (предел узла).
+pub const MAX_SOCKET_ACKS: usize = 100;
+
+/// Кадр сокета с подтверждениями приёма: `{"ack":[…]}`.
+#[must_use]
+pub fn socket_ack_frame(ids: &[String]) -> String {
+    serde_json::json!({ "ack": ids }).to_string()
 }
 
 impl<T: Transport> Client<T> {
@@ -530,9 +543,12 @@ impl<T: Transport> Client<T> {
             return 0;
         };
         self.prefetched.lock().ok().map_or(0, |cache| {
-            cache
-                .get(&name)
-                .map_or(0, |queue| queue.iter().filter(|(_, at)| prefetch_fresh(*at, now)).count())
+            cache.get(&name).map_or(0, |queue| {
+                queue
+                    .iter()
+                    .filter(|(_, at)| prefetch_fresh(*at, now))
+                    .count()
+            })
         })
     }
 
@@ -1590,6 +1606,10 @@ impl<T: Transport> Client<T> {
             .get("more")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false);
+        let socket_acks = value
+            .get("ack")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
         let envelopes: Vec<EnvelopeResponse> = serde_json::from_value(
             value
                 .get_mut("envelopes")
@@ -1606,7 +1626,43 @@ impl<T: Transport> Client<T> {
             accepted,
             envelopes: count,
             more,
+            socket_acks,
         })
+    }
+
+    /// Забирает отложенные подтверждения — до [`MAX_SOCKET_ACKS`] — для
+    /// отправки кадром сокета `{"ack":[…]}` (узел умеет, см.
+    /// [`Pushed::socket_acks`]). Кадр не ушёл — вернуть
+    /// ([`Client::return_acknowledgements`]): иначе сервер прислал бы
+    /// конверты снова.
+    ///
+    /// 🔐 Только сохранённое: отложенные подтверждения появляются после
+    /// фиксации пачки (`Client::process`).
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Storage`] — замок отравлен.
+    pub fn take_acknowledgements(&self) -> Result<Vec<String>> {
+        let mut pending = self
+            .deferred_acks
+            .lock()
+            .map_err(|_| GasAppError::Storage)?;
+        let take = pending.len().min(MAX_SOCKET_ACKS);
+        Ok(pending.drain(..take).collect())
+    }
+
+    /// Возвращает подтверждения, не ушедшие кадром сокета: уйдут
+    /// запросом ([`Client::flush_acknowledgements`]).
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Storage`] — замок отравлен.
+    pub fn return_acknowledgements(&self, ids: Vec<String>) -> Result<()> {
+        self.deferred_acks
+            .lock()
+            .map_err(|_| GasAppError::Storage)?
+            .extend(ids);
+        Ok(())
     }
 
     /// Отправляет отложенные подтверждения приёма одним запросом.

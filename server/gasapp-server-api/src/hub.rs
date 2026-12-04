@@ -275,9 +275,9 @@ pub async fn websocket_handler(
     // экстрактора разошлась бы с этим обработчиком молча.
     let device_id = device.device_id;
 
-    // 🔐 Клиент по сокету ничего не присылает, кроме управляющих кадров
-    // (pong, close): сокет — только для уведомлений. Прежде действовали
-    // умолчания — сообщение до 64 МБ, кадр до 16 МБ, — и любой
+    // 🔐 Клиент по сокету присылает только управляющие кадры (pong, close)
+    // и подтверждения приёма ([`SocketAck`]): предел — на них, а не
+    // умолчания (сообщение до 64 МБ, кадр до 16 МБ), с которыми любой
     // бесплатный аккаунт заставлял узел буферизовать их в память.
     upgrade
         .max_message_size(MAX_CLIENT_FRAME_BYTES)
@@ -285,8 +285,24 @@ pub async fn websocket_handler(
         .on_upgrade(move |socket| handle_socket(socket, state, device_id, push))
 }
 
-/// Наибольший кадр от клиента: управляющим кадрам хватает 125 байт.
-const MAX_CLIENT_FRAME_BYTES: usize = 4096;
+/// Наибольший кадр от клиента: подтверждение [`MAX_SOCKET_ACKS`]
+/// конвертов — около 4 КБ, управляющим кадрам хватает 125 байт.
+const MAX_CLIENT_FRAME_BYTES: usize = 8192;
+
+/// Сколько конвертов подтверждается одним кадром сокета: пачка доставки
+/// ([`PUSH_LIMIT`]).
+const MAX_SOCKET_ACKS: usize = 100;
+
+/// Подтверждение приёма кадром сокета: `{"ack":["uuid",…]}`.
+///
+/// Прежде клиент подтверждал отдельным запросом — через Tor это круг до
+/// того, как уйдут две галочки собеседнику. По открытому сокету — без
+/// запроса. 🔐 Сокет подписан устройством ([`websocket_handler`]): удаляются
+/// только его конверты, как у `POST /v1/messages/{устройство}/ack`.
+#[derive(Debug, serde::Deserialize)]
+struct SocketAck {
+    ack: Vec<Uuid>,
+}
 
 /// Ведёт одно соединение.
 async fn handle_socket(
@@ -339,16 +355,17 @@ async fn handle_socket(
                 }
             }
 
-            // Входящие кадры от клиента.
-            //
-            // Клиент ничего осмысленного не присылает: сокет служит
-            // только для уведомлений. Читать их всё равно нужно —
-            // иначе не заметить закрытие соединения и пинги.
+            // Входящие кадры от клиента: подтверждения приёма
+            // ([`SocketAck`]), остальное — управляющие кадры. Читать их
+            // нужно и ради закрытия соединения и пингов.
             incoming = socket.recv() => {
                 match incoming {
                     // Закрытие, ошибка или конец потока — соединение
                     // кончилось, дальше слушать нечего.
                     None | Some(Err(_) | Ok(Message::Close(_))) => break,
+                    Some(Ok(Message::Text(text))) if push => {
+                        acknowledge(&state, device_id, &text, &mut pushed).await;
+                    }
                     Some(Ok(_)) => {}
                 }
             }
@@ -356,6 +373,36 @@ async fn handle_socket(
     }
 
     state.hub.disconnect(device_id, connection_id).await;
+}
+
+/// Подтверждение кадром сокета: разобрать и удалить подтверждённые
+/// конверты устройства. Негодный кадр и сбой базы — молча: не
+/// подтверждённое придёт снова и будет подтверждено повторно.
+async fn acknowledge(
+    state: &crate::routes::AppState,
+    device_id: Uuid,
+    text: &str,
+    pushed: &mut std::collections::HashSet<Uuid>,
+) {
+    let Some(ids) = parse_ack(text) else {
+        return;
+    };
+    if gasapp_server_db::repo::acknowledge_envelopes(&state.pool, device_id, &ids)
+        .await
+        .is_ok()
+    {
+        // Удалённые больше не придут — помнить их незачем.
+        for id in &ids {
+            pushed.remove(id);
+        }
+    }
+}
+
+/// Конверты из кадра подтверждения; `None` — не подтверждение, пусто либо
+/// больше [`MAX_SOCKET_ACKS`].
+fn parse_ack(text: &str) -> Option<Vec<Uuid>> {
+    let frame = serde_json::from_str::<SocketAck>(text).ok()?;
+    (!frame.ack.is_empty() && frame.ack.len() <= MAX_SOCKET_ACKS).then_some(frame.ack)
 }
 
 /// Отправляет клиенту ждущие конверты одним сообщением сокета:
@@ -407,7 +454,10 @@ async fn send_envelopes(
     if items.is_empty() && !truncated && !full && !always {
         return Ok(());
     }
-    let body = serde_json::json!({ "envelopes": items, "more": truncated || full });
+    // `ack` — узел принимает подтверждения кадром сокета ([`SocketAck`]):
+    // клиент подтверждает по сокету, только увидев его (прежний узел кадр
+    // проигнорировал бы, и конверты приходили бы снова).
+    let body = serde_json::json!({ "envelopes": items, "more": truncated || full, "ack": true });
     socket
         .send(Message::Text(body.to_string()))
         .await
@@ -566,6 +616,41 @@ const LISTEN_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Кадр подтверждения: идентификаторы конвертов; пустой, слишком
+    /// большой и посторонний кадр — не подтверждение.
+    #[test]
+    fn socket_acks_are_parsed_and_bounded() {
+        let one = Uuid::from_u128(7);
+        assert_eq!(
+            parse_ack(&format!(r#"{{"ack":["{one}"]}}"#)),
+            Some(vec![one])
+        );
+        assert_eq!(parse_ack(r#"{"ack":[]}"#), None);
+        assert_eq!(parse_ack(r#"{"ack":["не uuid"]}"#), None);
+        assert_eq!(parse_ack("envelope"), None);
+
+        let many: Vec<String> = (0u128..)
+            .take(MAX_SOCKET_ACKS + 1)
+            .map(|n| format!("\"{}\"", Uuid::from_u128(n)))
+            .collect();
+        assert_eq!(
+            parse_ack(&format!(r#"{{"ack":[{}]}}"#, many.join(","))),
+            None
+        );
+
+        // Полная пачка укладывается в предел кадра.
+        let full: Vec<String> = (0u128..)
+            .take(MAX_SOCKET_ACKS)
+            .map(|n| format!("\"{}\"", Uuid::from_u128(n)))
+            .collect();
+        let frame = format!(r#"{{"ack":[{}]}}"#, full.join(","));
+        assert!(frame.len() <= MAX_CLIENT_FRAME_BYTES);
+        assert_eq!(
+            parse_ack(&frame).map(|ids| ids.len()),
+            Some(MAX_SOCKET_ACKS)
+        );
+    }
 
     #[tokio::test]
     async fn notify_reaches_connected_device() {

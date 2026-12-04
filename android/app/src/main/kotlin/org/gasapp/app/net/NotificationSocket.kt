@@ -47,8 +47,8 @@ private const val SOCKET_CONNECT_TIMEOUT_MS = 30_000
  *
  * Здесь реализована та часть RFC 6455, которая нужна: рукопожатие,
  * чтение текстовых кадров (в том числе составных и длинных) и ответ на
- * ping. Отправлять клиенту нечего, поэтому исходящих кадров, кроме close
- * и pong, нет.
+ * ping. Исходящие кадры — ping, pong и подтверждения приёма ([sendText],
+ * `{"ack":[…]}`), если сервер их так принимает.
  *
  * # Что приходит по сокету
  *
@@ -85,6 +85,10 @@ class NotificationSocket(
 
     private var socket: Socket? = null
     private var worker: Thread? = null
+
+    /** Поток вывода открытой сессии; `null` — сессии нет. */
+    @Volatile
+    private var output: OutputStream? = null
 
     /**
      * С какого момента (`SystemClock.elapsedRealtime`) сокет подключён
@@ -212,6 +216,7 @@ class NotificationSocket(
 
         handshake(output, input, uri.host, port)
         connectedSince = android.os.SystemClock.elapsedRealtime()
+        this.output = output
 
         // ⚡ Свой ping каждые 20 с: ответ сервера — кадр, и живое
         // соединение не молчит дольше таймаута чтения. Мёртвое (оборванная
@@ -234,8 +239,22 @@ class NotificationSocket(
         try {
             readFrames(input, output)
         } finally {
+            this.output = null
             pinger.interrupt()
         }
+    }
+
+    /**
+     * Отправляет текстовый кадр в открытую сессию — подтверждения приёма
+     * (`{"ack":[…]}`): по сокету, без запроса. Не блокирует надолго: кадр
+     * небольшой. `false` — сессии нет или запись не удалась; тогда
+     * подтверждения уходят запросом.
+     */
+    fun sendText(text: String): Boolean {
+        val out = output ?: return false
+        val payload = text.toByteArray(Charsets.UTF_8)
+        if (payload.size > MAX_OUTGOING_TEXT) return false
+        return runCatching { writeFrame(out, OPCODE_TEXT, payload) }.isSuccess
     }
 
     /**
@@ -431,18 +450,33 @@ class NotificationSocket(
      * Управляющий кадр (ping, pong). Под замком потока вывода: ping пишет
      * свой поток, pong — поток чтения, и кадры не должны перемешаться.
      */
-    private fun sendControl(output: OutputStream, opcode: Int, payload: ByteArray) = synchronized(output) {
+    private fun sendControl(output: OutputStream, opcode: Int, payload: ByteArray) = writeFrame(output, opcode, payload)
+
+    /**
+     * Кадр целиком, одним куском, под замком потока вывода. Длина до
+     * 125 байт — в самом заголовке, до 65 535 — двумя байтами следом
+     * (RFC 6455, 5.2).
+     */
+    private fun writeFrame(output: OutputStream, opcode: Int, payload: ByteArray) = synchronized(output) {
         val mask = ByteArray(MASK_BYTES).also { SecureRandom().nextBytes(it) }
-        val frame = ByteArray(2 + MASK_BYTES + payload.size)
+        val extended = payload.size > SHORT_LENGTH_MAX
+        val header = if (extended) 4 else 2
+        val frame = ByteArray(header + MASK_BYTES + payload.size)
 
         frame[0] = (FIN_BIT or opcode).toByte()
-        frame[1] = (MASK_BIT or payload.size).toByte()
-        mask.copyInto(frame, 2)
+        if (extended) {
+            frame[1] = (MASK_BIT or LENGTH_16).toByte()
+            frame[2] = (payload.size shr 8).toByte()
+            frame[3] = payload.size.toByte()
+        } else {
+            frame[1] = (MASK_BIT or payload.size).toByte()
+        }
+        mask.copyInto(frame, header)
 
         // Кадры клиента обязаны маскироваться (RFC 6455): сервер
         // отвергнет немаскированный.
         for (index in payload.indices) {
-            frame[2 + MASK_BYTES + index] = (payload[index].toInt() xor mask[index % MASK_BYTES].toInt()).toByte()
+            frame[header + MASK_BYTES + index] = (payload[index].toInt() xor mask[index % MASK_BYTES].toInt()).toByte()
         }
 
         output.write(frame)
@@ -450,6 +484,15 @@ class NotificationSocket(
     }
 
     private companion object {
+        /** Длина, которая помещается в сам заголовок кадра. */
+        const val SHORT_LENGTH_MAX = 125
+
+        /** Метка «длина — следующие два байта». */
+        const val LENGTH_16 = 126
+
+        /** Предел своего текстового кадра — предел кадра у сервера. */
+        const val MAX_OUTGOING_TEXT = 8 * 1024
+
         /** Начальная задержка переподключения. */
         const val MIN_RETRY_MS = 1_000L
 
