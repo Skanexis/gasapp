@@ -127,7 +127,9 @@ pub struct AppState {
 
     /// Места для одновременных загрузок вложений (см. `limit_uploads`).
     pub upload_slots: Arc<tokio::sync::Semaphore>,
-    /// Места для одновременных скачиваний вложений и медиа каналов.
+    /// Бюджет памяти одновременных скачиваний вложений и медиа каналов:
+    /// место — мегабайт; блоб целиком занимает [`FULL_DOWNLOAD_PERMITS`],
+    /// часть по `Range` — свои мегабайты.
     pub download_slots: Arc<tokio::sync::Semaphore>,
 
     /// Отправитель писем с кодом подтверждения (см. [`crate::email`]).
@@ -179,6 +181,32 @@ pub const MAX_CONCURRENT_UPLOADS: usize = 8;
 /// бы десять гигабайт, и узел убило бы ядро. Шестнадцать мест — это
 /// не больше 1,6 ГБ в худшем случае.
 pub const MAX_CONCURRENT_DOWNLOADS: usize = 16;
+
+/// Сколько мест бюджета скачиваний ([`AppState::download_slots`]) занимает
+/// блоб целиком: место — мегабайт, блоб — до 101 МБ.
+const FULL_DOWNLOAD_PERMITS: u32 = 101;
+
+/// Весь бюджет скачиваний: столько блобов целиком одновременно.
+const DOWNLOAD_BUDGET: usize = MAX_CONCURRENT_DOWNLOADS * FULL_DOWNLOAD_PERMITS as usize;
+
+/// Наибольшая часть вложения по `Range` ([`attachment_range`]). Часть
+/// занимает в памяти и в бюджете скачиваний только свои мегабайты:
+/// клиент качает большой файл несколькими частями одновременно — через
+/// Tor каждая идёт своей цепочкой, — не забирая у других мест на весь блоб.
+pub const MAX_RANGE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Часть, запрошенная заголовком `Range: bytes=начало-конец`: начало и
+/// длина. Только одна часть с обоими краями и не больше
+/// [`MAX_RANGE_BYTES`]; иное — `None`, и отдаётся блоб целиком (RFC 9110
+/// разрешает заголовок не исполнять).
+pub(crate) fn attachment_range(headers: &axum::http::HeaderMap) -> Option<(u64, u64)> {
+    let value = headers.get(axum::http::header::RANGE)?.to_str().ok()?;
+    let (start, end) = value.trim().strip_prefix("bytes=")?.split_once('-')?;
+    let start: u64 = start.trim().parse().ok()?;
+    let end: u64 = end.trim().parse().ok()?;
+    let length = end.checked_sub(start)?.checked_add(1)?;
+    (length <= MAX_RANGE_BYTES).then_some((start, length))
+}
 
 /// Сколько может длиться одна загрузка вложения.
 ///
@@ -257,7 +285,7 @@ impl AppState {
             push: Arc::new(crate::push::NoPush),
             health: Arc::new(crate::health::HealthState::new()),
             upload_slots: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_UPLOADS)),
-            download_slots: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_DOWNLOADS)),
+            download_slots: Arc::new(tokio::sync::Semaphore::new(DOWNLOAD_BUDGET)),
             mailer: Arc::new(crate::email::LogMailer),
             email_key: crate::email::key_from_env().unwrap_or([0u8; 32]),
             fixed_email_code: None,
@@ -317,11 +345,38 @@ async fn limit_downloads(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
+    hold_download(&state, FULL_DOWNLOAD_PERMITS, request, next).await
+}
+
+/// Как [`limit_downloads`], но для вложений, которые отдаются частями: часть
+/// по `Range` ([`attachment_range`]) занимает в бюджете свои мегабайты, а не
+/// весь блоб.
+async fn limit_attachment_downloads(
+    State(state): State<Arc<AppState>>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let permits =
+        attachment_range(request.headers()).map_or(FULL_DOWNLOAD_PERMITS, |(_, length)| {
+            u32::try_from(length.div_ceil(1024 * 1024))
+                .unwrap_or(FULL_DOWNLOAD_PERMITS)
+                .clamp(1, FULL_DOWNLOAD_PERMITS)
+        });
+    hold_download(&state, permits, request, next).await
+}
+
+/// Держит `permits` мест бюджета скачиваний, пока тело ответа не отдано.
+async fn hold_download(
+    state: &AppState,
+    permits: u32,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
     use axum::body::HttpBody as _;
     use axum::response::IntoResponse as _;
     use futures_util::StreamExt as _;
 
-    let Ok(slot) = Arc::clone(&state.download_slots).try_acquire_owned() else {
+    let Ok(slot) = Arc::clone(&state.download_slots).try_acquire_many_owned(permits) else {
         return ApiError::TooManyRequests.into_response();
     };
 
@@ -938,7 +993,7 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/v1/attachments/blob/:attachment_id",
             get(download_attachment).layer(axum::middleware::from_fn_with_state(
                 state.clone(),
-                limit_downloads,
+                limit_attachment_downloads,
             )),
         )
         // 🔐 Подписанные запросы — через проверку подписи и тела
@@ -2079,10 +2134,40 @@ const UPLOAD_POW_HEADER: &str = "x-gasapp-upload-pow";
 async fn download_attachment(
     State(state): State<Arc<AppState>>,
     Path(attachment_id): Path<Uuid>,
-) -> Result<Vec<u8>, ApiError> {
+    headers: axum::http::HeaderMap,
+) -> Result<axum::response::Response, ApiError> {
+    use axum::response::IntoResponse as _;
+
+    // Часть блоба (`Range`): клиент качает большой файл частями
+    // одновременно. Узел читает из базы только её.
+    if let Some((start, length)) = attachment_range(&headers) {
+        let (part, total) =
+            repo::fetch_attachment_range(&state.pool, attachment_id, start, length).await?;
+        if part.is_empty() {
+            return Ok((
+                StatusCode::RANGE_NOT_SATISFIABLE,
+                [(
+                    axum::http::header::CONTENT_RANGE,
+                    format!("bytes */{total}"),
+                )],
+            )
+                .into_response());
+        }
+        let end = start.saturating_add(part.len() as u64).saturating_sub(1);
+        return Ok((
+            StatusCode::PARTIAL_CONTENT,
+            [(
+                axum::http::header::CONTENT_RANGE,
+                format!("bytes {start}-{end}/{total}"),
+            )],
+            part,
+        )
+            .into_response());
+    }
+
     let payload = repo::fetch_attachment(&state.pool, attachment_id).await?;
 
-    Ok(payload)
+    Ok(payload.into_response())
 }
 
 // --- Sealed sender (раздел 15.2) ---
@@ -2520,6 +2605,30 @@ pub fn certificate_key_from_env() -> [u8; 32] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn range(value: &str) -> Option<(u64, u64)> {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(axum::http::header::RANGE, value.parse().expect("заголовок"));
+        attachment_range(&headers)
+    }
+
+    /// `Range` вложения: одна часть с обоими краями и не больше предела;
+    /// иное не исполняется — отдаётся блоб целиком.
+    #[test]
+    fn attachment_ranges_are_single_bounded_parts() {
+        assert_eq!(range("bytes=0-1023"), Some((0, 1024)));
+        assert_eq!(range("bytes=1048576-2097151"), Some((1_048_576, 1_048_576)));
+        assert_eq!(range("bytes=5-5"), Some((5, 1)));
+        assert_eq!(range("bytes=10-5"), None, "конец раньше начала");
+        assert_eq!(range("bytes=100-"), None, "без конца");
+        assert_eq!(range("bytes=-100"), None, "с конца");
+        assert_eq!(range("bytes=0-1,5-9"), None, "несколько частей");
+        assert_eq!(range("items=0-9"), None);
+        let limit = MAX_RANGE_BYTES;
+        assert_eq!(range(&format!("bytes=0-{}", limit - 1)), Some((0, limit)));
+        assert_eq!(range(&format!("bytes=0-{limit}")), None, "больше предела");
+        assert_eq!(attachment_range(&axum::http::HeaderMap::new()), None);
+    }
 
     /// Коды ответов соответствуют смыслу ошибок.
     #[test]

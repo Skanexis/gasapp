@@ -1101,6 +1101,42 @@ pub async fn fetch_attachment(pool: &PgPool, attachment_id: Uuid) -> Result<Vec<
     payload.ok_or(RepoError::NotFound)
 }
 
+/// Часть вложения: `length` байт с `start` и полная длина блоба. Пустая
+/// часть — `start` за концом блоба.
+///
+/// База читает только запрошенное: блоб — шифротекст, сжатию не
+/// поддаётся и лежит несжатым, и `substring` берёт нужные страницы.
+///
+/// # Errors
+///
+/// Как у [`fetch_attachment`].
+pub async fn fetch_attachment_range(
+    pool: &PgPool,
+    attachment_id: Uuid,
+    start: u64,
+    length: u64,
+) -> Result<(Vec<u8>, u64), RepoError> {
+    // Блоб — до 101 МБ: в i32 укладывается всё, что бывает; дальше конца —
+    // пустая часть.
+    let from = i32::try_from(start.saturating_add(1)).unwrap_or(i32::MAX);
+    let count = i32::try_from(length).unwrap_or(i32::MAX);
+    let row: Option<(Vec<u8>, i32)> = sqlx::query_as(
+        "
+        SELECT substring(payload FROM $2 FOR $3), octet_length(payload)
+        FROM attachments
+        WHERE attachment_id = $1 AND expires_at > now()
+        ",
+    )
+    .bind(attachment_id)
+    .bind(from)
+    .bind(count)
+    .fetch_optional(pool)
+    .await?;
+
+    let (part, total) = row.ok_or(RepoError::NotFound)?;
+    Ok((part, u64::try_from(total).unwrap_or(0)))
+}
+
 /// Удаляет просроченные вложения.
 ///
 /// Вызывается тем же расписанием, что и [`purge_expired`].
