@@ -26,6 +26,8 @@ struct ChatListScreen: View {
     @Environment(AppModel.self) private var model
     @State private var inbox = Inbox.shared
     @State private var rows: [ChatRowModel] = []
+    /// Перечитывания по сигналам входящих — по одному за раз.
+    @State private var reloads = Coalescer()
     @State private var loaded = false
     @State private var path: [Route] = []
     /// Ссылка на контакт, которую человек должен подтвердить.
@@ -187,7 +189,7 @@ struct ChatListScreen: View {
         } message: {
             Text(linkError ?? "")
         }
-        .onChange(of: inbox.revision) { _, _ in Task { await reload() } }
+        .onChange(of: inbox.revision) { _, _ in reloads.run { await reload() } }
         .onChange(of: inbox.readRevision) { _, _ in Task { await reload() } }
         .confirmationDialog(L10n.t("Удалить переписку?", "Delete this chat?", "Eliminare la chat?"),
                             isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),

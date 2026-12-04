@@ -15,6 +15,8 @@ struct MainTabs: View {
     /// поверх всего.
     @State private var restriction: FfiAccountRestriction?
     @State private var ownName = ""
+    /// Подсчёт непрочитанного по сигналам — по одному за раз.
+    @State private var counts = Coalescer()
     @Environment(\.scenePhase) private var scenePhase
 
     enum Tab: Hashable { case chats, channels, contacts, settings }
@@ -57,8 +59,8 @@ struct MainTabs: View {
         .toolbarColorScheme(.dark, for: .tabBar)
         .task(id: tab) { await countUnread() }
         // Пришло новое или чат прочитан — значок сразу, без смены вкладки.
-        .onChange(of: inbox.revision) { _, _ in Task { await countUnread() } }
-        .onChange(of: inbox.readRevision) { _, _ in Task { await countUnread() } }
+        .onChange(of: inbox.revision) { _, _ in counts.run { await countUnread() } }
+        .onChange(of: inbox.readRevision) { _, _ in counts.run { await countUnread() } }
         // Открыли по ссылке на контакт — к чатам: там подтверждение.
         .onChange(of: model.pendingContactLink, initial: true) { _, link in
             if link != nil { tab = .chats }

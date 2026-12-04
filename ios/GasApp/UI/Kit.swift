@@ -541,6 +541,33 @@ struct EmptyScene: View {
     }
 }
 
+/// Перечитывание по сигналу «появилось новое» — по одному за раз.
+///
+/// Пачка входящих — несколько сигналов подряд, и каждый запускал своё
+/// перечитывание базы: они шли одновременно, а закончившееся последним
+/// старое могло нарисовать список поверх нового. Теперь, пока одно идёт,
+/// остальные сигналы сливаются в одно повторное — сразу после него.
+@MainActor
+final class Coalescer {
+    private var running = false
+    private var again = false
+
+    func run(_ action: @escaping @MainActor () async -> Void) {
+        if running {
+            again = true
+            return
+        }
+        running = true
+        Task { @MainActor in
+            repeat {
+                again = false
+                await action()
+            } while again
+            running = false
+        }
+    }
+}
+
 /// Размер файла: «0 КБ», а не «Zero KB» (по умолчанию ByteCountFormatter
 /// пишет ноль словом).
 func formatBytes(_ bytes: Int64) -> String {

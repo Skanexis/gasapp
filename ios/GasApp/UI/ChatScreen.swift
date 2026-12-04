@@ -94,7 +94,13 @@ struct ChatScreen: View {
     /// Отправляемые, которых ещё нет в базе: обновление списка (приём,
     /// квитанция) их не стирает — прежде сообщение мигало и пропадало.
     @State private var inFlight: [MessageRow] = []
-    @State private var draft = ""
+    /// Текст в поле ввода — в своём объекте, который читает только поле.
+    /// Прежде это было состояние всего экрана, и каждая буква заново
+    /// собирала экран целиком — с перепиской до 500 сообщений: в длинном
+    /// чате набор запаздывал.
+    @State private var composer = ComposerDraft()
+    /// Перечитывания по сигналам входящих — по одному за раз.
+    @State private var refreshes = Coalescer()
     /// На что отвечаем (свайп вправо или «Ответить»).
     @State private var replying: MessageRow?
     @State private var mode: SendMode = .open
@@ -282,10 +288,13 @@ struct ChatScreen: View {
                 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            ChatComposer(draft: $draft, photo: $photo, enabled: mode == .open, sendingPhoto: sendingPhoto,
+            ChatComposer(draft: Bindable(composer).text, photo: $photo, enabled: mode == .open, sendingPhoto: sendingPhoto,
                          onSend: { send() }, onPhoto: { sendPhoto($0) },
                          onVoice: { sendVoice($0, duration: $1, waveform: $2) },
-                         onFile: { pickingFile = true })
+                         onFile: { pickingFile = true },
+                         // Начали печатать — discovery собеседника заранее:
+                         // отправка будет одним запросом вместо двух.
+                         onStartTyping: { prefetch(force: false) })
                 .fileImporter(isPresented: $pickingFile, allowedContentTypes: [.item]) { result in
                     if case let .success(url) = result { pickFile(url) }
                 }
@@ -494,12 +503,7 @@ struct ChatScreen: View {
         // хвост переписки: с тремя-четырьмя живыми чатами это зов на каждое
         // сообщение, и 500 сообщений с вложениями каждый раз стояли перед
         // показом нового — и перед списком чатов (база одна).
-        .onChange(of: inbox.revision) { _, _ in Task { await refresh(tail: true) } }
-        // Начали печатать — discovery собеседника заранее: отправка будет
-        // одним запросом вместо двух.
-        .onChange(of: draft) { old, new in
-            if old.isEmpty && !new.isEmpty { prefetch(force: false) }
-        }
+        .onChange(of: inbox.revision) { _, _ in refreshes.run { await refresh(tail: true) } }
         // Пока чат открыт — новые сообщения забираются каждые 3 секунды.
         .onAppear { inbox.chatOpened() }
         .onDisappear { inbox.chatClosed() }
@@ -1131,9 +1135,9 @@ struct ChatScreen: View {
     }
 
     private func send() {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = composer.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        draft = ""
+        composer.text = ""
         send(text: text)
     }
 
@@ -1218,7 +1222,7 @@ struct ChatScreen: View {
                     // 🔐 Ядро отвергло ключ: текст возвращается в поле —
                     // он не ушёл никуда (ядро его и не хранит).
                     messages.removeAll { $0.id == local.id }
-                    draft = text
+                    composer.text = text
                     toast = L10n.t("Сначала сверьте код безопасности", "Compare the safety number first", "Prima confronta il numero di sicurezza")
                     await refresh()
                 default:
@@ -1827,6 +1831,12 @@ struct MessageBubble: View {
 /// Отдельный вид ради отклика: набираемый текст читает только он.
 /// Пока поле было частью экрана переписки, каждая буква перерисовывала
 /// экран целиком — вместе с лентой сообщений.
+/// Текст поля ввода переписки (см. `ChatScreen.composer`).
+@Observable
+final class ComposerDraft {
+    var text = ""
+}
+
 struct ChatComposer: View {
     @Binding var draft: String
     @Binding var photo: PhotosPickerItem?
@@ -1839,6 +1849,8 @@ struct ChatComposer: View {
     var onVoice: (Data, UInt32, [UInt8]) -> Void = { _, _, _ in }
     /// Выбрать файл.
     var onFile: () -> Void = {}
+    /// Поле было пустым и в нём появился текст.
+    var onStartTyping: () -> Void = {}
     @State private var pickingPhoto = false
 
     @State private var recorder = VoiceRecorder.shared
@@ -1867,6 +1879,9 @@ struct ChatComposer: View {
         }
         .padding(.horizontal, 10).padding(.vertical, 8)
         .background(GasAppColor.bgRaised)
+        .onChange(of: draft) { old, new in
+            if old.isEmpty && !new.isEmpty { onStartTyping() }
+        }
         .overlay(alignment: .top) { Rectangle().fill(GasAppColor.line).frame(height: 1) }
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.4)

@@ -27,7 +27,7 @@
 //! обращений к `gasapp-protocol`. Это граница, за которой начинается
 //! проверяемый фаззингом код.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
@@ -360,6 +360,10 @@ pub struct Client<T: Transport> {
     /// прохода сразу (доставка уступает замок ядра) отправили бы одно
     /// сообщение дважды.
     outbox_running: std::sync::atomic::AtomicBool,
+    /// Переписки, в которые сейчас идёт доставка из очереди: в каждую —
+    /// одна за раз (порядок сообщений и без двойной отправки), разные —
+    /// параллельно ([`Client::flush_outbox_peer`]).
+    outbox_busy: Mutex<HashSet<ChatId>>,
     /// Открытый ключ улик к жалобам, вшитый сборкой
     /// ([`Client::pin_report_evidence_key`]); `None` — сборка его не знает.
     evidence_pin: Mutex<Option<[u8; 32]>>,
@@ -409,6 +413,7 @@ impl<T: Transport> Client<T> {
             outbox_attempts: Mutex::new(HashMap::new()),
             history_running: std::sync::atomic::AtomicBool::new(false),
             outbox_running: std::sync::atomic::AtomicBool::new(false),
+            outbox_busy: Mutex::new(HashSet::new()),
             evidence_pin: Mutex::new(None),
             linking: linking::LinkState::default(),
         }

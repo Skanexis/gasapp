@@ -438,6 +438,28 @@ pub struct Messenger {
     /// Когда своё имя последний раз сверялось с журналом ключей
     /// (`maintain_prekeys`), мс.
     kt_self_checked_at: Mutex<Option<i64>>,
+    /// Растёт с каждым новым сообщением в очереди отправки: идущая
+    /// доставка ([`Messenger::flush_outbox`]) замечает новую переписку и
+    /// начинает доставлять в неё сразу, не дожидаясь остальных.
+    outbox_version: std::sync::atomic::AtomicU64,
+}
+
+/// Сколько переписок доставляются одновременно.
+const OUTBOX_PARALLEL: usize = 4;
+
+/// Как часто идущая доставка смотрит, не появилась ли новая переписка.
+const OUTBOX_WATCH: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Время для очереди отправки: не раньше переданного платформой и не
+/// раньше часов сейчас (доставка идёт секундами).
+fn outbox_now(now_millis: i64) -> Timestamp {
+    Timestamp::from_millis(
+        now_millis.max(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| i64::try_from(since.as_millis()).unwrap_or(i64::MAX)),
+        ),
+    )
 }
 
 /// Сколько фоновая работа ждёт, пока отправки возьмут замок: дольше —
@@ -630,6 +652,7 @@ impl Messenger {
             writer: Mutex::new(Client::new(Offline, writing)),
             database_path,
             kt_self_checked_at: Mutex::new(None),
+            outbox_version: std::sync::atomic::AtomicU64::new(0),
         })
     }
 
@@ -794,6 +817,8 @@ impl Messenger {
         let queued = guard(|| {
             writer.queue_message(&peer_username, &text, reply_to, Timestamp::from_millis(now_millis))
         })?;
+        self.outbox_version
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         Ok(queued.map(|id| id.to_string()))
     }
 
@@ -807,53 +832,111 @@ impl Messenger {
     ///
     /// [`FfiError::Core`] — очередь не прочиталась.
     pub fn flush_outbox(&self, now_millis: i64) -> Result<FfiOutboxReport, FfiError> {
-        let mut total = FfiOutboxReport::default();
         // Пока идёт discovery, потоки для конвертов уже открываются.
         crate::tor::prepare_send();
-        // Кругами: в каждом — по одному сообщению в каждую переписку. Перед
-        // кругом discovery получателей — вне замка ядра (как в
-        // `send_message`), и под замком доставка — только конверт: приём и
-        // квитанции не ждут за серией сообщений, а сообщения — за ними.
-        // 🔐 Discovery — свой у каждого сообщения (`flush_outbox_round`).
-        for _ in 0..OUTBOX_ROUNDS {
-            let now = Timestamp::from_millis(now_millis.max(
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |since| i64::try_from(since.as_millis()).unwrap_or(i64::MAX)),
-            ));
-            // Пусто — и замок не нужен.
-            let (pending, peers) = {
-                let reader = self.reader()?;
-                (guard(|| reader.outbox_pending())?, guard(|| reader.outbox_peers())?)
-            };
-            if !pending {
-                break;
-            }
-            // Получатели — параллельно: у каждого запроса своя цепочка Tor.
-            std::thread::scope(|scope| {
-                for peer in &peers {
-                    if !self.client.has_prefetched(peer, now) {
+        let mut total = FfiOutboxReport::default();
+        {
+            let client = self.client_for_send()?;
+            total.failed = guard(|| client.fail_stale_outbox(outbox_now(now_millis)))?;
+        }
+
+        // Каждая переписка — свой поток: discovery вне замка ядра, затем
+        // конверт; доставка уступает замок на время запроса через Tor
+        // (`client::yielding`), и сообщения разным собеседникам идут
+        // одновременно, а не одно за другим. В одну переписку — по одному и
+        // по порядку (`flush_outbox_peer`).
+        // 🔐 Discovery — свой у каждого сообщения.
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<(String, FfiOutboxReport)>();
+        let mut active: std::collections::HashSet<String> = std::collections::HashSet::new();
+        // Переписки, которые в этот зов больше не трогать: нет сети, отказ
+        // либо в них уже доставляет другой зов.
+        let mut settled: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut seen_version = None;
+        let mut reread = true;
+        std::thread::scope(|scope| -> Result<(), FfiError> {
+            loop {
+                let version = self.outbox_version.load(std::sync::atomic::Ordering::Acquire);
+                if reread || seen_version != Some(version) {
+                    seen_version = Some(version);
+                    reread = false;
+                    let peers = {
+                        let reader = self.reader()?;
+                        guard(|| reader.outbox_peers())?
+                    };
+                    for peer in peers {
+                        if active.len() >= OUTBOX_PARALLEL {
+                            break;
+                        }
+                        if active.contains(&peer) || settled.contains(&peer) {
+                            continue;
+                        }
+                        active.insert(peer.clone());
+                        let done = done_tx.clone();
                         scope.spawn(move || {
-                            let _ = guard(|| self.client.prefetch_discovery(peer, now));
+                            let report = self.flush_peer(&peer, now_millis);
+                            let _ = done.send((peer, report));
                         });
                     }
                 }
-            });
+                if active.is_empty() {
+                    break;
+                }
+                match done_rx.recv_timeout(OUTBOX_WATCH) {
+                    Ok((peer, report)) => {
+                        active.remove(&peer);
+                        total.sent = total.sent.saturating_add(report.sent);
+                        total.failed = total.failed.saturating_add(report.failed);
+                        total.offline |= report.offline;
+                        if report.remaining > 0 {
+                            total.remaining = total.remaining.saturating_add(report.remaining);
+                            settled.insert(peer);
+                        }
+                        // Освободился поток — взять следующую переписку.
+                        reread = true;
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+            Ok(())
+        })?;
+        Ok(total)
+    }
+
+    /// Доставка в одну переписку, пока в ней есть что слать (не больше
+    /// [`OUTBOX_ROUNDS`] сообщений): перед каждым — свежий discovery вне
+    /// замка ядра, под замком — один конверт.
+    fn flush_peer(&self, peer: &str, now_millis: i64) -> FfiOutboxReport {
+        let mut total = FfiOutboxReport::default();
+        for _ in 0..OUTBOX_ROUNDS {
+            let now = outbox_now(now_millis);
+            if !self.client.has_prefetched(peer, now) {
+                let _ = guard(|| self.client.prefetch_discovery(peer, now));
+            }
             let report = {
-                let client = self.client_for_send()?;
+                let Ok(client) = self.client_for_send() else {
+                    total.remaining = total.remaining.max(1);
+                    break;
+                };
                 let _yield = gasapp_core::client::YieldAllowed::start();
-                guard(|| client.flush_outbox_round(now, &mut rand_core::OsRng, &|| true, true))?
+                match guard(|| client.flush_outbox_peer(peer, now, &mut rand_core::OsRng)) {
+                    Ok(report) => report,
+                    Err(_) => {
+                        total.remaining = total.remaining.max(1);
+                        break;
+                    }
+                }
             };
             total.sent = total.sent.saturating_add(report.sent);
             total.failed = total.failed.saturating_add(report.failed);
             total.remaining = report.remaining;
-            total.offline = report.offline;
-            // Сети нет или доставлять больше нечего — круг последний.
-            if report.offline || report.sent == 0 || report.remaining == 0 {
+            total.offline |= report.offline;
+            // Сети нет, переписка занята другим или пуста — конец.
+            if report.offline || (report.sent == 0 && report.failed == 0) || report.remaining == 0 {
                 break;
             }
         }
-        Ok(total)
+        total
     }
 
     /// «Повторить» у не ушедшего текста: снова в очередь тем же
@@ -866,7 +949,10 @@ impl Messenger {
     pub fn retry_message(&self, message_id: String, now_millis: i64) -> Result<bool, FfiError> {
         let id = parse_message_id(&message_id)?;
         let writer = self.writer()?;
-        guard(|| writer.retry_message(&id, Timestamp::from_millis(now_millis)))
+        let requeued = guard(|| writer.retry_message(&id, Timestamp::from_millis(now_millis)))?;
+        self.outbox_version
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Ok(requeued)
     }
 
     /// Забирает входящие сообщения и возвращает их число.

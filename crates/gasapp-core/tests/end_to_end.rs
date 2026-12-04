@@ -7586,6 +7586,55 @@ fn outbox_rounds_send_one_per_chat_with_fresh_discovery_each() {
     assert_eq!(received, vec!["warm-up", "one", "two", "three", "after"]);
 }
 
+/// Доставка по одной переписке (`flush_outbox_peer`): по одному сообщению
+/// за вызов и по порядку написания, у каждого — свой discovery; нет сети —
+/// «отправляется» и `offline`, без потери и без «не отправлено».
+#[test]
+fn outbox_peer_delivers_in_order_with_fresh_discovery_each() {
+    let server = FakeServer::new();
+    let dir = tempfile::tempdir().expect("временный каталог");
+    let (alice, bob) = unconfirmed_pair(&server, &dir);
+    confirm_pair(&alice, "alice", &bob, "bob");
+    alice
+        .send_message("bob", "warm-up", now(), &mut OsRng)
+        .expect("сессия");
+
+    for text in ["one", "two"] {
+        alice.queue_message("bob", text, None, later(1)).expect("в очереди");
+    }
+
+    server.state.borrow_mut().sends_refused = true;
+    let report = alice
+        .flush_outbox_peer("bob", later(2), &mut OsRng)
+        .expect("нет сети");
+    assert!(report.offline);
+    assert_eq!((report.sent, report.remaining), (0, 2));
+    server.state.borrow_mut().sends_refused = false;
+
+    for (round, left) in [(3_i64, 1_u32), (4, 0)] {
+        let before = server.discovery_count();
+        let report = alice
+            .flush_outbox_peer("bob", later(round), &mut OsRng)
+            .expect("доставка");
+        assert_eq!((report.sent, report.remaining), (1, left));
+        assert_eq!(server.discovery_count(), before + 1, "свой discovery у сообщения");
+    }
+    let report = alice
+        .flush_outbox_peer("bob", later(5), &mut OsRng)
+        .expect("пусто");
+    assert_eq!((report.sent, report.remaining), (0, 0));
+    assert_eq!(
+        alice.flush_outbox_peer("nobody_here", later(5), &mut OsRng).expect("незнакомый"),
+        gasapp_core::client::OutboxReport::default()
+    );
+
+    alice.run_post_send(later(6), &mut OsRng).expect("следом");
+    let bob_device = bob.own_device_id().expect("устройство").expect("есть");
+    bob.receive_messages(&bob_device, later(7)).expect("приём");
+    let received: Vec<String> = queued_texts(&bob).into_iter().map(|(text, _)| text).collect();
+    assert_eq!(received, vec!["warm-up", "one", "two"]);
+}
+
 /// Нет сети — сообщение не теряется и не становится «не отправлено»:
 /// стоит «отправляется» и уходит само, как только сеть появилась.
 #[test]

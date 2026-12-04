@@ -314,14 +314,37 @@ class ChatListActivity : AppCompatActivity() {
      * блокирующий, а внутри — расшифровка сообщений.
      */
     private fun showLocal() {
-        lifecycleScope.launch {
-            val chats = withContext(Dispatchers.IO) { readChats() }
+        // Одно чтение за раз: пачка входящих — пачка сигналов, и чтения шли
+        // одновременно, а закончившееся последним старое ложилось поверх
+        // нового. Сигналы во время чтения сливаются в одно повторное.
+        if (showing) {
+            showAgain = true
 
-            // 🔐 Экран ушёл, пока читалась база: расшифрованные превью
-            // в очищенный список не возвращаются (см. onStop).
-            if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) render(chats)
+            return
+        }
+        showing = true
+
+        lifecycleScope.launch {
+            try {
+                do {
+                    showAgain = false
+                    val chats = withContext(Dispatchers.IO) { readChats() }
+
+                    // 🔐 Экран ушёл, пока читалась база: расшифрованные превью
+                    // в очищенный список не возвращаются (см. onStop).
+                    if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) render(chats)
+                } while (showAgain && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+            } finally {
+                showing = false
+            }
         }
     }
+
+    /** Идёт чтение списка ([showLocal]). */
+    private var showing = false
+
+    /** Во время чтения пришёл ещё сигнал — перечитать сразу после. */
+    private var showAgain = false
 
     /**
      * Забирает очередь с сервера и перечитывает список.

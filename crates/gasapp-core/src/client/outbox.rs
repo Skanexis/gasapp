@@ -173,6 +173,12 @@ impl<T: Transport> Client<T> {
                 report.remaining = report.remaining.saturating_add(1);
                 continue;
             }
+            // В эту переписку уже доставляет другой (`flush_outbox_peer`).
+            let Some(_busy) = self.claim_chat(&message.chat_id) else {
+                stopped.insert(message.chat_id);
+                report.remaining = report.remaining.saturating_add(1);
+                continue;
+            };
 
             let sent = self.deliver_text(
                 name,
@@ -214,6 +220,104 @@ impl<T: Transport> Client<T> {
             }
         }
         Ok(report)
+    }
+
+    /// «Не отправлено» — тому, что не ушло за пять минут (как в начале
+    /// [`Client::flush_outbox_round`]); для доставки по переписками
+    /// ([`Client::flush_outbox_peer`]). Возвращает, сколько таких.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Storage`] — запись не удалась.
+    pub fn fail_stale_outbox(&self, now: Timestamp) -> Result<u32> {
+        Ok(u32::try_from(self.fail_stale_sends(now)?).unwrap_or(u32::MAX))
+    }
+
+    /// Доставляет первое в очереди сообщение одной переписки.
+    ///
+    /// Платформа зовёт это для разных собеседников из разных потоков:
+    /// доставка уступает замок ядра на время запроса через Tor
+    /// (`client::yielding`), и сообщения в разные переписки идут
+    /// параллельно, а не одно за другим. В одну переписку — по одному и по
+    /// порядку написания: пока доставка в неё идёт, второй вызов для неё
+    /// возвращает «осталось», ничего не отправляя.
+    ///
+    /// `remaining` — сколько ещё ждёт в этой переписке.
+    ///
+    /// 🔐 Проверки те же, что у [`Client::flush_outbox_round`]: доставка —
+    /// через `deliver_text`, discovery — свой у каждого сообщения.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::InvalidArgument`] — имя не разобрано;
+    /// [`GasAppError::Storage`] — очередь не прочиталась.
+    pub fn flush_outbox_peer<R: RngCore + CryptoRng>(
+        &self,
+        peer_username: &str,
+        now: Timestamp,
+        rng: &mut R,
+    ) -> Result<OutboxReport> {
+        let peer_username = canonical_username(peer_username)?;
+        let (identity, _) = self.load_identity()?;
+        let mut report = OutboxReport::default();
+        let Some(chat_id) = self.known_chat_of(&peer_username, &identity)? else {
+            return Ok(report);
+        };
+        let Some(_busy) = self.claim_chat(&chat_id) else {
+            report.remaining = 1;
+            return Ok(report);
+        };
+        let queue: Vec<_> = self
+            .storage
+            .queued_outgoing(OUTBOX_BATCH)?
+            .into_iter()
+            .filter(|message| message.chat_id == chat_id)
+            .collect();
+        let Some(message) = queue.first() else {
+            return Ok(report);
+        };
+        let waiting = u32::try_from(queue.len().saturating_sub(1)).unwrap_or(u32::MAX);
+
+        match self.deliver_text(
+            &peer_username,
+            &message.text,
+            message.reply_to,
+            message.id,
+            &identity,
+            Some(&chat_id),
+            true,
+            now,
+            rng,
+        ) {
+            Ok(_) => {
+                self.forget_outbox_attempts(&message.id);
+                report.sent = 1;
+                report.remaining = waiting;
+            }
+            Err(GasAppError::Network) if self.outbox_attempt(&message.id) < OUTBOX_NETWORK_ATTEMPTS => {
+                self.storage
+                    .set_message_status(&message.id, MessageStatus::Pending, now)?;
+                report.offline = true;
+                report.remaining = waiting.saturating_add(1);
+            }
+            Err(_) => {
+                self.forget_outbox_attempts(&message.id);
+                self.storage
+                    .set_message_status(&message.id, MessageStatus::Failed, now)?;
+                report.failed = 1;
+                report.remaining = waiting;
+            }
+        }
+        Ok(report)
+    }
+
+    /// Занять переписку для доставки; `None` — в неё уже доставляют.
+    fn claim_chat(&self, chat: &ChatId) -> Option<ChatBusy<'_>> {
+        let mut busy = self.outbox_busy.lock().ok()?;
+        busy.insert(*chat).then(|| ChatBusy {
+            busy: &self.outbox_busy,
+            chat: *chat,
+        })
     }
 
     /// «Повторить» у не ушедшего текста: снова в очередь, тем же
@@ -298,6 +402,20 @@ impl<T: Transport> Client<T> {
     fn forget_outbox_attempts(&self, id: &MessageId) {
         if let Ok(mut attempts) = self.outbox_attempts.lock() {
             attempts.remove(id);
+        }
+    }
+}
+
+/// Освобождает переписку после доставки — и при ошибке тоже.
+struct ChatBusy<'a> {
+    busy: &'a std::sync::Mutex<HashSet<ChatId>>,
+    chat: ChatId,
+}
+
+impl Drop for ChatBusy<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut busy) = self.busy.lock() {
+            busy.remove(&self.chat);
         }
     }
 }
