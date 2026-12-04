@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!--
+  Открытие экрана: новый въезжает справа и проявляется за 200 мс.
+  Системный переход — 400–500 мс с масштабом: на каждом открытии чата
+  читался как задержка приложения (как и прежний fade вкладок).
+-->
+<set xmlns:android="http://schemas.android.com/apk/res/android"
+    android:interpolator="@android:interpolator/decelerate_cubic"
+    android:shareInterpolator="true">
+    <translate
+        android:duration="200"
+        android:fromXDelta="14%p"
+        android:toXDelta="0" />
+    <alpha
+        android:duration="150"
+        android:fromAlpha="0"
+        android:toAlpha="1" />
+</set>

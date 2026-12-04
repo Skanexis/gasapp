@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Профиль запуска (Baseline Profile): код из этого списка ART компилирует
+# заранее, при установке, а не интерпретирует первые запуски. Запуск,
+# открытие чата и прокрутка — без «разогрева» JIT; для установок не из
+# Play профиль ставит androidx.profileinstaller (уже в сборке через
+# androidx.activity). Правила с шаблонами: ** — любая часть имени.
+#
+# Свой код: экраны, списки, компоненты, ядро-обвязка и сеть.
+HSPLorg/gasapp/app/*;->**(**)**
+HSPLorg/gasapp/app/ui/**;->**(**)**
+HSPLorg/gasapp/app/components/**;->**(**)**
+HSPLorg/gasapp/app/core/**;->**(**)**
+HSPLorg/gasapp/app/net/**;->**(**)**
+HSPLorg/gasapp/app/notify/**;->**(**)**
+Lorg/gasapp/app/**;
+# Привязки к ядру: каждый вызов ядра идёт через них и JNA.
+HSPLuniffi/gasapp/**;->**(**)**
+Luniffi/gasapp/**;
+HSPLcom/sun/jna/**;->**(**)**
+Lcom/sun/jna/**;
+# Списки и корутины — на каждом экране.
+HSPLandroidx/recyclerview/widget/**;->**(**)**
+Landroidx/recyclerview/widget/**;
+HSPLkotlinx/coroutines/**;->**(**)**
+Lkotlinx/coroutines/**;
+HSPLandroidx/lifecycle/**;->**(**)**
+HSPLandroidx/appcompat/widget/**;->**(**)**
+HSPLandroidx/core/view/**;->**(**)**

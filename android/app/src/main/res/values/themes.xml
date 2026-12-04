@@ -77,6 +77,8 @@
           чтобы снимок не «мигал» белым до его установки.
         -->
         <item name="android:windowBackground">@color/bg_base</item>
+        <!-- Переходы между экранами — короткие (GasAppScreenAnimation). -->
+        <item name="android:windowAnimationStyle">@style/GasAppScreenAnimation</item>
         <item name="android:windowLightStatusBar" tools:targetApi="m">false</item>
     </style>
 

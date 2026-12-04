@@ -185,6 +185,9 @@ class ChatActivity : AppCompatActivity() {
             buttonCache.clear()
             reload()
             resolvePeerUsername()
+            // Пришло сообщение — скорее всего, сейчас ответят: потоки
+            // к серверу открываются заранее (не чаще раза в 12 с).
+            prefetchDiscovery()
         } else {
             fetchIncoming(notified = true)
         }
@@ -265,6 +268,8 @@ class ChatActivity : AppCompatActivity() {
         // Discovery собеседника — пока печатают (как на iOS): ядро возьмёт
         // его для отправки, и она — один запрос через Tor, а не два.
         input.doAfterTextChanged { text -> if (!text.isNullOrBlank()) prefetchDiscovery() }
+        // Нажали в поле — сейчас начнут печатать.
+        input.setOnFocusChangeListener { _, focused -> if (focused) prefetchDiscovery() }
         sendButton = findViewById(R.id.send_button)
         keyChangeBanner = findViewById(R.id.key_change_banner)
 
@@ -290,6 +295,11 @@ class ChatActivity : AppCompatActivity() {
             // Размер списка от содержимого не зависит: изменение строк
             // не пересчитывает раскладку всего экрана.
             setHasFixedSize(true)
+            // Пузыри тяжёлые (вложение, кнопки, цитата, реакции): прокрутка
+            // туда-обратно берёт готовые строки из запаса, а не собирает
+            // и не привязывает их заново на каждом кадре.
+            setItemViewCacheSize(MESSAGE_VIEW_CACHE)
+            recycledViewPool.setMaxRecycledViews(0, MESSAGE_VIEW_POOL)
         }
         // Ответ свайпом влево — как в Telegram и на iOS.
         androidx.recyclerview.widget.ItemTouchHelper(
@@ -869,6 +879,9 @@ class ChatActivity : AppCompatActivity() {
         super.onStart()
 
         resolvePeerUsername()
+        // Открыли чат — скорее всего, будут писать: discovery и потоки
+        // к серверу — заранее, как на iOS (первое сообщение без ожидания).
+        prefetchDiscovery()
         refreshSendMode()
         reload()
         // Сервер не спрашивается, если сокет и так слушает с последнего
@@ -1508,6 +1521,7 @@ class ChatActivity : AppCompatActivity() {
 
             if (!found.isNullOrEmpty()) {
                 peerUsername = found
+                prefetchDiscovery()
             }
         }
     }
@@ -2342,6 +2356,12 @@ class ChatActivity : AppCompatActivity() {
 
         /** Сколько последних сообщений показывается сразу при открытии. */
         private const val FIRST_PAGE = 30u
+
+        /** Сколько строк ленты держать привязанными вне экрана. */
+        private const val MESSAGE_VIEW_CACHE = 16
+
+        /** Сколько собранных строк ленты держать в запасе. */
+        private const val MESSAGE_VIEW_POOL = 24
 
         /** Сколько последних сообщений перечитывается при новом. */
         private const val TAIL_PAGE = 60u

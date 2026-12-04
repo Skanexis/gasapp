@@ -82,15 +82,17 @@ const RETRY_MAX: Duration = Duration::from_mins(1);
 /// цепочку встречи с нуля — 5–15 секунд на сообщение. Шести тоже не
 /// хватало: квитанции, копии своим устройствам и фото профиля берут из
 /// того же запаса, и в живой переписке сообщение снова ждало постройки
-/// (2026-12, «первое — 5 секунд, остальные по 10»).
-const WARM_POOL: usize = 10;
+/// (2026-12, «первое — 5 секунд, остальные по 10»). Теперь запросы идут
+/// и пачками (части файла, все устройства собеседника) — запас больше.
+const WARM_POOL: usize = 12;
 
-/// Меньше стольких прогретых — запас на исходе, пополнять быстрее.
-const WARM_LOW: usize = 5;
+/// Меньше стольких прогретых — запас на исходе: пополнять без пауз
+/// и по две постройки сразу.
+const WARM_LOW: usize = 6;
 
-/// Меньше стольких — строить по две сразу: одна постройка — 5–15 секунд,
-/// и по одной пустой запас не догонял переписку.
-const WARM_CRITICAL: usize = 2;
+/// Меньше стольких — по три постройки сразу: одна постройка — 5–15 секунд,
+/// и по одной-две пустой запас не догонял переписку.
+const WARM_CRITICAL: usize = 3;
 
 /// Сколько прогретая изоляция годна: Arti держит цепочку встречи десять
 /// минут после последнего использования (`tor-hsclient`,
@@ -101,8 +103,9 @@ const WARM_MAX_AGE: Duration = Duration::from_mins(8);
 const WARM_CHECK: Duration = Duration::from_mins(1);
 
 /// Сколько потоков держать открытыми, пока ждут отправку ([`WarmPool::arm`]).
-/// Три: discovery, конверт и квитанция либо «печатает» рядом с ними.
-const HOT_STREAMS: usize = 3;
+/// Четыре: discovery, конверт, квитанция и второе устройство собеседника
+/// (конверты всем устройствам уходят одновременно).
+const HOT_STREAMS: usize = 4;
 
 /// Сколько открытый поток годен — меньше 15 секунд, после которых nginx
 /// onion-входа закрывает соединение без начала TLS (`client_header_timeout`
@@ -110,8 +113,10 @@ const HOT_STREAMS: usize = 3;
 /// потоки разных изоляций не переоткрывались одной пачкой.
 const HOT_MAX_AGE: Duration = Duration::from_secs(8);
 
-/// Сколько держать потоки открытыми после подсказки платформы.
-const HOT_FOR: Duration = Duration::from_secs(30);
+/// Сколько держать потоки открытыми после подсказки платформы. Минута:
+/// в живой переписке между прочтением ответа и своим сообщением проходит
+/// больше полуминуты, и второе сообщение снова ждало открытия потока.
+const HOT_FOR: Duration = Duration::from_mins(1);
 
 /// Как часто проверять открытые потоки, пока пул «горячий».
 const HOT_CHECK: Duration = Duration::from_secs(1);
@@ -1194,27 +1199,25 @@ async fn keep_warm<R: tor_rtcompat::Runtime>(
                 }
                 first = false;
 
-                // Запас почти пуст — две постройки сразу.
-                let built = if pool.fresh(target) < WARM_CRITICAL {
-                    let (first, second) =
-                        tokio::join!(warm_one(&client, target), warm_one(&client, target));
-                    let mut built = 0_usize;
-                    for (token, rtt) in [first, second].into_iter().flatten() {
-                        // Отвергнутая медленная тоже построена: строится
-                        // следующая без паузы на сбой.
-                        pool.offer(target.clone(), token, rtt);
-                        built = built.saturating_add(1);
-                    }
-                    built
+                // Запас на исходе — две постройки сразу, почти пуст — три.
+                let fresh = pool.fresh(target);
+                let parallel = if fresh < WARM_CRITICAL {
+                    3
+                } else if fresh < WARM_LOW {
+                    2
                 } else {
-                    match warm_one(&client, target).await {
-                        Some((token, rtt)) => {
-                            pool.offer(target.clone(), token, rtt);
-                            1
-                        }
-                        None => 0,
-                    }
+                    1
                 };
+                let builds =
+                    futures::future::join_all((0..parallel).map(|_| warm_one(&client, target)))
+                        .await;
+                let mut built = 0_usize;
+                for (token, rtt) in builds.into_iter().flatten() {
+                    // Отвергнутая медленная тоже построена: строится
+                    // следующая без паузы на сбой.
+                    pool.offer(target.clone(), token, rtt);
+                    built = built.saturating_add(1);
+                }
                 if built == 0 {
                     tokio::time::sleep(RETRY_FIRST).await;
                     break;

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Возврат: закрываемый экран уезжает вправо и гаснет за 180 мс. -->
+<set xmlns:android="http://schemas.android.com/apk/res/android"
+    android:interpolator="@android:interpolator/accelerate_quad"
+    android:shareInterpolator="true">
+    <translate
+        android:duration="180"
+        android:fromXDelta="0"
+        android:toXDelta="14%p" />
+    <alpha
+        android:duration="180"
+        android:fromAlpha="1"
+        android:toAlpha="0" />
+</set>
