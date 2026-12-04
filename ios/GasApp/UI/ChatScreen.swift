@@ -517,8 +517,16 @@ struct ChatScreen: View {
             await loadTimer()
         }
         // Пока чат открыт — новые сообщения забираются каждые 3 секунды.
-        .onAppear { inbox.chatOpened() }
-        .onDisappear { inbox.chatClosed() }
+        .onAppear {
+            inbox.chatOpened()
+            // Недописанное в этом чате — на место (`ChatDrafts`, только в памяти).
+            if composer.text.isEmpty { composer.text = ChatDrafts.get(draftKey) }
+        }
+        .onDisappear {
+            inbox.chatClosed()
+            // Недописанное — в черновик: вернётся, когда человек вернётся в чат.
+            ChatDrafts.put(draftKey, composer.text)
+        }
     }
 
     // MARK: - Состояние
@@ -600,6 +608,11 @@ struct ChatScreen: View {
                 }
             }
         }
+    }
+
+    /// Ключ черновика: чат, а у нового, ещё без чата, — имя собеседника.
+    private var draftKey: String {
+        chatId.isEmpty ? (peerUsername.isEmpty ? "" : "@" + peerUsername) : chatId
     }
 
     /// Срок исчезающих — подписью в меню чата.

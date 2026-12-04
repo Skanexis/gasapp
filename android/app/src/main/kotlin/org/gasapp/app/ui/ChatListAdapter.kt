@@ -44,6 +44,8 @@ data class ChatSummary(
     val photo: android.graphics.Bitmap? = null,
     /** Срок исчезающих сообщений, секунды; 0 — не исчезают. */
     val timer: UInt = 0u,
+    /** Недописанный текст в этом чате; пусто — нет. */
+    val draft: String = "",
 )
 
 /**
@@ -189,7 +191,23 @@ class ChatListAdapter(
                 },
                 0,
             )
-            preview.text = chat.preview
+            // Черновик — вместо превью, с акцентной меткой, как в Telegram:
+            // недописанное видно, не открывая чат.
+            preview.text = if (chat.draft.isNotEmpty() && !chat.request) {
+                val label = itemView.context.getString(R.string.chat_draft_prefix)
+                android.text.SpannableStringBuilder(label).apply {
+                    setSpan(
+                        android.text.style.ForegroundColorSpan(accentColor),
+                        0,
+                        label.length,
+                        android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                    )
+                    append(' ')
+                    append(chat.draft.replace('\n', ' '))
+                }
+            } else {
+                chat.preview
+            }
             // Запрос виден в списке сразу: иначе незнакомец выглядел бы
             // обычной перепиской, а согласия у него ещё нет.
             time.text = if (chat.request) itemView.context.getString(R.string.request_badge) else chat.time

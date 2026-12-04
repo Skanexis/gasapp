@@ -333,6 +333,8 @@ final class CoreStore: @unchecked Sendable {
         messenger = nil
         openedKey.forget()
         cachedDeviceId = nil
+        // 🔐 Недописанное — тоже переписка: после запирания его нет.
+        ChatDrafts.clear()
     }
 
     /// Закрытый, но ещё не освобождённый экземпляр: фоновая задача

@@ -290,6 +290,9 @@ class MessageAdapter(
         return settled
     }
 
+    /** Сообщение в этом месте списка; `null` — места нет. */
+    fun itemAt(position: Int): MessageItem? = rows.getOrNull(position)?.item
+
     /** Сколько сообщений показано. */
     val size: Int
         get() = rows.size

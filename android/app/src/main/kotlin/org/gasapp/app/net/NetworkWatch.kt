@@ -17,7 +17,8 @@ import uniffi.gasapp.torNetworkChanged
  *
  * * Tor выбрасывает заранее построенное и строит заново ([torNetworkChanged]);
  * * сокет уведомлений переоткрывается, экраны забирают пропущенное
- *   ([NotificationHub.networkChanged]).
+ *   ([NotificationHub.networkChanged]);
+ * * очередь отправки уходит сразу ([org.gasapp.app.core.Outbox.kick]).
  *
  * Первое «сеть есть» после запуска — не смена: ничего не делается.
  */
@@ -54,5 +55,8 @@ object NetworkWatch {
     private fun changed() {
         runCatching { torNetworkChanged() }
         NotificationHub.networkChanged()
+        // Неотправленное — сразу по новой сети, а не к следующему повтору
+        // очереди: сеть вернулась, человек ждёт свои сообщения.
+        android.os.Handler(android.os.Looper.getMainLooper()).post { org.gasapp.app.core.Outbox.kick() }
     }
 }

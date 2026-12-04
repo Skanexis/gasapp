@@ -463,6 +463,7 @@ class ChatListActivity : AppCompatActivity() {
                     muted = prefs[chatId]?.muted == true,
                     photo = photos[chatId],
                     timer = timers[chatId] ?: 0u,
+                    draft = org.gasapp.app.core.Drafts.get(chatId),
                 )
             }.let { chats ->
                 // Закреплённые — наверху (позже закреплённый — выше).

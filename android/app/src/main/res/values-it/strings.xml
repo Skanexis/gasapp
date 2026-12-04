@@ -182,6 +182,7 @@ Non hai GasApp? Il link ti mostra dove scaricarla.</string>
     <string name="action_delete">Elimina</string>
     <string name="chat_menu">Menu della chat</string>
     <string name="chat_verify">Confronta il numero di sicurezza</string>
+    <string name="chat_draft_prefix">Bozza:</string>
     <string name="chat_disappearing">Messaggi effimeri</string>
     <string name="chat_presence">Indicatori di presenza</string>
     <string name="disappearing_off">Disattivati</string>

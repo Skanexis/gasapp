@@ -235,6 +235,7 @@ No GasApp yet? The link shows where to get it.</string>
 
     <string name="chat_menu">Chat menu</string>
     <string name="chat_verify">Compare safety number</string>
+    <string name="chat_draft_prefix">Draft:</string>
     <string name="chat_disappearing">Disappearing messages</string>
     <string name="chat_presence">Presence indicators</string>
     <string name="disappearing_off">Off</string>

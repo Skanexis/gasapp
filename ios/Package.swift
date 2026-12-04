@@ -31,7 +31,7 @@ let package = Package(
             exclude: ["UI", "Resources", "Assets.xcassets", "Info.plist", "GasApp.entitlements",
                       "PrivacyInfo.xcprivacy", "GasAppApp.swift", "ScreenGallery.swift", "Theme.swift",
                       "App/AppModel.swift", "App/Inbox.swift", "App/L10n.swift", "App/Push.swift"],
-            sources: ["Core", "Net", "App/AppConfig.swift", "Generated/gasapp.swift"]
+            sources: ["Core", "Net", "App/AppConfig.swift", "App/ChatDrafts.swift", "Generated/gasapp.swift"]
         ),
         .testTarget(
             name: "GasAppKitTests",

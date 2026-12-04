@@ -21,6 +21,8 @@ struct ChatRowModel: Identifiable, Hashable {
     var muted = false
     /// Срок исчезающих сообщений, секунды; 0 — не исчезают.
     var timer: UInt32 = 0
+    /// Недописанный текст в этом чате; пусто — нет.
+    var draft = ""
 }
 
 /// Список переписок — аналог `ChatListActivity`.
@@ -371,7 +373,8 @@ struct ChatListScreen: View {
                     lastOutgoing: last.flatMap { $0.outgoing ? $0.status : nil },
                     pinnedAt: prefs[chatId]?.pinnedAt ?? 0,
                     muted: prefs[chatId]?.muted ?? false,
-                    timer: timers[chatId] ?? 0
+                    timer: timers[chatId] ?? 0,
+                    draft: ChatDrafts.get(chatId)
                 )
             }
             // Закреплённые — наверху (позже закреплённый — выше), остальные —
@@ -464,11 +467,22 @@ struct ChatRowView: View {
                     if let status = row.lastOutgoing, !row.isRequest {
                         ChatListStatus(status: status)
                     }
-                    Text(row.isRequest ? L10n.t("Запрос на переписку", "Message request", "Richiesta di messaggio") : row.preview)
-                        .font(GasFont.text(15, row.isRequest || row.unread > 0 ? .semibold : .regular))
-                        .foregroundStyle(row.isRequest ? GasAppColor.warn
-                                         : row.unread > 0 ? GasAppColor.textPrimary : GasAppColor.textSecondary)
-                        .lineLimit(1)
+                    // Черновик — вместо превью, с акцентной меткой, как в Telegram.
+                    if !row.draft.isEmpty && !row.isRequest {
+                        Text(L10n.t("Черновик:", "Draft:", "Bozza:"))
+                            .font(GasFont.text(15, .semibold))
+                            .foregroundStyle(GasAppColor.accent)
+                        Text(row.draft.replacingOccurrences(of: "\n", with: " "))
+                            .font(GasFont.text(15, .regular))
+                            .foregroundStyle(GasAppColor.textSecondary)
+                            .lineLimit(1)
+                    } else {
+                        Text(row.isRequest ? L10n.t("Запрос на переписку", "Message request", "Richiesta di messaggio") : row.preview)
+                            .font(GasFont.text(15, row.isRequest || row.unread > 0 ? .semibold : .regular))
+                            .foregroundStyle(row.isRequest ? GasAppColor.warn
+                                             : row.unread > 0 ? GasAppColor.textPrimary : GasAppColor.textSecondary)
+                            .lineLimit(1)
+                    }
                     Spacer(minLength: 0)
                     // Новое — значком с числом, как в Telegram.
                     if row.unread > 0 {

@@ -225,6 +225,7 @@
     <!-- Меню чата. -->
     <string name="chat_menu">Меню чата</string>
     <string name="chat_verify">Сверить safety number</string>
+    <string name="chat_draft_prefix">Черновик:</string>
     <string name="chat_disappearing">Исчезающие сообщения</string>
     <string name="chat_presence">Индикаторы присутствия</string>
     <string name="disappearing_off">Выключено</string>

@@ -27,6 +27,7 @@ import org.gasapp.app.components.GasAppSheet
 import org.gasapp.app.components.GasAppTextField
 import org.gasapp.app.components.QuietSkyDrawable
 import org.gasapp.app.core.Core
+import org.gasapp.app.core.Drafts
 import org.gasapp.app.core.Outbox
 import org.gasapp.app.core.ReadMarks
 import org.gasapp.app.core.PendingSave
@@ -256,6 +257,11 @@ class ChatActivity : AppCompatActivity() {
         findViewById<View>(R.id.chat_back).setOnClickListener { finish() }
 
         input = findViewById(R.id.message_input)
+        // Недописанное в этом чате — на место (`Drafts`, только в памяти).
+        Drafts.get(draftKey()).takeIf { it.isNotEmpty() }?.let { draft ->
+            input.setText(draft)
+            input.setSelection(draft.length)
+        }
         // Discovery собеседника — пока печатают (как на iOS): ядро возьмёт
         // его для отправки, и она — один запрос через Tor, а не два.
         input.doAfterTextChanged { text -> if (!text.isNullOrBlank()) prefetchDiscovery() }
@@ -285,6 +291,19 @@ class ChatActivity : AppCompatActivity() {
             // не пересчитывает раскладку всего экрана.
             setHasFixedSize(true)
         }
+        // Ответ свайпом влево — как в Telegram и на iOS.
+        androidx.recyclerview.widget.ItemTouchHelper(
+            org.gasapp.app.ui.SwipeToReply(
+                this,
+                canReply = { position -> adapter.itemAt(position)?.let(::canReplyTo) == true },
+                onReply = { position ->
+                    adapter.itemAt(position)?.takeIf(::canReplyTo)?.let { message ->
+                        setReplying(message)
+                        showKeyboard()
+                    }
+                },
+            ),
+        ).attachToRecyclerView(messageList)
 
         findViewById<TextView>(R.id.chat_verification_state).apply {
             text = getString(
@@ -443,6 +462,24 @@ class ChatActivity : AppCompatActivity() {
             }
         }
     }
+
+    /** Ответить можно на ушедшее сообщение, пока переписка открыта. */
+    private fun canReplyTo(message: MessageItem): Boolean =
+        sendMode == SendGuard.Mode.OPEN &&
+            !message.messageId.startsWith(MessageAdapter.LOCAL_ID_PREFIX) &&
+            message.status != DeliveryMark.Failed
+
+    /** Клавиатура — сразу: свайп ответа значит «сейчас напишу». */
+    private fun showKeyboard() {
+        input.requestFocus()
+        input.post {
+            getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                ?.showSoftInput(input, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+        }
+    }
+
+    /** Ключ черновика: чат, а у нового, ещё без чата, — имя собеседника. */
+    private fun draftKey(): String = chatId.ifEmpty { peerUsername.takeIf { it.isNotEmpty() }?.let { "@$it" }.orEmpty() }
 
     private fun setReplying(message: MessageItem?) {
         replyingTo = message
@@ -856,6 +893,8 @@ class ChatActivity : AppCompatActivity() {
 
         NotificationHub.unsubscribe(onEnvelope)
         expiryWatch.stop()
+        // Недописанное — в черновик: вернётся, когда человек вернётся в чат.
+        Drafts.put(draftKey(), input.text?.toString().orEmpty())
 
         adapter.clear()
         forgetShown()

@@ -96,6 +96,8 @@ final class NetworkController: @unchecked Sendable {
         Task { @MainActor in
             NotificationSocket.shared.reconnectNow()
             Inbox.shared.hurry()
+            // Неотправленное — сразу по новой сети, а не к повтору очереди.
+            Outbox.shared.kick()
         }
     }
 
