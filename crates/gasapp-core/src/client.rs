@@ -444,9 +444,10 @@ impl<T: Transport> Client<T> {
 
     /// Discovery для отправки: свежий ответ, а при отказе сети
     /// или сервера — последний известный (см. `Client::discovered`).
-    /// Discovery для отправки сообщения (текст, вложение): запрошенный
-    /// заранее (открыт чат, человек печатает) — один раз и свежий, и
-    /// отправка — один сетевой запрос вместо двух. Проверяется он дальше
+    /// Discovery для отправки сообщения (текст, вложение) или серии из
+    /// очереди (`flush_outbox_peer` — одна отправка на всю серию):
+    /// запрошенный заранее (открыт чат, человек печатает) — один раз и
+    /// свежий, и отправка — один сетевой запрос вместо двух. Проверяется он дальше
     /// ровно так же, как свежий. Квитанции, «печатает» и прочее служебное
     /// его не берут: он для сообщения, ради которого его и спросили.
     fn discover_for_message(&self, name: &str, now: Timestamp) -> Result<DiscoveryResponse> {
@@ -930,9 +931,14 @@ impl<T: Transport> Client<T> {
         Ok(())
     }
 
-    /// Одно отложенное после отправки — чтобы замок ядра отпускался между
-    /// ними и следующая отправка не ждала все сразу (они ходят в сеть).
-    /// Возвращает, осталось ли ещё.
+    /// Отложенное после отправки одному собеседнику — подряд идущее,
+    /// одним заходом: замок ядра отпускается между собеседниками, и
+    /// следующая отправка не ждёт все сразу (они ходят в сеть). Возвращает,
+    /// осталось ли ещё.
+    ///
+    /// ⚡ Серия сообщений одному собеседнику — копии своим устройствам
+    /// одной серией (`copy_series_to_own_devices`), фото и сверка журнала —
+    /// один раз, а не по разу на сообщение.
     ///
     /// # Errors
     ///
@@ -942,40 +948,50 @@ impl<T: Transport> Client<T> {
         now: Timestamp,
         rng: &mut R,
     ) -> Result<bool> {
-        let (job, more) = {
+        let (jobs, more) = {
             let mut jobs = self.post_send.lock().map_err(|_| GasAppError::Storage)?;
-            if jobs.is_empty() {
+            let Some((peer, _, _)) = jobs.first() else {
                 return Ok(false);
-            }
-            let job = jobs.remove(0);
-            (job, !jobs.is_empty())
+            };
+            let peer = *peer;
+            let take = jobs
+                .iter()
+                .take(gasapp_net::client::MAX_SERIES)
+                .take_while(|(next, _, _)| *next == peer)
+                .count();
+            let taken: Vec<_> = jobs.drain(..take).collect();
+            (taken, !jobs.is_empty())
         };
-        self.run_post_send_jobs(vec![job], now, rng)?;
+        self.run_post_send_jobs(jobs, now, rng)?;
         Ok(more)
     }
 
+    /// Отложенное после отправок одному собеседнику (`jobs` — его).
     fn run_post_send_jobs<R: RngCore + CryptoRng>(
         &self,
         jobs: Vec<(PublicKeyBytes, String, Content)>,
         now: Timestamp,
         rng: &mut R,
     ) -> Result<()> {
+        let Some((peer_identity, peer_username, _)) = jobs.first() else {
+            return Ok(());
+        };
+        let (peer_identity, peer_username) = (*peer_identity, peer_username.clone());
         let (identity, _) = self.load_identity()?;
         let own = self.own_account(&identity)?;
-        for (peer_identity, peer_username, content) in jobs {
-            // Своё фото собеседнику — после сообщения, а не перед ним.
-            let chat_id = derive_chat_id(&own, &peer_identity);
-            self.announce_profile_photo(&peer_username, &chat_id, now, rng);
-            let _ = self.copy_to_own_devices(
-                &identity,
-                &peer_identity,
-                &peer_username,
-                &content,
-                now,
-                rng,
-            );
-            let _ = self.kt_gossip_head(&peer_username, now, rng);
-        }
+        // Своё фото собеседнику — после сообщения, а не перед ним.
+        let chat_id = derive_chat_id(&own, &peer_identity);
+        self.announce_profile_photo(&peer_username, &chat_id, now, rng);
+        let contents: Vec<Content> = jobs.into_iter().map(|(_, _, content)| content).collect();
+        let _ = self.copy_series_to_own_devices(
+            &identity,
+            &peer_identity,
+            &peer_username,
+            &contents,
+            now,
+            rng,
+        );
+        let _ = self.kt_gossip_head(&peer_username, now, rng);
         Ok(())
     }
 

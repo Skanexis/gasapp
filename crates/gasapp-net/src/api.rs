@@ -249,6 +249,24 @@ pub struct SealedSendRequest {
     pub pow_nonce: Option<u64>,
 }
 
+/// Серия запечатанных конвертов одному устройству
+/// (`/v1/sealed/messages/batch`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SealedBatchRequest {
+    /// Конверты по порядку написания — все одному устройству.
+    pub messages: Vec<SealedSendRequest>,
+}
+
+/// Итог серии.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SealedBatchResponse {
+    /// Принятые конверты — первые по порядку.
+    pub ids: Vec<String>,
+    /// Код отказа первому непринятому; следующие за ним не ставились.
+    #[serde(default)]
+    pub refused: Option<u16>,
+}
+
 /// Ключ доступа, публикуемый получателем.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SealedAccessRequest {

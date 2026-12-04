@@ -497,8 +497,8 @@ fn outbox_now(now_millis: i64) -> Timestamp {
 /// значит, отправки идут одна за другой, и фону тоже нужно пройти.
 const YIELD_TO_SENDS: std::time::Duration = std::time::Duration::from_secs(20);
 
-/// Сколько кругов доставки за один зов [`Messenger::flush_outbox`]: серия
-/// длиннее уйдёт следующим зовом.
+/// Сколько кругов доставки в переписку за один зов [`Messenger::flush_outbox`]
+/// (круг — серия до 16 сообщений): больше уйдёт следующим зовом.
 const OUTBOX_ROUNDS: usize = 32;
 
 /// Как часто обслуживание сверяет своё имя с журналом ключей: не на
@@ -603,8 +603,8 @@ impl Messenger {
     }
 
     /// Доставка в одну переписку, пока в ней есть что слать (не больше
-    /// [`OUTBOX_ROUNDS`] сообщений): перед каждым — свежий discovery вне
-    /// замка ядра, под замком — один конверт.
+    /// [`OUTBOX_ROUNDS`] кругов): каждый круг — серия всего накопленного
+    /// одним запросом на устройство собеседника.
     fn flush_peer(&self, peer: &str, now_millis: i64) -> FfiOutboxReport {
         let mut total = FfiOutboxReport::default();
         // Сколько ждёт, включая отправляемое сейчас.
@@ -615,13 +615,17 @@ impl Messenger {
             .unwrap_or(1);
         for _ in 0..OUTBOX_ROUNDS {
             let now = outbox_now(now_millis);
+            // Discovery — вне замка ядра: под замком серия — один круг
+            // через Tor на всё накопленное (`flush_outbox_peer`). Пока она
+            // в пути, написанное следом копится и уходит следующим кругом.
             if !self.client.has_prefetched(peer, now) {
                 let _ = guard(|| self.client.prefetch_discovery(peer, now));
             }
-            // Серия: discovery для следующего сообщения — пока это в пути,
-            // а не после него. Сообщение — круг через Tor вместо двух.
-            // 🔐 Каждый ответ по-прежнему одному сообщению (`prefetched`).
-            let next_needs_discovery = waiting > 1 && self.client.prefetched_count(peer, now) < 2;
+            // Очередь длиннее серии: discovery следующей — пока эта в пути,
+            // а не после неё. 🔐 Каждый ответ — одной серии (`prefetched`).
+            let next_needs_discovery = usize::try_from(waiting)
+                .is_ok_and(|waiting| waiting > gasapp_net::client::MAX_SERIES)
+                && self.client.prefetched_count(peer, now) < 2;
             let report = std::thread::scope(|scope| {
                 if next_needs_discovery {
                     scope.spawn(|| {
@@ -955,7 +959,7 @@ impl Messenger {
         // (`client::yielding`), и сообщения разным собеседникам идут
         // одновременно, а не одно за другим. В одну переписку — по одному и
         // по порядку (`flush_outbox_peer`).
-        // 🔐 Discovery — свой у каждого сообщения.
+        // 🔐 Discovery — свой у каждой отправки (серии).
         let (done_tx, done_rx) = std::sync::mpsc::channel::<(String, FfiOutboxReport)>();
         let mut active: std::collections::HashSet<String> = std::collections::HashSet::new();
         // Переписки, которые в этот зов больше не трогать: нет сети, отказ

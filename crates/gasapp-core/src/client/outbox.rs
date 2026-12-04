@@ -25,14 +25,18 @@
 
 use std::collections::{HashMap, HashSet};
 
-use gasapp_net::client::Transport;
+use gasapp_net::client::{Transport, MAX_SERIES};
+use gasapp_protocol::content::Content;
+use gasapp_protocol::keys::IdentityKeyPair;
+use gasapp_storage::outbox::QueuedMessage;
 use gasapp_storage::MessageStatus;
 use gasapp_types::{
-    canonical_username, ChatId, GasAppError, MessageId, PublicKeyBytes, Result, Timestamp,
+    canonical_username, ChatId, GasAppError, MessageId, Plaintext, PublicKeyBytes, Result,
+    Timestamp,
 };
 use rand_core::{CryptoRng, RngCore};
 
-use super::{derive_chat_id, ChatRequest, Client};
+use super::{derive_chat_id, parse_public_key, verified_sealed_kem, ChatRequest, Client};
 
 /// Сколько сообщений берётся из очереди за проход.
 const OUTBOX_BATCH: u32 = 64;
@@ -40,6 +44,10 @@ const OUTBOX_BATCH: u32 = 64;
 /// После скольких сбоев сети подряд сообщение — «не отправлено», хотя
 /// сервер в остальном отвечает: получатель, видимо, не принимает.
 const OUTBOX_NETWORK_ATTEMPTS: u32 = 6;
+
+/// Предел текста одной серии (`flush_outbox_peer`): конверты серии —
+/// одно тело запроса, и оно с запасом меньше предела сервера.
+const OUTBOX_SERIES_BYTES: usize = 256 * 1024;
 
 /// Итог прохода по очереди.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -129,9 +137,9 @@ impl<T: Transport> Client<T> {
     /// Так платформа доставляет серию сообщений одному собеседнику
     /// кругами: между кругами — свежий discovery для каждого вне замка
     /// ядра (`prefetch_discovery`), и под замком остаётся один запрос на
-    /// сообщение. 🔐 Discovery по-прежнему свой у каждого сообщения:
+    /// сообщение. 🔐 Discovery по-прежнему свой у каждой отправки:
     /// снятое с аккаунта устройство и подменённый ключ замечаются на
-    /// первом же.
+    /// первой же.
     ///
     /// # Errors
     ///
@@ -244,19 +252,28 @@ impl<T: Transport> Client<T> {
         Ok(u32::try_from(self.fail_stale_sends(now)?).unwrap_or(u32::MAX))
     }
 
-    /// Доставляет первое в очереди сообщение одной переписки.
+    /// Доставляет очередь одной переписки — серией: всё, что накопилось
+    /// (до [`MAX_SERIES`] сообщений), одним кругом через Tor.
+    ///
+    /// ⚡ Прежде — по одному сообщению за вызов: порядок требовал дождаться
+    /// каждого, и десять сообщений подряд шли десятью кругами (секунды
+    /// каждый). Теперь discovery и проверки ключа — один раз на серию,
+    /// сообщения шифруются по порядку, и каждому устройству собеседника вся
+    /// серия уходит одним запросом (`send_series_to_devices`). Пока серия в
+    /// пути, написанное следом копится и уходит следующей.
     ///
     /// Платформа зовёт это для разных собеседников из разных потоков:
     /// доставка уступает замок ядра на время запроса через Tor
-    /// (`client::yielding`), и сообщения в разные переписки идут
-    /// параллельно, а не одно за другим. В одну переписку — по одному и по
-    /// порядку написания: пока доставка в неё идёт, второй вызов для неё
+    /// (`client::yielding`), и разные переписки идут параллельно. В одну —
+    /// одна серия за раз: пока доставка в неё идёт, второй вызов для неё
     /// возвращает «осталось», ничего не отправляя.
     ///
     /// `remaining` — сколько ещё ждёт в этой переписке.
     ///
-    /// 🔐 Проверки те же, что у [`Client::flush_outbox_round`]: доставка —
-    /// через `deliver_text`, discovery — свой у каждого сообщения.
+    /// 🔐 Проверки ключа те же, что у одиночной отправки (`deliver_text`):
+    /// непроверенному или сменившемуся ключу серия не уйдёт. Discovery —
+    /// свой у каждой серии (запрошенный заранее берётся один раз), как
+    /// прежде у каждого сообщения.
     ///
     /// # Errors
     ///
@@ -284,44 +301,171 @@ impl<T: Transport> Client<T> {
             .into_iter()
             .filter(|message| message.chat_id == chat_id)
             .collect();
-        let Some(message) = queue.first() else {
+        if queue.is_empty() {
             return Ok(report);
-        };
-        let waiting = u32::try_from(queue.len().saturating_sub(1)).unwrap_or(u32::MAX);
+        }
 
-        match self.deliver_text(
-            &peer_username,
-            &message.text,
-            message.reply_to,
-            message.id,
-            &identity,
-            Some(&chat_id),
-            true,
-            now,
-            rng,
-        ) {
-            Ok(_) => {
-                self.forget_outbox_attempts(&message.id);
-                report.sent = 1;
-                report.remaining = waiting;
+        // Серия — подряд по порядку написания, пока умещается.
+        let mut bytes = 0usize;
+        let mut take = 0usize;
+        for message in queue.iter().take(MAX_SERIES) {
+            bytes = bytes.saturating_add(message.text.len());
+            if take > 0 && bytes > OUTBOX_SERIES_BYTES {
+                break;
             }
-            Err(GasAppError::Network)
-                if self.outbox_attempt(&message.id) < OUTBOX_NETWORK_ATTEMPTS =>
-            {
-                self.storage
-                    .set_message_status(&message.id, MessageStatus::Pending, now)?;
-                report.offline = true;
-                report.remaining = waiting.saturating_add(1);
-            }
-            Err(_) => {
-                self.forget_outbox_attempts(&message.id);
-                self.storage
-                    .set_message_status(&message.id, MessageStatus::Failed, now)?;
-                report.failed = 1;
-                report.remaining = waiting;
+            take = take.saturating_add(1);
+        }
+        let series = queue.get(..take).unwrap_or_default();
+        let waiting = u32::try_from(queue.len().saturating_sub(take)).unwrap_or(u32::MAX);
+        report.remaining = waiting;
+
+        let outcomes =
+            match self.deliver_texts(&peer_username, &chat_id, series, &identity, now, rng) {
+                Ok(outcomes) => outcomes,
+                // Discovery, ключ или устройства: итог первого сообщения,
+                // остальные ждут следующего вызова — как прежде, по одному.
+                Err(error) => std::iter::once(Some(Err(error)))
+                    .chain(series.iter().skip(1).map(|_| None))
+                    .collect(),
+            };
+
+        for (message, outcome) in series.iter().zip(outcomes) {
+            match outcome {
+                Some(Ok(())) => {
+                    self.forget_outbox_attempts(&message.id);
+                    report.sent = report.sent.saturating_add(1);
+                }
+                Some(Err(GasAppError::Network))
+                    if self.outbox_attempt(&message.id) < OUTBOX_NETWORK_ATTEMPTS =>
+                {
+                    self.storage
+                        .set_message_status(&message.id, MessageStatus::Pending, now)?;
+                    report.offline = true;
+                    report.remaining = report.remaining.saturating_add(1);
+                }
+                Some(Err(_)) => {
+                    self.forget_outbox_attempts(&message.id);
+                    self.storage
+                        .set_message_status(&message.id, MessageStatus::Failed, now)?;
+                    report.failed = report.failed.saturating_add(1);
+                }
+                // Не отправлялось: серия остановилась раньше — ждёт
+                // следующего вызова, «отправляется», как и было.
+                None => {
+                    report.remaining = report.remaining.saturating_add(1);
+                }
             }
         }
         Ok(report)
+    }
+
+    /// Серия текстов одному собеседнику ([`Client::flush_outbox_peer`]).
+    /// Итог — по каждому сообщению на его месте: `None` — не отправлялось.
+    ///
+    /// Одно сообщение — прежним путём (`deliver_text`). Серия — те же шаги
+    /// один раз: discovery, проверки ключа, таймер, устройства; затем
+    /// сообщения по порядку — каждому устройству одним запросом.
+    ///
+    /// # Errors
+    ///
+    /// Как у `deliver_text` — до шифрования: discovery, ключ, устройства.
+    #[allow(clippy::too_many_arguments)]
+    fn deliver_texts<R: RngCore + CryptoRng>(
+        &self,
+        peer_username: &str,
+        queued_chat: &ChatId,
+        series: &[QueuedMessage],
+        identity: &IdentityKeyPair,
+        now: Timestamp,
+        rng: &mut R,
+    ) -> Result<Vec<Option<Result<()>>>> {
+        let single = |message: &QueuedMessage, rng: &mut R| {
+            self.deliver_text(
+                peer_username,
+                &message.text,
+                message.reply_to,
+                message.id,
+                identity,
+                Some(queued_chat),
+                true,
+                now,
+                rng,
+            )
+            .map(|_| ())
+        };
+        let (Some(first), true) = (series.first(), series.len() > 1) else {
+            return Ok(series
+                .first()
+                .map(|message| vec![Some(single(message, rng))])
+                .unwrap_or_default());
+        };
+
+        let peer = self.discover_for_message(peer_username, now)?;
+        let peer_identity = parse_public_key(&peer.identity_key)?;
+        // 🔐 До шифрования — как у одиночной: ключ, названный сервером, —
+        // тот, что известен для этого имени; половины и ключ sealed sender
+        // — проверенные (`deliver_text`).
+        self.check_advertised_identity(
+            peer_username,
+            &peer_identity,
+            peer.pq_identity_key.as_deref(),
+            now,
+        )?;
+        let peer_pq = self.verified_peer_pq(&peer, &peer_identity, now)?;
+        let peer_kem = verified_sealed_kem(&peer, &peer_identity, &peer_pq)?;
+        let chat_id = derive_chat_id(&self.own_account(identity)?, &peer_identity);
+
+        // Ключ под этим именем сменился и принят: первое — прежним путём
+        // (оно переносит сообщение в новый чат), остальные — следом.
+        if chat_id != *queued_chat {
+            return Ok(std::iter::once(Some(single(first, rng)))
+                .chain(series.iter().skip(1).map(|_| None))
+                .collect());
+        }
+
+        // Чат без своего таймера следует общему: собеседник узнаёт срок до
+        // сообщений (`client::timers`).
+        self.announce_default_timer(peer_username, &chat_id, now, rng);
+        let existing = self.storage.load_session(&chat_id)?;
+        self.note_outgoing(&chat_id, existing.is_none())?;
+        let targets = self.peer_targets(&peer, &peer_identity, &peer_pq, &peer_kem, now)?;
+
+        let contents: Vec<Content> = series
+            .iter()
+            .map(|message| Content::Text {
+                body: message.text.clone(),
+                reply_to: message.reply_to.map(|target| *target.as_uuid().as_bytes()),
+                id: *message.id.as_uuid().as_bytes(),
+            })
+            .collect();
+        let plaintexts = contents
+            .iter()
+            .map(|content| Ok(Plaintext::new(content.to_bytes()?)))
+            .collect::<Result<Vec<_>>>()?;
+
+        let results = self.send_series_to_devices(
+            identity,
+            &chat_id,
+            &peer_identity,
+            &targets,
+            &plaintexts,
+            now,
+            rng,
+        )?;
+
+        for ((message, content), result) in series.iter().zip(contents).zip(&results) {
+            if matches!(result, Some(Ok(()))) {
+                self.storage
+                    .set_message_status(&message.id, MessageStatus::Sent, now)?;
+                // Копии своим устройствам, фото, сверка журнала — следом
+                // (`run_post_send`), одной серией на собеседника.
+                self.post_send
+                    .lock()
+                    .map_err(|_| GasAppError::Storage)?
+                    .push((peer_identity, peer_username.to_owned(), content));
+            }
+        }
+        Ok(results)
     }
 
     /// Занять переписку для доставки; `None` — в неё уже доставляют.

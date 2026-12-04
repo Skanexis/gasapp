@@ -660,6 +660,160 @@ async fn sealed_junk_without_a_key_does_not_starve_friends() {
     );
 }
 
+/// Получатель с опубликованным ключом доступа — для серий конвертов.
+async fn keyed_recipient(
+    state: &Arc<AppState>,
+    prefix: &str,
+    seed: u8,
+) -> (Uuid, DeviceKey, [u8; 32]) {
+    let (device, private) = register_signing_device(state, &unique_name(prefix), seed).await;
+    let access_key = [seed; 32];
+    call_signed_json(
+        state,
+        &private,
+        "PUT",
+        &format!("/v1/sealed/access/{device}"),
+        Some(serde_json::json!({
+            "access_key_hash": hex::encode(<sha2::Sha256 as sha2::Digest>::digest(access_key)),
+            "allow_from_anyone": false,
+        })),
+    )
+    .await;
+    (device, private, access_key)
+}
+
+/// Шифротексты в очереди устройства, по порядку выдачи.
+async fn queued_ciphertexts(
+    state: &Arc<AppState>,
+    device: Uuid,
+    private: &DeviceKey,
+) -> Vec<String> {
+    let (status, waiting) = call_signed_json(
+        state,
+        private,
+        "GET",
+        &format!("/v1/messages/{device}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    waiting
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item["ciphertext"].as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// ⚡ Серия одному устройству — одним запросом, и в очереди она лежит по
+/// порядку написания.
+#[tokio::test]
+async fn sealed_batch_lands_in_order() {
+    let state = require_state!();
+    let (device, private, access_key) = keyed_recipient(&state, "series", 0x66).await;
+    let texts: Vec<String> = (0..5).map(|i| hex::encode(format!("series-{i}"))).collect();
+
+    let (status, body) = call(
+        &state,
+        "POST",
+        "/v1/sealed/messages/batch",
+        Some(serde_json::json!({
+            "messages": texts.iter().map(|sealed| serde_json::json!({
+                "destination_device_id": device,
+                "sealed": sealed,
+                "access_key": hex::encode(access_key),
+            })).collect::<Vec<_>>(),
+        })),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["ids"].as_array().map(Vec::len), Some(5));
+    assert!(body.get("refused").is_none(), "приняты все: {body}");
+    assert_eq!(queued_ciphertexts(&state, device, &private).await, texts);
+}
+
+/// 🔐 Отвергнутый конверт останавливает серию: следующие не ставятся,
+/// иначе получатель увидел бы их раньше отвергнутого.
+#[tokio::test]
+async fn sealed_batch_stops_at_the_first_refused() {
+    let state = require_state!();
+    let (device, private, access_key) = keyed_recipient(&state, "halted", 0x67).await;
+    let entry = |sealed: &str, key: [u8; 32]| {
+        serde_json::json!({
+            "destination_device_id": device,
+            "sealed": hex::encode(sealed),
+            "access_key": hex::encode(key),
+        })
+    };
+
+    let (status, body) = call(
+        &state,
+        "POST",
+        "/v1/sealed/messages/batch",
+        Some(serde_json::json!({
+            "messages": [entry("first", access_key), entry("forged", [0u8; 32]), entry("third", access_key)],
+        })),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["ids"].as_array().map(Vec::len), Some(1));
+    assert_eq!(body["refused"], 401);
+    assert_eq!(
+        queued_ciphertexts(&state, device, &private).await,
+        vec![hex::encode("first")]
+    );
+
+    // Не принят ни один — отказ кодом ответа, как у одиночной отправки.
+    let (status, _) = call(
+        &state,
+        "POST",
+        "/v1/sealed/messages/batch",
+        Some(serde_json::json!({ "messages": [entry("forged", [0u8; 32])] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+/// 🔐 Серия — только одному устройству: иначе она связала бы адресатов
+/// одного отправителя. Пустая — тоже отказ.
+#[tokio::test]
+async fn sealed_batch_is_for_one_device_only() {
+    let state = require_state!();
+    let (first, first_private, first_key) = keyed_recipient(&state, "one", 0x68).await;
+    let (second, _, second_key) = keyed_recipient(&state, "other", 0x69).await;
+
+    let (status, _) = call(
+        &state,
+        "POST",
+        "/v1/sealed/messages/batch",
+        Some(serde_json::json!({
+            "messages": [
+                { "destination_device_id": first, "sealed": hex::encode("a"), "access_key": hex::encode(first_key) },
+                { "destination_device_id": second, "sealed": hex::encode("b"), "access_key": hex::encode(second_key) },
+            ],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(queued_ciphertexts(&state, first, &first_private)
+        .await
+        .is_empty());
+
+    let (status, _) = call(
+        &state,
+        "POST",
+        "/v1/sealed/messages/batch",
+        Some(serde_json::json!({ "messages": [] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
 /// 🔐 Первые контакты по proof-of-work (работа — доли секунды) не
 /// выбирают бюджет собеседников с ключом доступа.
 #[tokio::test]

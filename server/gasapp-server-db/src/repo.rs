@@ -752,29 +752,87 @@ pub async fn enqueue_envelope(
     // приходится много конвертов, а начальное сообщение сессии обязано
     // прийти раньше следующих. Позиция считается от лежащих в очереди
     // и сбрасывается вместе с ней — счётчиком полученного она не служит.
-    sqlx::query(
-        "
-        INSERT INTO envelopes
-            (envelope_id, destination_device_id, ciphertext, queued_at, expires_at, queue_position)
-        VALUES (
-            $1, $2, $3,
-            date_trunc('hour', now()),
-            date_trunc('hour', now()) + ($4 * INTERVAL '1 second'),
-            COALESCE(
-                (SELECT MAX(queue_position) FROM envelopes WHERE destination_device_id = $2),
-                0
-            ) + 1
-        )
-        ",
-    )
-    .bind(envelope_id)
-    .bind(destination_device_id)
-    .bind(ciphertext)
-    .bind(ttl_seconds)
-    .execute(pool)
-    .await?;
+    sqlx::query(INSERT_ENVELOPE)
+        .bind(envelope_id)
+        .bind(destination_device_id)
+        .bind(ciphertext)
+        .bind(ttl_seconds)
+        .execute(pool)
+        .await?;
 
     Ok(envelope_id)
+}
+
+/// Постановка конверта в очередь: время — с точностью до часа, позиция —
+/// следующая в очереди получателя (см. [`enqueue_envelope`]).
+const INSERT_ENVELOPE: &str = "
+    INSERT INTO envelopes
+        (envelope_id, destination_device_id, ciphertext, queued_at, expires_at, queue_position)
+    VALUES (
+        $1, $2, $3,
+        date_trunc('hour', now()),
+        date_trunc('hour', now()) + ($4 * INTERVAL '1 second'),
+        COALESCE(
+            (SELECT MAX(queue_position) FROM envelopes WHERE destination_device_id = $2),
+            0
+        ) + 1
+    )
+";
+
+/// Ставит в очередь одного получателя несколько конвертов разом — серию
+/// сообщений одного собеседника (`/v1/sealed/messages/batch`).
+///
+/// Одна транзакция: конверты ложатся подряд и по порядку, без чужих между
+/// ними, и либо все, либо ни один. Потолок очереди — на всю серию.
+///
+/// # Errors
+///
+/// Как у [`enqueue_envelope`].
+pub async fn enqueue_envelopes(
+    pool: &PgPool,
+    destination_device_id: Uuid,
+    ciphertexts: &[Vec<u8>],
+    ttl_seconds: i64,
+) -> Result<Vec<Uuid>, RepoError> {
+    if ciphertexts
+        .iter()
+        .any(|ciphertext| ciphertext.len() > MAX_ENVELOPE_BYTES)
+    {
+        return Err(RepoError::EnvelopeTooLarge);
+    }
+
+    let mut transaction: Transaction<'_, Postgres> = pool.begin().await?;
+
+    let queued: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(octet_length(ciphertext)), 0)::BIGINT FROM envelopes WHERE destination_device_id = $1",
+    )
+    .bind(destination_device_id)
+    .fetch_one(&mut *transaction)
+    .await?;
+
+    let adding = ciphertexts.iter().fold(0_i64, |sum, ciphertext| {
+        sum.saturating_add(i64::try_from(ciphertext.len()).unwrap_or(i64::MAX))
+    });
+    if queued.saturating_add(adding) > MAX_QUEUE_BYTES_PER_DEVICE {
+        return Err(RepoError::QuotaExceeded);
+    }
+
+    let mut ids = Vec::with_capacity(ciphertexts.len());
+    for ciphertext in ciphertexts {
+        let envelope_id = Uuid::new_v4();
+        sqlx::query(INSERT_ENVELOPE)
+            .bind(envelope_id)
+            .bind(destination_device_id)
+            .bind(ciphertext)
+            .bind(ttl_seconds)
+            .execute(&mut *transaction)
+            .await?;
+        ids.push(envelope_id);
+    }
+
+    transaction.commit().await?;
+
+    Ok(ids)
 }
 
 /// Забирает ожидающие конверты устройства.

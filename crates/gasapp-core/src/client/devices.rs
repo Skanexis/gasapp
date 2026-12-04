@@ -15,7 +15,7 @@
 //! Нет списка (одно устройство либо прежний сервер) — как раньше: одно,
 //! первое устройство, ключ устройства — ключ аккаунта.
 
-use gasapp_net::api::DiscoveryResponse;
+use gasapp_net::api::{DiscoveryResponse, SealedSendRequest};
 use gasapp_net::client::Transport;
 use gasapp_protocol::device_list::{self, check_succession, Membership, SignedDeviceList};
 use gasapp_protocol::keys::IdentityKeyPair;
@@ -241,6 +241,58 @@ impl<T: Transport> Client<T> {
         now: Timestamp,
         rng: &mut R,
     ) -> Result<()> {
+        let (sealed, mut first_error) =
+            self.seal_to_devices(identity, chat_id, account, targets, plaintext, now, rng)?;
+        let ready: Vec<SealedSendRequest> =
+            sealed.into_iter().map(|(_, request)| request).collect();
+
+        // Состояние сессий к этому моменту сохранено: на время запросов
+        // платформа может уступить замок ядра (`client::yielding`).
+        let outcomes = if ready.is_empty() {
+            Vec::new()
+        } else {
+            let _delivering = super::yielding::Delivering::start();
+            self.api.send_sealed_all(&ready)
+        };
+
+        let mut delivered = 0usize;
+        for outcome in outcomes {
+            match self.delivered(account, outcome, now) {
+                Ok(()) => delivered = delivered.saturating_add(1),
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
+            }
+        }
+
+        if delivered > 0 {
+            Ok(())
+        } else {
+            Err(first_error.unwrap_or(GasAppError::SessionNotFound))
+        }
+    }
+
+    /// Шифрует содержимое каждому устройству и запечатывает конверты —
+    /// без отправки. Возвращает конверты с номером устройства в `targets`
+    /// и первую ошибку тех, кому запечатать не вышло.
+    ///
+    /// Сессии сохранены до возврата: см. порядок операций. Новой сессии
+    /// первым уходит ключ доступа (`send_own_access_key`) — это сеть.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Storage`] — ключи или состояние не прочитались.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn seal_to_devices<R: RngCore + CryptoRng>(
+        &self,
+        identity: &IdentityKeyPair,
+        chat_id: &ChatId,
+        account: &PublicKeyBytes,
+        targets: &[Target],
+        plaintext: &Plaintext,
+        now: Timestamp,
+        rng: &mut R,
+    ) -> Result<(Vec<(usize, SealedSendRequest)>, Option<GasAppError>)> {
         let mut first_error = None;
         // Свои устройства ключ доступа аккаунта уже знают.
         let shared = *account == self.own_account(identity)?
@@ -249,7 +301,7 @@ impl<T: Transport> Client<T> {
                 .access_key_shared_with(&peer_account(account))?;
 
         let mut ready = Vec::with_capacity(targets.len());
-        for target in targets {
+        for (index, target) in targets.iter().enumerate() {
             let session_id = session::device_session_id(chat_id, account, &target.identity);
             let sealed = (|| {
                 let existing = self.storage.load_session(&session_id)?;
@@ -279,37 +331,110 @@ impl<T: Transport> Client<T> {
                 self.seal_for(identity, account, target, &outgoing.envelope, now, rng)
             })();
             match sealed {
-                Ok(request) => ready.push(request),
+                Ok(request) => ready.push((index, request)),
                 Err(error) => {
                     first_error.get_or_insert(error);
                 }
             }
         }
+        Ok((ready, first_error))
+    }
 
+    /// Серия содержимого всем устройствам собеседника: каждое — по
+    /// порядку, и каждому устройству вся серия — одним запросом
+    /// (`send_sealed_series`), разным устройствам — одновременно.
+    ///
+    /// ⚡ Десять сообщений подряд прежде шли десятью кругами через Tor, по
+    /// одному: порядок требовал дождаться каждого. Теперь — одним.
+    ///
+    /// Итог — по каждому содержимому на его месте: доставлено ли хотя бы
+    /// одному устройству (как у одиночной отправки), иначе первая ошибка;
+    /// `None` — не отправлялось (серия устройства остановилась раньше).
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Storage`] — ключи или состояние не прочитались.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn send_series_to_devices<R: RngCore + CryptoRng>(
+        &self,
+        identity: &IdentityKeyPair,
+        chat_id: &ChatId,
+        account: &PublicKeyBytes,
+        targets: &[Target],
+        plaintexts: &[Plaintext],
+        now: Timestamp,
+        rng: &mut R,
+    ) -> Result<Vec<Option<Result<()>>>> {
+        // Серия каждого устройства: номер содержимого и конверт.
+        let mut series: Vec<Vec<(usize, SealedSendRequest)>> =
+            targets.iter().map(|_| Vec::new()).collect();
+        let mut results: Vec<Option<Result<()>>> = plaintexts.iter().map(|_| None).collect();
+        for (position, plaintext) in plaintexts.iter().enumerate() {
+            let (sealed, error) =
+                self.seal_to_devices(identity, chat_id, account, targets, plaintext, now, rng)?;
+            if sealed.is_empty() {
+                if let Some(slot) = results.get_mut(position) {
+                    *slot = Some(Err(error.unwrap_or(GasAppError::SessionNotFound)));
+                }
+                continue;
+            }
+            for (target, request) in sealed {
+                if let Some(device) = series.get_mut(target) {
+                    device.push((position, request));
+                }
+            }
+        }
+
+        let requests: Vec<Vec<SealedSendRequest>> = series
+            .iter()
+            .map(|device| device.iter().map(|(_, request)| request.clone()).collect())
+            .collect();
         // Состояние сессий к этому моменту сохранено: на время запросов
         // платформа может уступить замок ядра (`client::yielding`).
-        let outcomes = if ready.is_empty() {
+        let outcomes = if requests.iter().all(Vec::is_empty) {
             Vec::new()
         } else {
             let _delivering = super::yielding::Delivering::start();
-            self.api.send_sealed_all(&ready)
+            self.api.send_sealed_series(&requests)
         };
 
-        let mut delivered = 0usize;
-        for outcome in outcomes {
-            match self.delivered(account, outcome, now) {
-                Ok(()) => delivered = delivered.saturating_add(1),
-                Err(error) => {
-                    first_error.get_or_insert(error);
+        for (device, outcome) in series.iter().zip(outcomes) {
+            for (sent, (position, _)) in device.iter().enumerate() {
+                let Some(slot) = results.get_mut(*position) else {
+                    continue;
+                };
+                if sent < outcome.accepted {
+                    *slot = Some(Ok(()));
+                } else if sent == outcome.accepted {
+                    // Отказ этому конверту: отвергнутый ключ доступа
+                    // забывается (`delivered`). Доставленное другому
+                    // устройству остаётся доставленным.
+                    let error = outcome
+                        .error
+                        .as_ref()
+                        .map_or(GasAppError::Network, copy_error);
+                    let refused = self.delivered(account, Err(error), now);
+                    if !matches!(slot, Some(Ok(()))) {
+                        *slot = Some(refused);
+                    }
                 }
             }
         }
+        Ok(results)
+    }
+}
 
-        if delivered > 0 {
-            Ok(())
-        } else {
-            Err(first_error.unwrap_or(GasAppError::SessionNotFound))
-        }
+/// Та же ошибка ещё раз: [`GasAppError`] не клонируется, а отказ серии
+/// применяется к её первому непринятому конверту каждого устройства.
+fn copy_error(error: &GasAppError) -> GasAppError {
+    match error {
+        GasAppError::InvalidSignature => GasAppError::InvalidSignature,
+        GasAppError::Malformed => GasAppError::Malformed,
+        GasAppError::SessionNotFound => GasAppError::SessionNotFound,
+        GasAppError::Forbidden => GasAppError::Forbidden,
+        GasAppError::AccountRestricted => GasAppError::AccountRestricted,
+        GasAppError::UnsupportedProtocolVersion => GasAppError::UnsupportedProtocolVersion,
+        _ => GasAppError::Network,
     }
 }
 
@@ -351,6 +476,51 @@ impl<T: Transport> Client<T> {
         );
         let self_chat = derive_chat_id(&own, &own);
         self.send_to_devices(identity, &self_chat, &own, &targets, &plaintext, now, rng)
+    }
+
+    /// Копии серии отправленного одному собеседнику — своим устройствам
+    /// одной серией ([`Client::send_series_to_devices`]); одно — как
+    /// [`Client::copy_to_own_devices`].
+    ///
+    /// # Errors
+    ///
+    /// Как у [`Client::copy_to_own_devices`].
+    pub(crate) fn copy_series_to_own_devices<R: RngCore + CryptoRng>(
+        &self,
+        identity: &IdentityKeyPair,
+        peer: &PublicKeyBytes,
+        peer_username: &str,
+        contents: &[Content],
+        now: Timestamp,
+        rng: &mut R,
+    ) -> Result<()> {
+        if let [content] = contents {
+            return self.copy_to_own_devices(identity, peer, peer_username, content, now, rng);
+        }
+        if contents.is_empty() || !self.setting_bool(MULTI_DEVICE_SETTING, false)? {
+            return Ok(());
+        }
+        let own = self.own_account(identity)?;
+        let targets = self.own_targets(identity, now)?;
+        if targets.is_empty() {
+            return Ok(());
+        }
+        let plaintexts = contents
+            .iter()
+            .map(|content| {
+                Ok(Plaintext::new(
+                    Content::Sent {
+                        peer: *peer.as_bytes(),
+                        peer_username: Some(peer_username.to_owned()),
+                        content: Box::new(content.clone()),
+                    }
+                    .to_bytes()?,
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let self_chat = derive_chat_id(&own, &own);
+        self.send_series_to_devices(identity, &self_chat, &own, &targets, &plaintexts, now, rng)?;
+        Ok(())
     }
 
     /// Свои другие устройства — из памяти, пока свежие.

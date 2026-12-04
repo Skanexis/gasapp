@@ -38,8 +38,8 @@ use std::collections::HashMap;
 use gasapp_core::client::{ChatRequest, ChatTimer, Client, Contact, Reaction};
 use gasapp_net::api::{
     BundleResponse, CertificateResponse, DiscoveryResponse, EnvelopeResponse, PublishKeysRequest,
-    RegisterRequest, RegisterResponse, ReportKeyResponse, SealedAccessRequest, SealedReportRequest,
-    SealedReportResponse, SealedSendRequest,
+    RegisterRequest, RegisterResponse, ReportKeyResponse, SealedAccessRequest, SealedBatchRequest,
+    SealedBatchResponse, SealedReportRequest, SealedReportResponse, SealedSendRequest,
 };
 use gasapp_net::client::{HttpRequest, HttpResponse, Method, Transport};
 use gasapp_protocol::key_transparency as kt;
@@ -72,6 +72,7 @@ type LinkBox = (String, Option<String>, Option<(String, String)>);
 
 /// Состояние поддельного сервера.
 #[derive(Default)]
+#[allow(clippy::struct_excessive_bools)] // переключатели поведения «сервера» в тестах
 struct ServerState {
     /// Аккаунты по имени: идентификатор аккаунта и identity-ключ.
     accounts: HashMap<String, (String, String)>,
@@ -109,6 +110,8 @@ struct ServerState {
     /// Тесты сверяют по нему, что переписка действительно пошла
     /// запечатанной, а не только что клиент утверждает это.
     sealed_accepted: usize,
+    /// Сколько серий конвертов пришло (`/v1/sealed/messages/batch`).
+    series_received: usize,
     /// Сколько принято обычных конвертов.
     plain_accepted: usize,
     /// Сколько раз устройство публиковало предключи.
@@ -141,6 +144,9 @@ struct ServerState {
 
     /// Сервер не принимает конверты — как при обрыве сети посреди отправки.
     sends_refused: bool,
+
+    /// Прежний сервер: серий конвертов не знает (404).
+    series_unsupported: bool,
 
     /// 🔐 «Сервер» не выдаёт доказательств журнала для этого индекса.
     kt_refused_index: Option<[u8; 32]>,
@@ -1752,6 +1758,62 @@ fn channel_reader_action(
     }
 }
 
+/// Принимает запечатанный конверт, как настоящий сервер: ключ доступа
+/// получателя или работа первого контакта. `None` — отказ (401).
+fn accept_sealed(state: &mut ServerState, parsed: SealedSendRequest) -> Result<Option<String>> {
+    let presented = match &parsed.access_key {
+        None => None,
+        Some(encoded) => {
+            Some(hex::decode(encoded).map_err(|_| gasapp_types::GasAppError::Malformed)?)
+        }
+    };
+
+    // Как настоящий сервер: хеш предъявленного ключа сверяется
+    // с опубликованным, отправитель при этом не называется.
+    let by_key = match (
+        state.access_hashes.get(&parsed.destination_device_id),
+        presented,
+    ) {
+        (Some(stored), Some(key)) => Sha256::digest(&key).as_slice() == stored.as_slice(),
+        _ => false,
+    };
+
+    // Первый контакт: вместо ключа доступа — работа над этим
+    // конвертом этому получателю, как на настоящем сервере.
+    let by_work = parsed.pow_nonce.is_some_and(|nonce| {
+        let sealed = hex::decode(&parsed.sealed).unwrap_or_default();
+        let challenge =
+            gasapp_net::pow::first_contact_challenge(&parsed.destination_device_id, &sealed);
+
+        leading_zero_bits(&gasapp_net::pow::hash(&challenge, nonce))
+            >= gasapp_net::pow::FIRST_CONTACT_DIFFICULTY
+            && state
+                .device_identity
+                .contains_key(&parsed.destination_device_id)
+    });
+
+    let allowed = by_key || by_work;
+
+    if allowed {
+        state.sealed_accepted += 1;
+
+        let envelope_id = FakeServer::next_uuid(state);
+        state
+            .queues
+            .entry(parsed.destination_device_id)
+            .or_default()
+            .push(EnvelopeResponse {
+                envelope_id: envelope_id.clone(),
+                ciphertext: parsed.sealed,
+                queued_at_bucketed: 0,
+            });
+
+        Ok(Some(envelope_id))
+    } else {
+        Ok(None)
+    }
+}
+
 impl Transport for FakeServer {
     fn execute(&self, request: &HttpRequest) -> Result<HttpResponse> {
         let mut state = self.state.borrow_mut();
@@ -2315,60 +2377,40 @@ impl Transport for FakeServer {
                     serde_json::from_str(request.body.as_deref().unwrap_or_default())
                         .map_err(|_| gasapp_types::GasAppError::Malformed)?;
 
-                let presented = match &parsed.access_key {
-                    None => None,
-                    Some(encoded) => Some(
-                        hex::decode(encoded).map_err(|_| gasapp_types::GasAppError::Malformed)?,
-                    ),
-                };
-
-                // Как настоящий сервер: хеш предъявленного ключа сверяется
-                // с опубликованным, отправитель при этом не называется.
-                let by_key = match (
-                    state.access_hashes.get(&parsed.destination_device_id),
-                    presented,
-                ) {
-                    (Some(stored), Some(key)) => {
-                        Sha256::digest(&key).as_slice() == stored.as_slice()
+                match accept_sealed(&mut state, parsed)? {
+                    Some(envelope_id) => {
+                        (200, serde_json::to_string(&envelope_id).unwrap_or_default())
                     }
-                    _ => false,
-                };
-
-                // Первый контакт: вместо ключа доступа — работа над этим
-                // конвертом этому получателю, как на настоящем сервере.
-                let by_work = parsed.pow_nonce.is_some_and(|nonce| {
-                    let sealed = hex::decode(&parsed.sealed).unwrap_or_default();
-                    let challenge = gasapp_net::pow::first_contact_challenge(
-                        &parsed.destination_device_id,
-                        &sealed,
-                    );
-
-                    leading_zero_bits(&gasapp_net::pow::hash(&challenge, nonce))
-                        >= gasapp_net::pow::FIRST_CONTACT_DIFFICULTY
-                        && state
-                            .device_identity
-                            .contains_key(&parsed.destination_device_id)
-                });
-
-                let allowed = by_key || by_work;
-
-                if allowed {
-                    state.sealed_accepted += 1;
-
-                    let envelope_id = Self::next_uuid(&mut state);
-                    state
-                        .queues
-                        .entry(parsed.destination_device_id)
-                        .or_default()
-                        .push(EnvelopeResponse {
-                            envelope_id: envelope_id.clone(),
-                            ciphertext: parsed.sealed,
-                            queued_at_bucketed: 0,
-                        });
-
-                    (200, serde_json::to_string(&envelope_id).unwrap_or_default())
-                } else {
+                    None => (401, String::new()),
+                }
+            }
+            // Серия одному устройству: по порядку, первый отказ её
+            // останавливает — как на настоящем сервере.
+            (Method::Post, "/v1/sealed/messages/batch") if state.series_unsupported => {
+                (404, String::new())
+            }
+            (Method::Post, "/v1/sealed/messages/batch") => {
+                let parsed: SealedBatchRequest =
+                    serde_json::from_str(request.body.as_deref().unwrap_or_default())
+                        .map_err(|_| gasapp_types::GasAppError::Malformed)?;
+                state.series_received += 1;
+                let mut ids = Vec::new();
+                let mut refused = None;
+                for entry in parsed.messages {
+                    let Some(envelope_id) = accept_sealed(&mut state, entry)? else {
+                        refused = Some(401);
+                        break;
+                    };
+                    ids.push(envelope_id);
+                }
+                if ids.is_empty() {
                     (401, String::new())
+                } else {
+                    (
+                        200,
+                        serde_json::to_string(&SealedBatchResponse { ids, refused })
+                            .unwrap_or_default(),
+                    )
                 }
             }
             (Method::Get, path) if path.starts_with("/v1/messages/") => {
@@ -7600,11 +7642,11 @@ fn outbox_rounds_send_one_per_chat_with_fresh_discovery_each() {
     assert_eq!(received, vec!["warm-up", "one", "two", "three", "after"]);
 }
 
-/// 🔐 Заранее запрошенные discovery — очередь: серия берёт их по одному,
-/// каждый — одно сообщение; кончились — отправка спрашивает сервер сама.
+/// 🔐 Заранее запрошенные discovery — очередь: каждый — одной отправке,
+/// и серия из очереди — одна отправка: берёт один, без своего запроса.
 /// Старше 20 секунд не берётся ни один.
 #[test]
-fn prefetched_discoveries_serve_one_message_each() {
+fn prefetched_discoveries_serve_one_series_each() {
     let server = FakeServer::new();
     let dir = tempfile::tempdir().expect("временный каталог");
     let (alice, bob) = unconfirmed_pair(&server, &dir);
@@ -7617,29 +7659,133 @@ fn prefetched_discoveries_serve_one_message_each() {
             .queue_message("bob", text, None, later(1))
             .expect("в очереди");
     }
-    assert_eq!(alice.outbox_count_for("bob").expect("очередь"), 3);
 
     alice.prefetch_discovery("bob", later(2)).expect("заранее");
     alice.prefetch_discovery("bob", later(3)).expect("заранее");
     assert_eq!(alice.prefetched_count("bob", later(3)), 2);
 
-    for (round, network) in [(4_i64, 0), (5, 0), (6, 1)] {
-        let before = server.discovery_count();
-        let report = alice
-            .flush_outbox_peer("bob", later(round), &mut OsRng)
-            .expect("доставка");
-        assert_eq!(report.sent, 1);
-        assert_eq!(server.discovery_count(), before + network, "круг {round}");
-    }
+    let before = server.discovery_count();
+    let report = alice
+        .flush_outbox_peer("bob", later(4), &mut OsRng)
+        .expect("доставка");
+    assert_eq!((report.sent, report.remaining), (3, 0));
+    assert_eq!(server.discovery_count(), before, "взят заранее запрошенный");
+    assert_eq!(
+        alice.prefetched_count("bob", later(4)),
+        1,
+        "один — на серию"
+    );
 
     // Устаревший заранее запрошенный не берётся.
-    alice.prefetch_discovery("bob", later(10)).expect("заранее");
     assert_eq!(alice.prefetched_count("bob", later(31)), 0);
     let before = server.discovery_count();
     alice
         .send_message("bob", "late", later(31), &mut OsRng)
         .expect("отправлено");
     assert_eq!(server.discovery_count(), before + 1, "свежий discovery");
+}
+
+/// ⚡ Серия: всё накопленное в переписке — одним вызовом, одним запросом
+/// на устройство и без своего discovery, если он запрошен заранее. У
+/// получателя — по порядку написания.
+#[test]
+fn outbox_series_goes_in_one_request_in_order() {
+    let server = FakeServer::new();
+    let dir = tempfile::tempdir().expect("временный каталог");
+    let (alice, bob) = unconfirmed_pair(&server, &dir);
+    confirm_pair(&alice, "alice", &bob, "bob");
+    alice
+        .send_message("bob", "warm-up", now(), &mut OsRng)
+        .expect("сессия");
+    alice.run_post_send(now(), &mut OsRng).expect("следом");
+
+    let texts: Vec<String> = (0..10).map(|i| format!("series-{i}")).collect();
+    for text in &texts {
+        alice
+            .queue_message("bob", text, None, later(25))
+            .expect("в очереди");
+    }
+    assert_eq!(alice.outbox_count_for("bob").expect("очередь"), 10);
+
+    alice.prefetch_discovery("bob", later(30)).expect("заранее");
+    let fetched = server.discovery_count();
+    assert!(alice.has_prefetched("bob", later(31)));
+
+    let (series_before, sealed_before) = {
+        let state = server.state.borrow();
+        (state.series_received, state.sealed_accepted)
+    };
+    let report = alice
+        .flush_outbox_peer("bob", later(31), &mut OsRng)
+        .expect("доставка");
+    assert_eq!((report.sent, report.failed, report.remaining), (10, 0, 0));
+    assert!(!report.offline);
+    assert_eq!(
+        server.discovery_count(),
+        fetched,
+        "под замком — без discovery"
+    );
+    {
+        let state = server.state.borrow();
+        assert_eq!(state.series_received, series_before + 1, "одна серия");
+        assert_eq!(state.sealed_accepted, sealed_before + 10);
+    }
+    assert!(queued_texts(&alice)
+        .iter()
+        .all(|(_, status)| *status == MessageStatus::Sent));
+    alice.run_post_send(later(32), &mut OsRng).expect("следом");
+
+    let bob_device = bob.own_device_id().expect("устройство").expect("есть");
+    bob.receive_messages(&bob_device, later(33)).expect("приём");
+    let received: Vec<String> = queued_texts(&bob)
+        .into_iter()
+        .map(|(text, _)| text)
+        .collect();
+    let mut expected = vec!["warm-up".to_owned()];
+    expected.extend(texts);
+    assert_eq!(received, expected);
+
+    // Заранее запрошенный израсходован серией — отправка спрашивает сама.
+    assert!(!alice.has_prefetched("bob", later(60)));
+    let before = server.discovery_count();
+    alice
+        .send_message("bob", "late", later(60), &mut OsRng)
+        .expect("отправлено");
+    assert_eq!(server.discovery_count(), before + 1, "свежий discovery");
+}
+
+/// Прежний сервер серий не знает: серия уходит по одному конверту, по
+/// порядку, и у получателя — так же, как с новым.
+#[test]
+fn outbox_series_falls_back_to_singles_on_an_old_server() {
+    let server = FakeServer::new();
+    let dir = tempfile::tempdir().expect("временный каталог");
+    let (alice, bob) = unconfirmed_pair(&server, &dir);
+    confirm_pair(&alice, "alice", &bob, "bob");
+    alice
+        .send_message("bob", "warm-up", now(), &mut OsRng)
+        .expect("сессия");
+    server.state.borrow_mut().series_unsupported = true;
+
+    for text in ["one", "two", "three"] {
+        alice
+            .queue_message("bob", text, None, later(1))
+            .expect("в очереди");
+    }
+    let report = alice
+        .flush_outbox_peer("bob", later(2), &mut OsRng)
+        .expect("доставка");
+    assert_eq!((report.sent, report.remaining), (3, 0));
+    assert_eq!(server.state.borrow().series_received, 0);
+
+    alice.run_post_send(later(3), &mut OsRng).expect("следом");
+    let bob_device = bob.own_device_id().expect("устройство").expect("есть");
+    bob.receive_messages(&bob_device, later(4)).expect("приём");
+    let received: Vec<String> = queued_texts(&bob)
+        .into_iter()
+        .map(|(text, _)| text)
+        .collect();
+    assert_eq!(received, vec!["warm-up", "one", "two", "three"]);
 }
 
 /// Сертификат отправителя обновляется в обслуживании, заранее: нет его
@@ -7667,11 +7813,11 @@ fn sender_certificate_is_refreshed_ahead_of_sending() {
     assert_eq!(fetched(&server), before + 1);
 }
 
-/// Доставка по одной переписке (`flush_outbox_peer`): по одному сообщению
-/// за вызов и по порядку написания, у каждого — свой discovery; нет сети —
-/// «отправляется» и `offline`, без потери и без «не отправлено».
+/// Доставка по одной переписке (`flush_outbox_peer`): нет сети —
+/// «отправляется» и `offline`, без потери и без «не отправлено»; сеть
+/// вернулась — всё накопленное одним вызовом, по порядку написания.
 #[test]
-fn outbox_peer_delivers_in_order_with_fresh_discovery_each() {
+fn outbox_peer_survives_a_refused_series() {
     let server = FakeServer::new();
     let dir = tempfile::tempdir().expect("временный каталог");
     let (alice, bob) = unconfirmed_pair(&server, &dir);
@@ -7694,18 +7840,10 @@ fn outbox_peer_delivers_in_order_with_fresh_discovery_each() {
     assert_eq!((report.sent, report.remaining), (0, 2));
     server.state.borrow_mut().sends_refused = false;
 
-    for (round, left) in [(3_i64, 1_u32), (4, 0)] {
-        let before = server.discovery_count();
-        let report = alice
-            .flush_outbox_peer("bob", later(round), &mut OsRng)
-            .expect("доставка");
-        assert_eq!((report.sent, report.remaining), (1, left));
-        assert_eq!(
-            server.discovery_count(),
-            before + 1,
-            "свой discovery у сообщения"
-        );
-    }
+    let report = alice
+        .flush_outbox_peer("bob", later(3), &mut OsRng)
+        .expect("доставка");
+    assert_eq!((report.sent, report.remaining), (2, 0));
     let report = alice
         .flush_outbox_peer("bob", later(5), &mut OsRng)
         .expect("пусто");

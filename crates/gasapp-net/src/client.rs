@@ -35,8 +35,8 @@ use crate::api::{
     NotifyTokenRequest, PublishKeysRequest, PublishPostRequest, PublishPostResponse,
     PushTokenRequest, RecoverAccountRequest, RegisterBotRequest, RegisterRequest, RegisterResponse,
     RekeyChannelRequest, RemoveChannelAdminRequest, ReplacePostRequest, ReportChannelRequest,
-    SealedAccessRequest, SealedReportRequest, SealedReportResponse, SealedSendRequest,
-    UpdateChannelRequest,
+    SealedAccessRequest, SealedBatchRequest, SealedBatchResponse, SealedReportRequest,
+    SealedReportResponse, SealedSendRequest, UpdateChannelRequest,
 };
 
 /// Метод HTTP.
@@ -151,6 +151,9 @@ const ACK_BATCH: usize = 200;
 /// Клиент серверного API.
 pub struct ApiClient<T: Transport> {
     transport: T,
+    /// Сервер ответил, что серий не принимает (прежняя версия): когда.
+    /// До [`SERIES_RETRY_AFTER`] после этого конверты идут по одному.
+    series_refused_at: std::sync::Mutex<Option<std::time::Instant>>,
 }
 
 /// Заголовок с версией протокола клиента (`x-gasapp-protocol`).
@@ -203,7 +206,10 @@ impl<T: Transport> ApiClient<T> {
 
     /// Создаёт клиент поверх транспорта.
     pub const fn new(transport: T) -> Self {
-        Self { transport }
+        Self {
+            transport,
+            series_refused_at: std::sync::Mutex::new(None),
+        }
     }
 
     /// Регистрирует аккаунт.
@@ -1513,6 +1519,184 @@ impl<T: Transport> ApiClient<T> {
             .collect()
     }
 
+    /// Серии конвертов: каждая — устройству собеседника (или своему), по
+    /// порядку написания. Итог — по каждой серии на её месте.
+    ///
+    /// ⚡ Серия уходит одним запросом (`/v1/sealed/messages/batch`), разные
+    /// устройства — одновременно, каждое своей цепочкой: десять сообщений
+    /// подряд — один круг через Tor вместо десяти. Серия из одного
+    /// конверта — прежним путём.
+    ///
+    /// Прежний сервер серий не знает (404): тогда конверты идут по одному,
+    /// кругами — в каждом круге следующий конверт каждой серии, все серии
+    /// одновременно, — и следующие [`SERIES_RETRY_AFTER`] сразу так.
+    ///
+    /// Порядок держится в любом случае: конверт после непринятого не
+    /// уходит (сервер серию тоже останавливает на первом отказе).
+    ///
+    /// 🔐 Серия — только одному устройству: что конверты от одного
+    /// отправителя, сервер узнаёт, кому ещё он пишет — нет.
+    pub fn send_sealed_series(&self, series: &[Vec<SealedSendRequest>]) -> Vec<SeriesOutcome> {
+        let mut outcomes: Vec<SeriesOutcome> = series
+            .iter()
+            .map(|_| SeriesOutcome {
+                accepted: 0,
+                error: None,
+            })
+            .collect();
+        let batching = self.series_allowed();
+        // Следующий конверт серии, идущей по одному; `None` — серия
+        // закончена или идёт одним запросом.
+        let mut next: Vec<Option<usize>> = series
+            .iter()
+            .map(|entries| {
+                let whole = batching && entries.len() >= 2 && entries.len() <= MAX_SERIES;
+                (!whole && !entries.is_empty()).then_some(0)
+            })
+            .collect();
+        let mut whole: Vec<usize> = series
+            .iter()
+            .enumerate()
+            .filter(|(index, entries)| {
+                !entries.is_empty() && next.get(*index).is_some_and(Option::is_none)
+            })
+            .map(|(index, _)| index)
+            .collect();
+
+        loop {
+            // Круг: серии целиком (только в первом) и следующий конверт
+            // каждой серии, идущей по одному, — всё одновременно.
+            let mut requests = Vec::new();
+            let mut owners: Vec<(usize, Option<usize>)> = Vec::new();
+            for index in whole.drain(..) {
+                let Some(entries) = series.get(index) else {
+                    continue;
+                };
+                match to_json(&SealedBatchRequest {
+                    messages: entries.clone(),
+                }) {
+                    Ok(body) => {
+                        requests.push(sealed_request(SERIES_PATH, body));
+                        owners.push((index, None));
+                    }
+                    Err(error) => {
+                        if let Some(outcome) = outcomes.get_mut(index) {
+                            outcome.error = Some(error);
+                        }
+                    }
+                }
+            }
+            for (index, cursor) in next.iter_mut().enumerate() {
+                let Some(position) = *cursor else {
+                    continue;
+                };
+                let Some(entry) = series.get(index).and_then(|entries| entries.get(position))
+                else {
+                    *cursor = None;
+                    continue;
+                };
+                match to_json(entry) {
+                    Ok(body) => {
+                        requests.push(sealed_request(SEALED_PATH, body));
+                        owners.push((index, Some(position)));
+                    }
+                    Err(error) => {
+                        if let Some(outcome) = outcomes.get_mut(index) {
+                            outcome.error = Some(error);
+                        }
+                        *cursor = None;
+                    }
+                }
+            }
+            if requests.is_empty() {
+                break;
+            }
+
+            let mut responses = self.dispatch_all(requests).into_iter();
+            for (index, position) in owners {
+                let response = responses.next().unwrap_or(Err(GasAppError::Network));
+                let total = series.get(index).map_or(0, Vec::len);
+                let (Some(outcome), Some(cursor)) = (outcomes.get_mut(index), next.get_mut(index))
+                else {
+                    continue;
+                };
+                self.settle_series(outcome, cursor, position, total, response);
+            }
+        }
+        outcomes
+    }
+
+    /// Итог одного запроса серии ([`Self::send_sealed_series`]): серии
+    /// целиком (`position` — `None`) либо её конверта номер `position`.
+    /// `cursor` — следующий конверт серии, идущей по одному.
+    fn settle_series(
+        &self,
+        outcome: &mut SeriesOutcome,
+        cursor: &mut Option<usize>,
+        position: Option<usize>,
+        total: usize,
+        response: Result<HttpResponse>,
+    ) {
+        match position {
+            // Серия одним запросом.
+            None => match response {
+                // Прежний сервер: маршрута нет — по одному.
+                Ok(HttpResponse {
+                    status: 404 | 405, ..
+                }) => {
+                    self.refuse_series();
+                    *cursor = Some(0);
+                }
+                Ok(response) => match check_status(&response)
+                    .and_then(|()| parse::<SealedBatchResponse>(&response))
+                {
+                    Ok(batch) => {
+                        outcome.accepted = batch.ids.len().min(total);
+                        if outcome.accepted < total {
+                            outcome.error =
+                                Some(batch.refused.map_or(GasAppError::Malformed, status_error));
+                        }
+                    }
+                    Err(error) => outcome.error = Some(error),
+                },
+                Err(error) => outcome.error = Some(error),
+            },
+            // Конверт по одному.
+            Some(position) => {
+                let sent = response.and_then(|response| {
+                    check_status(&response)?;
+                    parse::<String>(&response)
+                });
+                match sent {
+                    Ok(_) => {
+                        outcome.accepted = outcome.accepted.saturating_add(1);
+                        let following = position.saturating_add(1);
+                        *cursor = (following < total).then_some(following);
+                    }
+                    Err(error) => {
+                        outcome.error = Some(error);
+                        *cursor = None;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Можно ли слать серии: сервер не отвечал «маршрута нет» последние
+    /// [`SERIES_RETRY_AFTER`].
+    fn series_allowed(&self) -> bool {
+        self.series_refused_at.lock().map_or(true, |refused| {
+            refused.is_none_or(|at| at.elapsed() >= SERIES_RETRY_AFTER)
+        })
+    }
+
+    /// Сервер серий не знает — пока слать по одному.
+    fn refuse_series(&self) {
+        if let Ok(mut refused) = self.series_refused_at.lock() {
+            *refused = Some(std::time::Instant::now());
+        }
+    }
+
     /// Публикует ключ доступа sealed sender.
     ///
     /// # Errors
@@ -2140,6 +2324,51 @@ fn check_status(response: &HttpResponse) -> Result<()> {
     }
 }
 
+/// Путь одиночной анонимной отправки.
+const SEALED_PATH: &str = "/v1/sealed/messages";
+
+/// Путь серии конвертов одному устройству.
+const SERIES_PATH: &str = "/v1/sealed/messages/batch";
+
+/// Сколько конвертов уходит одной серией (предел сервера — 32).
+pub const MAX_SERIES: usize = 16;
+
+/// Сколько после ответа «серий не знаю» слать по одному, прежде чем
+/// спросить снова: сервер могли обновить.
+pub const SERIES_RETRY_AFTER: std::time::Duration = std::time::Duration::from_mins(10);
+
+/// Итог серии конвертов одному устройству ([`ApiClient::send_sealed_series`]).
+#[derive(Debug)]
+pub struct SeriesOutcome {
+    /// Сколько первых конвертов серии принято.
+    pub accepted: usize,
+    /// Отказ первому непринятому; `None` — приняты все.
+    pub error: Option<GasAppError>,
+}
+
+/// Анонимный `POST` запечатанного (см. `HttpRequest::anonymous`).
+fn sealed_request(path: &str, body: String) -> HttpRequest {
+    HttpRequest {
+        method: Method::Post,
+        path: path.to_owned(),
+        body: Some(body),
+        binary_body: None,
+        headers: Vec::new(),
+        anonymous: true,
+    }
+}
+
+/// Ошибка по коду ответа — как у [`check_status`].
+fn status_error(status: u16) -> GasAppError {
+    check_status(&HttpResponse {
+        status,
+        body: String::new(),
+        binary_body: Vec::new(),
+    })
+    .err()
+    .unwrap_or(GasAppError::Malformed)
+}
+
 /// С какой длины вложение качается частями ([`ApiClient::download_attachment_sized`]):
 /// меньше — один запрос быстрее, чем постройка лишних цепочек.
 pub const PARALLEL_DOWNLOAD_FROM: usize = 2 << 20;
@@ -2324,6 +2553,177 @@ mod tests {
             }
             assert_eq!(next, len);
         }
+    }
+
+    /// Сервер для серий: принимает их (или, прежний, отвечает 404) и
+    /// отвергает конверт с заданным содержимым — 429, как при лимите.
+    struct SeriesServer {
+        batches: bool,
+        refuse: Option<String>,
+        seen: RefCell<Vec<(String, String)>>,
+    }
+
+    impl SeriesServer {
+        fn new(batches: bool, refuse: Option<&str>) -> Self {
+            Self {
+                batches,
+                refuse: refuse.map(str::to_owned),
+                seen: RefCell::new(Vec::new()),
+            }
+        }
+
+        /// Пути пришедших запросов.
+        fn paths(&self) -> Vec<String> {
+            self.seen
+                .borrow()
+                .iter()
+                .map(|(path, _)| path.clone())
+                .collect()
+        }
+
+        /// Конверты, отправленные по одному, по порядку прихода.
+        fn singles(&self) -> Vec<String> {
+            self.seen
+                .borrow()
+                .iter()
+                .filter(|(path, _)| path == SEALED_PATH)
+                .filter_map(|(_, body)| serde_json::from_str::<SealedSendRequest>(body).ok())
+                .map(|request| request.sealed)
+                .collect()
+        }
+    }
+
+    impl Transport for SeriesServer {
+        fn execute(&self, request: &HttpRequest) -> Result<HttpResponse> {
+            assert!(request.anonymous, "конверт — анонимный запрос");
+            let body = request.body.clone().unwrap_or_default();
+            self.seen
+                .borrow_mut()
+                .push((request.path.clone(), body.clone()));
+            let reply = |status: u16, body: String| {
+                Ok(HttpResponse {
+                    status,
+                    body,
+                    binary_body: Vec::new(),
+                })
+            };
+            if request.path == SERIES_PATH {
+                if !self.batches {
+                    return reply(404, String::new());
+                }
+                let batch: SealedBatchRequest = serde_json::from_str(&body).expect("серия");
+                let destination = batch
+                    .messages
+                    .first()
+                    .map(|first| first.destination_device_id.clone());
+                assert!(
+                    batch
+                        .messages
+                        .iter()
+                        .all(|entry| Some(&entry.destination_device_id) == destination.as_ref()),
+                    "серия — одному устройству"
+                );
+                let mut ids = Vec::new();
+                let mut refused = None;
+                for entry in &batch.messages {
+                    if Some(&entry.sealed) == self.refuse.as_ref() {
+                        refused = Some(429);
+                        break;
+                    }
+                    ids.push(format!("id-{}", entry.sealed));
+                }
+                return reply(
+                    200,
+                    serde_json::to_string(&SealedBatchResponse { ids, refused }).expect("json"),
+                );
+            }
+            let one: SealedSendRequest = serde_json::from_str(&body).expect("конверт");
+            if Some(&one.sealed) == self.refuse.as_ref() {
+                return reply(429, String::new());
+            }
+            reply(200, "\"3f2504e0-4f89-11d3-9a0c-0305e82c3301\"".to_owned())
+        }
+    }
+
+    /// Серия конвертов `device` с содержимым `sealed`.
+    fn series_of(device: &str, sealed: &[&str]) -> Vec<SealedSendRequest> {
+        sealed
+            .iter()
+            .map(|sealed| SealedSendRequest {
+                destination_device_id: device.to_owned(),
+                sealed: (*sealed).to_owned(),
+                access_key: Some("00".to_owned()),
+                pow_nonce: None,
+            })
+            .collect()
+    }
+
+    /// ⚡ Серия — один запрос на устройство; из одного конверта — прежним
+    /// путём. Отказ посреди серии: принятые — первые, остальные — нет.
+    #[test]
+    fn sealed_series_go_one_request_per_device() {
+        let api = ApiClient::new(SeriesServer::new(true, None));
+        let outcomes = api.send_sealed_series(&[
+            series_of("phone", &["a0", "a1", "a2"]),
+            series_of("laptop", &["b0"]),
+        ]);
+        assert_eq!(api.transport.paths(), vec![SERIES_PATH, SEALED_PATH]);
+        assert_eq!(
+            outcomes
+                .iter()
+                .map(|outcome| (outcome.accepted, outcome.error.is_none()))
+                .collect::<Vec<_>>(),
+            vec![(3, true), (1, true)]
+        );
+
+        let api = ApiClient::new(SeriesServer::new(true, Some("a1")));
+        let outcomes = api.send_sealed_series(&[series_of("phone", &["a0", "a1", "a2"])]);
+        let outcome = outcomes.first().expect("итог");
+        assert_eq!(outcome.accepted, 1);
+        assert!(matches!(outcome.error, Some(GasAppError::Network)));
+    }
+
+    /// Прежний сервер серий не знает: конверты — по одному, кругами, по
+    /// порядку; отказ останавливает серию; следующие серии — сразу по
+    /// одному, без нового вопроса серверу.
+    #[test]
+    fn sealed_series_fall_back_to_singles_in_order() {
+        let api = ApiClient::new(SeriesServer::new(false, None));
+        let outcomes = api.send_sealed_series(&[
+            series_of("phone", &["a0", "a1", "a2"]),
+            series_of("laptop", &["b0", "b1"]),
+        ]);
+        assert_eq!(
+            outcomes
+                .iter()
+                .map(|outcome| (outcome.accepted, outcome.error.is_none()))
+                .collect::<Vec<_>>(),
+            vec![(3, true), (2, true)]
+        );
+        assert_eq!(api.transport.singles(), vec!["a0", "b0", "a1", "b1", "a2"]);
+        assert_eq!(
+            api.transport
+                .paths()
+                .iter()
+                .filter(|path| *path == SERIES_PATH)
+                .count(),
+            2
+        );
+
+        api.transport.seen.borrow_mut().clear();
+        api.send_sealed_series(&[series_of("phone", &["c0", "c1"])]);
+        assert_eq!(api.transport.paths(), vec![SEALED_PATH, SEALED_PATH]);
+
+        let api = ApiClient::new(SeriesServer::new(false, Some("a1")));
+        let outcomes = api.send_sealed_series(&[series_of("phone", &["a0", "a1", "a2"])]);
+        let outcome = outcomes.first().expect("итог");
+        assert_eq!(outcome.accepted, 1);
+        assert!(matches!(outcome.error, Some(GasAppError::Network)));
+        assert_eq!(
+            api.transport.singles(),
+            vec!["a0", "a1"],
+            "после отказа — ни одного"
+        );
     }
 
     /// Блоб из `Range`-ответов: каждая часть — своим запросом, один

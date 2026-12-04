@@ -926,6 +926,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         // sender убирает. Право на отправку доказывается ключом
         // доступа получателя, а не личностью отправителя.
         .route("/v1/sealed/messages", post(send_sealed_message))
+        // Серия одному устройству одним запросом (`send_sealed_batch`).
+        .route("/v1/sealed/messages/batch", post(send_sealed_batch))
         .route("/v1/sealed/access/:device_id", put(publish_sealed_access))
         .route("/v1/sealed/certificate/:device_id", get(issue_certificate))
         .route("/v1/sealed/report/:device_id", post(report_sealed_sender))
@@ -2336,11 +2338,137 @@ async fn send_sealed_message(
     State(state): State<Arc<AppState>>,
     Json(request): Json<SealedSendRequest>,
 ) -> Result<Json<Uuid>, ApiError> {
+    let sealed = admit_sealed(&state, &request, &mut HashMap::new(), now_millis()).await?;
+
+    let envelope_id = repo::enqueue_envelope(
+        &state.pool,
+        request.destination_device_id,
+        &sealed,
+        i64::try_from(ENVELOPE_TTL.as_secs()).unwrap_or(i64::MAX),
+    )
+    .await?;
+
+    wake_recipient(&state, request.destination_device_id).await;
+
+    Ok(Json(envelope_id))
+}
+
+/// Сколько конвертов принимает одна серия (`/v1/sealed/messages/batch`).
+const MAX_SEALED_BATCH: usize = 32;
+
+/// Серия запечатанных конвертов **одному** устройству.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SealedBatchRequest {
+    /// Конверты по порядку написания.
+    pub messages: Vec<SealedSendRequest>,
+}
+
+/// Итог серии.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SealedBatchResponse {
+    /// Принятые конверты — первые по порядку, столько, сколько принято.
+    pub ids: Vec<Uuid>,
+    /// Код отказа первому непринятому; следующие за ним не ставились.
+    /// Нет — приняты все.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<u16>,
+}
+
+/// Принимает серию конвертов одному устройству одним запросом.
+///
+/// ⚡ Через Tor каждый запрос — круг до сервера в секунду и больше: серия
+/// из десяти сообщений прежде шла десятью кругами подряд (порядок
+/// требовал ждать каждое). Теперь — одним, и получатель будится один раз.
+///
+/// # 🔐 Что сервер узнаёт сверх одиночной отправки
+///
+/// Что конверты серии — от одного отправителя. Кто он, по-прежнему не
+/// знает. Серия — только одному устройству: иначе она связала бы
+/// адресатов одного отправителя (кому ещё он пишет). Каждый конверт
+/// проверяется и тратит бюджет получателя так же, как одиночный
+/// ([`admit_sealed`]).
+///
+/// # Порядок
+///
+/// Конверты ложатся подряд, одной транзакцией. Первый отвергнутый
+/// останавливает серию: следующие не ставятся, иначе получатель увидел бы
+/// их раньше отвергнутого, когда отправитель его повторит.
+async fn send_sealed_batch(
+    State(state): State<Arc<AppState>>,
+    Json(batch): Json<SealedBatchRequest>,
+) -> Result<Json<SealedBatchResponse>, ApiError> {
+    let destination = batch
+        .messages
+        .first()
+        .map(|request| request.destination_device_id)
+        .ok_or(ApiError::BadRequest)?;
+    if batch.messages.len() > MAX_SEALED_BATCH
+        || batch
+            .messages
+            .iter()
+            .any(|request| request.destination_device_id != destination)
+    {
+        return Err(ApiError::BadRequest);
+    }
+
+    let now = now_millis();
+    let mut known_keys = HashMap::new();
+    let mut admitted = Vec::with_capacity(batch.messages.len());
+    let mut refused = None;
+    for request in &batch.messages {
+        match admit_sealed(&state, request, &mut known_keys, now).await {
+            Ok(sealed) => admitted.push(sealed),
+            Err(error) => {
+                refused = Some(error);
+                break;
+            }
+        }
+    }
+    if admitted.is_empty() {
+        return Err(refused.unwrap_or(ApiError::BadRequest));
+    }
+
+    let ids = repo::enqueue_envelopes(
+        &state.pool,
+        destination,
+        &admitted,
+        i64::try_from(ENVELOPE_TTL.as_secs()).unwrap_or(i64::MAX),
+    )
+    .await?;
+
+    wake_recipient(&state, destination).await;
+
+    Ok(Json(SealedBatchResponse {
+        ids,
+        refused: refused.map(|error| error.status().as_u16()),
+    }))
+}
+
+/// Новое в очереди: сокет получателя и push — один раз на постановку.
+async fn wake_recipient(state: &AppState, device_id: Uuid) {
+    if let Err(error) = crate::hub::broadcast(&state.pool, device_id).await {
+        tracing::warn!(%error, "не удалось разослать уведомление");
+    }
+
+    crate::push::wake_device(&state.pool, state.push.as_ref(), device_id).await;
+}
+
+/// Право на анонимную отправку одного конверта: ключ доступа получателя
+/// либо работа первого контакта; тратит бюджет получателя. Возвращает
+/// конверт, готовый в очередь.
+///
+/// `known_keys` — уже проверенные в этом запросе ключи доступа (у серии
+/// он один на все конверты): база спрашивается один раз.
+async fn admit_sealed(
+    state: &AppState,
+    request: &SealedSendRequest,
+    known_keys: &mut HashMap<Option<Vec<u8>>, bool>,
+    now: i64,
+) -> Result<Vec<u8>, ApiError> {
     let key = rate_limit::key_from_addr(
         &state.limiter_salt,
         &request.destination_device_id.to_string(),
     );
-    let now = now_millis();
 
     let access_key = match &request.access_key {
         None => None,
@@ -2349,12 +2477,18 @@ async fn send_sealed_message(
 
     let sealed = decode_hex(&request.sealed)?;
 
-    let by_key = repo::check_sealed_sender_access(
-        &state.pool,
-        request.destination_device_id,
-        access_key.as_deref(),
-    )
-    .await?;
+    let by_key = if let Some(known) = known_keys.get(&access_key) {
+        *known
+    } else {
+        let checked = repo::check_sealed_sender_access(
+            &state.pool,
+            request.destination_device_id,
+            access_key.as_deref(),
+        )
+        .await?;
+        known_keys.insert(access_key, checked);
+        checked
+    };
 
     // 🔐 Первый контакт: ключа доступа у отправителя ещё нет, и право
     // на анонимную отправку доказывается работой над этим конвертом
@@ -2411,26 +2545,7 @@ async fn send_sealed_message(
         return Err(ApiError::Unauthorized);
     }
 
-    let envelope_id = repo::enqueue_envelope(
-        &state.pool,
-        request.destination_device_id,
-        &sealed,
-        i64::try_from(ENVELOPE_TTL.as_secs()).unwrap_or(i64::MAX),
-    )
-    .await?;
-
-    if let Err(error) = crate::hub::broadcast(&state.pool, request.destination_device_id).await {
-        tracing::warn!(%error, "не удалось разослать уведомление");
-    }
-
-    crate::push::wake_device(
-        &state.pool,
-        state.push.as_ref(),
-        request.destination_device_id,
-    )
-    .await;
-
-    Ok(Json(envelope_id))
+    Ok(sealed)
 }
 
 /// Принимает жалобу на отправителя, раскрытого получателем.
