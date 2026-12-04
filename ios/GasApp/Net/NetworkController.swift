@@ -52,7 +52,7 @@ final class NetworkController: @unchecked Sendable {
 
     private static let stopped = FfiTorStatus(
         running: false, ready: false, percent: 0, stalled: false, port: 0, isolatedPort: 0,
-        bridges: false, socksUsername: "", socksPassword: ""
+        bridges: false, socksUsername: "", socksPassword: "", frontHost: "", frontPort: 0
     )
 
     private init() {}
@@ -226,6 +226,17 @@ final class NetworkController: @unchecked Sendable {
 
     // MARK: - Внутреннее (под `lock`)
 
+    /// Пины для TLS моста — те же, что проверяет платформа (`AppConfig.pins`).
+    private static var bridgePins: (pins: [String], expireMillis: Int64?) {
+        #if DEBUG
+        return ([], nil)
+        #else
+        let set = AppConfig.pins
+        return (Array(set.pins).sorted(),
+                set.expiration.map { Int64($0.timeIntervalSince1970 * 1000) })
+        #endif
+    }
+
     private func startTorLocked(restart: Restart) {
         guard let server = AppConfig.serverURL, let host = server.host else { return }
 
@@ -242,7 +253,12 @@ final class NetworkController: @unchecked Sendable {
             serverHost: host,
             serverPort: UInt16(server.port ?? 443),
             bridges: effectiveBridgesLocked(),
-            serverOnion: AppConfig.serverOnion
+            serverOnion: AppConfig.serverOnion,
+            // TLS до сервера с теми же пинами ведёт мост и открывает его
+            // заранее: отправка через Tor — круг вместо двух. Отладочная
+            // сборка ходит к серверу с локальным CA, которого у моста нет.
+            pins: Self.bridgePins.pins,
+            pinsExpireMillis: Self.bridgePins.expireMillis
         )
         attemptStarted = Date()
         lastProgressAt = Date()
@@ -325,7 +341,10 @@ final class NetworkController: @unchecked Sendable {
         guard NetworkRoute.current == .closed || isTorRoute else { return }
         NetworkRoute.current = .tor(
             port: status.port, isolatedPort: status.isolatedPort,
-            username: status.socksUsername, password: status.socksPassword
+            username: status.socksUsername, password: status.socksPassword,
+            // TLS до сервера ведёт мост — заранее, вместе с потоком через Tor.
+            front: status.frontHost.isEmpty || status.frontPort == 0
+                ? nil : "http://\(status.frontHost):\(status.frontPort)"
         )
         if wasClosed {
             // ⚡ Прогрев: сразу запрос — цепочка и соединение с сервером

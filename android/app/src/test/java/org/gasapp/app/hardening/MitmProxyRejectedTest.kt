@@ -96,15 +96,33 @@ class MitmProxyRejectedTest {
         )
     }
 
-    /** Открытый HTTP запрещён везде: и в базовой политике, и по доменам. */
+    /**
+     * Открытый HTTP запрещён везде: и в базовой политике, и по доменам.
+     *
+     * Единственное исключение — адрес моста встроенного Tor
+     * `api.gasapp.invalid` (TLS до сервера ведёт мост), ровно он и без
+     * поддоменов: зона `.invalid` в DNS не существует, и мимо моста такой
+     * запрос никуда не уйдёт.
+     */
     @Test
     fun release_config_forbids_cleartext_everywhere() {
         val offenders = releaseConfig()
             .elements("base-config", "domain-config")
             .filter { it.getAttribute("cleartextTrafficPermitted") != "false" }
+            .filterNot(::isTorFrontOnly)
             .map { it.tagName }
 
         assertEquals("разрешён открытый HTTP", emptyList<String>(), offenders)
+    }
+
+    /** Блок открывает открытый HTTP только адресу моста Tor, без поддоменов. */
+    private fun isTorFrontOnly(config: Element): Boolean {
+        if (config.tagName != "domain-config") return false
+        val domains = config.elements("domain")
+        return domains.size == 1 &&
+            domains[0].textContent.trim() == "api.gasapp.invalid" &&
+            domains[0].getAttribute("includeSubdomains") == "false" &&
+            config.elements("pin-set", "trust-anchors").isEmpty()
     }
 
     /**

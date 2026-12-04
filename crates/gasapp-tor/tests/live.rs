@@ -94,6 +94,7 @@ fn a_request_goes_through_real_tor_and_nothing_else_does() {
         transports,
         // Свой мост в Docker — на частном адресе.
         allow_private_bridges: std::env::var("GASAPP_TOR_ALLOW_PRIVATE").is_ok_and(|v| v == "1"),
+        front: None,
     })
     .expect("запуск");
 
@@ -177,6 +178,7 @@ fn the_server_destination_reaches_its_onion_service() {
         bridges,
         transports: Vec::new(),
         allow_private_bridges: false,
+        front: None,
     })
     .expect("запуск");
 

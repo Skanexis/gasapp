@@ -558,6 +558,54 @@ impl Messenger {
         })
     }
 
+    /// Доставка в одну переписку, пока в ней есть что слать (не больше
+    /// [`OUTBOX_ROUNDS`] сообщений): перед каждым — свежий discovery вне
+    /// замка ядра, под замком — один конверт.
+    fn flush_peer(&self, peer: &str, now_millis: i64) -> FfiOutboxReport {
+        let mut total = FfiOutboxReport::default();
+        // Сколько ждёт, включая отправляемое сейчас.
+        let mut waiting = self
+            .reader()
+            .ok()
+            .and_then(|reader| guard(|| reader.outbox_count_for(peer)).ok())
+            .unwrap_or(1);
+        for _ in 0..OUTBOX_ROUNDS {
+            let now = outbox_now(now_millis);
+            if !self.client.has_prefetched(peer, now) {
+                let _ = guard(|| self.client.prefetch_discovery(peer, now));
+            }
+            // Серия: discovery для следующего сообщения — пока это в пути,
+            // а не после него. Сообщение — круг через Tor вместо двух.
+            // 🔐 Каждый ответ по-прежнему одному сообщению (`prefetched`).
+            let next_needs_discovery =
+                waiting > 1 && self.client.prefetched_count(peer, now) < 2;
+            let report = std::thread::scope(|scope| {
+                if next_needs_discovery {
+                    scope.spawn(|| {
+                        let _ = guard(|| self.client.prefetch_discovery(peer, outbox_now(now_millis)));
+                    });
+                }
+                let client = self.client_for_send().ok()?;
+                let _yield = gasapp_core::client::YieldAllowed::start();
+                guard(|| client.flush_outbox_peer(peer, now, &mut rand_core::OsRng)).ok()
+            });
+            let Some(report) = report else {
+                total.remaining = total.remaining.max(1);
+                break;
+            };
+            waiting = report.remaining;
+            total.sent = total.sent.saturating_add(report.sent);
+            total.failed = total.failed.saturating_add(report.failed);
+            total.remaining = report.remaining;
+            total.offline |= report.offline;
+            // Сети нет, переписка занята другим или пуста — конец.
+            if report.offline || (report.sent == 0 && report.failed == 0) || report.remaining == 0 {
+                break;
+            }
+        }
+        total
+    }
+
     /// Замок раньше фоновой работы ([`Messenger::client_background`]):
     /// отправка человека и обработка входящего — то, что видно на экране.
     pub(crate) fn client_for_send(&self) -> Result<Locked<'_>, FfiError> {
@@ -901,54 +949,6 @@ impl Messenger {
             Ok(())
         })?;
         Ok(total)
-    }
-
-    /// Доставка в одну переписку, пока в ней есть что слать (не больше
-    /// [`OUTBOX_ROUNDS`] сообщений): перед каждым — свежий discovery вне
-    /// замка ядра, под замком — один конверт.
-    fn flush_peer(&self, peer: &str, now_millis: i64) -> FfiOutboxReport {
-        let mut total = FfiOutboxReport::default();
-        // Сколько ждёт, включая отправляемое сейчас.
-        let mut waiting = self
-            .reader()
-            .ok()
-            .and_then(|reader| guard(|| reader.outbox_count_for(peer)).ok())
-            .unwrap_or(1);
-        for _ in 0..OUTBOX_ROUNDS {
-            let now = outbox_now(now_millis);
-            if !self.client.has_prefetched(peer, now) {
-                let _ = guard(|| self.client.prefetch_discovery(peer, now));
-            }
-            // Серия: discovery для следующего сообщения — пока это в пути,
-            // а не после него. Сообщение — круг через Tor вместо двух.
-            // 🔐 Каждый ответ по-прежнему одному сообщению (`prefetched`).
-            let next_needs_discovery =
-                waiting > 1 && self.client.prefetched_count(peer, now) < 2;
-            let report = std::thread::scope(|scope| {
-                if next_needs_discovery {
-                    scope.spawn(|| {
-                        let _ = guard(|| self.client.prefetch_discovery(peer, outbox_now(now_millis)));
-                    });
-                }
-                let client = self.client_for_send().ok()?;
-                let _yield = gasapp_core::client::YieldAllowed::start();
-                guard(|| client.flush_outbox_peer(peer, now, &mut rand_core::OsRng)).ok()
-            });
-            let Some(report) = report else {
-                total.remaining = total.remaining.max(1);
-                break;
-            };
-            waiting = report.remaining;
-            total.sent = total.sent.saturating_add(report.sent);
-            total.failed = total.failed.saturating_add(report.failed);
-            total.remaining = report.remaining;
-            total.offline |= report.offline;
-            // Сети нет, переписка занята другим или пуста — конец.
-            if report.offline || (report.sent == 0 && report.failed == 0) || report.remaining == 0 {
-                break;
-            }
-        }
-        total
     }
 
     /// «Повторить» у не ушедшего текста: снова в очередь тем же

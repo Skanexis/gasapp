@@ -156,14 +156,17 @@ class NotificationSocket(
 
     /** Ведёт одну сессию до разрыва. */
     private fun runSession() {
-        val uri = URI.create(baseUrl)
+        // TLS моста встроенного Tor: открытый текст — только до моста, на
+        // адрес `.invalid`, который мимо моста никуда не ведёт.
+        val front = NetworkProxy.frontBase()
+        val uri = URI.create(front ?: baseUrl)
         val secure = uri.scheme == "https"
 
         // 🔐 Запрет открытого текста из network_security_config на голые
         // сокеты не распространяется: он действует на HTTP-стек платформы.
         // Адрес без https в релизе — ошибка сборки, и сокет не должен
         // молча пойти открытым текстом, пока запросы отказывают.
-        if (!secure && !org.gasapp.app.BuildConfig.DEBUG) {
+        if (!secure && front == null && !org.gasapp.app.BuildConfig.DEBUG) {
             throw IOException("сокет уведомлений только по TLS")
         }
         val port = if (uri.port > 0) uri.port else if (secure) DEFAULT_TLS_PORT else DEFAULT_PORT

@@ -51,6 +51,8 @@ gasapp-net.workspace = true
 gasapp-storage.workspace = true
 # Встроенный Tor (Arti) вместо Orbot — раздел 23.18 плана.
 gasapp-tor.workspace = true
+# Пины TLS (base64 SHA-256 SPKI, как в конфиге сборки) — для TLS моста Tor.
+base64 = "0.22"
 uuid.workspace = true
 rand_core = { version = "=0.6.4", features = ["getrandom"] }
 thiserror.workspace = true

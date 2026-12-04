@@ -12689,7 +12689,20 @@ data class FfiTorSettings (
      * TLS и пиннинг платформы — прежние (см. `Allowlist::via_onion`).
      * 🔐 Задаётся сборкой приложения, не сервером.
      */
-    var `serverOnion`: kotlin.String?
+    var `serverOnion`: kotlin.String?, 
+    /**
+     * Пины TLS сервера — base64 от SHA-256 SPKI, как в конфиге сборки
+     * (`GASAPP_PINS`). Два и больше — TLS до сервера ведёт мост
+     * (`FfiTorStatus::front_host`), и он открывается заранее, вместе с
+     * потоком: отправка через Tor — круг вместо двух. Пусто — TLS ведёт
+     * платформа, как прежде.
+     */
+    var `pins`: List<kotlin.String>, 
+    /**
+     * До какого времени (мс Unix) пины действуют; `None` — всегда. После
+     * срока — только проверка цепочки, как у платформ.
+     */
+    var `pinsExpireMillis`: kotlin.Long?
 ) {
     
     companion object
@@ -12708,6 +12721,8 @@ public object FfiConverterTypeFfiTorSettings: FfiConverterRustBuffer<FfiTorSetti
             FfiConverterUShort.read(buf),
             FfiConverterSequenceString.read(buf),
             FfiConverterOptionalString.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterOptionalLong.read(buf),
         )
     }
 
@@ -12718,7 +12733,9 @@ public object FfiConverterTypeFfiTorSettings: FfiConverterRustBuffer<FfiTorSetti
             FfiConverterString.allocationSize(value.`serverHost`) +
             FfiConverterUShort.allocationSize(value.`serverPort`) +
             FfiConverterSequenceString.allocationSize(value.`bridges`) +
-            FfiConverterOptionalString.allocationSize(value.`serverOnion`)
+            FfiConverterOptionalString.allocationSize(value.`serverOnion`) +
+            FfiConverterSequenceString.allocationSize(value.`pins`) +
+            FfiConverterOptionalLong.allocationSize(value.`pinsExpireMillis`)
     )
 
     override fun write(value: FfiTorSettings, buf: ByteBuffer) {
@@ -12729,6 +12746,8 @@ public object FfiConverterTypeFfiTorSettings: FfiConverterRustBuffer<FfiTorSetti
             FfiConverterUShort.write(value.`serverPort`, buf)
             FfiConverterSequenceString.write(value.`bridges`, buf)
             FfiConverterOptionalString.write(value.`serverOnion`, buf)
+            FfiConverterSequenceString.write(value.`pins`, buf)
+            FfiConverterOptionalLong.write(value.`pinsExpireMillis`, buf)
     }
 }
 
@@ -12775,7 +12794,19 @@ data class FfiTorStatus (
     /**
      * Пароль SOCKS5 моста.
      */
-    var `socksPassword`: kotlin.String
+    var `socksPassword`: kotlin.String, 
+    /**
+     * Адрес, по которому платформа говорит с сервером через мост открытым
+     * HTTP (`http://адрес:порт`, через тот же SOCKS5): TLS до сервера с
+     * пиннингом ведёт мост. Пусто — TLS ведёт платформа (`https`).
+     *
+     * 🔐 Адрес — в зоне `.invalid`: мимо моста он никуда не ведёт.
+     */
+    var `frontHost`: kotlin.String, 
+    /**
+     * Порт [`FfiTorStatus::front_host`]; 0 — нет.
+     */
+    var `frontPort`: kotlin.UShort
 ) {
     
     companion object
@@ -12796,6 +12827,8 @@ public object FfiConverterTypeFfiTorStatus: FfiConverterRustBuffer<FfiTorStatus>
             FfiConverterBoolean.read(buf),
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterUShort.read(buf),
         )
     }
 
@@ -12808,7 +12841,9 @@ public object FfiConverterTypeFfiTorStatus: FfiConverterRustBuffer<FfiTorStatus>
             FfiConverterUShort.allocationSize(value.`isolatedPort`) +
             FfiConverterBoolean.allocationSize(value.`bridges`) +
             FfiConverterString.allocationSize(value.`socksUsername`) +
-            FfiConverterString.allocationSize(value.`socksPassword`)
+            FfiConverterString.allocationSize(value.`socksPassword`) +
+            FfiConverterString.allocationSize(value.`frontHost`) +
+            FfiConverterUShort.allocationSize(value.`frontPort`)
     )
 
     override fun write(value: FfiTorStatus, buf: ByteBuffer) {
@@ -12821,6 +12856,8 @@ public object FfiConverterTypeFfiTorStatus: FfiConverterRustBuffer<FfiTorStatus>
             FfiConverterBoolean.write(value.`bridges`, buf)
             FfiConverterString.write(value.`socksUsername`, buf)
             FfiConverterString.write(value.`socksPassword`, buf)
+            FfiConverterString.write(value.`frontHost`, buf)
+            FfiConverterUShort.write(value.`frontPort`, buf)
     }
 }
 

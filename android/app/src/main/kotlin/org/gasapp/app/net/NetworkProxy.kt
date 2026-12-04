@@ -121,6 +121,12 @@ object NetworkProxy {
         EmbeddedTor.rememberPrewarm(context, mode is FfiProxy.Tor && bridges != null && bridges.isEmpty())
     }
 
+    /**
+     * Адрес сервера для HTTP и сокета, если TLS ведёт мост встроенного Tor
+     * ([EmbeddedTor.frontBase]); `null` — обычный `https` сборки.
+     */
+    fun frontBase(): String? = if (state is State.Embedded) EmbeddedTor.frontBase() else null
+
     /** Идёт ли сеть через встроенный Tor — для индикатора подключения. */
     val viaEmbeddedTor: Boolean
         get() = tor

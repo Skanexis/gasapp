@@ -1769,6 +1769,7 @@ dependencies = [
 name = "gasapp-ffi"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "gasapp-backup",
  "gasapp-core",
  "gasapp-keystore",
@@ -1892,6 +1893,7 @@ dependencies = [
  "futures",
  "rand_core 0.6.4",
  "rustls",
+ "rustls-webpki",
  "serde_json",
  "sha2 0.10.8",
  "tempfile",

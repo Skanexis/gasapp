@@ -132,6 +132,7 @@ object EmbeddedTor {
         val noBackup = context.applicationContext.noBackupFilesDir
         val tor = File(noBackup, "tor")
 
+        val pins = ServerPins.read(context)
         port = runCatching {
             startEmbeddedTor(
                 FfiTorSettings(
@@ -151,6 +152,10 @@ object EmbeddedTor {
                     serverPort = serverPort.toUShort(),
                     bridges = effective,
                     serverOnion = BuildConfig.GASAPP_SERVER_ONION.ifBlank { null },
+                    // TLS до сервера с этими пинами ведёт мост и открывает его
+                    // заранее (`frontBase`): отправка — круг через Tor вместо двух.
+                    pins = pins.pins,
+                    pinsExpireMillis = pins.expireMillis,
                 ),
             ).toInt()
         }.getOrDefault(0)
@@ -369,6 +374,20 @@ object EmbeddedTor {
      */
     fun isolatedPort(): Int = status().isolatedPort.toInt()
 
+    /**
+     * Адрес, по которому HTTP и сокет идут через мост **открытым текстом**
+     * (`http://api.gasapp.invalid:80`), а TLS до сервера с пиннингом ведёт
+     * мост — заранее, вместе с потоком. `null` — TLS ведёт платформа.
+     *
+     * 🔐 Зона `.invalid` в DNS не существует: мимо моста этот адрес никуда
+     * не ведёт, и сбой маршрута не отправит запрос открытым в интернет.
+     */
+    fun frontBase(): String? {
+        val status = status()
+        if (status.frontHost.isEmpty() || status.frontPort.toInt() == 0) return null
+        return "http://${status.frontHost}:${status.frontPort}"
+    }
+
     /** Состояние подключения — для индикатора. */
     fun status(): FfiTorStatus = runCatching { embeddedTorStatus() }.getOrElse { STOPPED }
 
@@ -447,6 +466,8 @@ object EmbeddedTor {
         bridges = false,
         socksUsername = "",
         socksPassword = "",
+        frontHost = "",
+        frontPort = 0u,
     )
 
     private const val DEFAULT_HTTPS_PORT = 443

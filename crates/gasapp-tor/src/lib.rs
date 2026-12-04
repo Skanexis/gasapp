@@ -35,6 +35,7 @@
 //! свой клиент в этом крейте); свежие мосты — от Tor Project ([`moat`]).
 
 mod bridge;
+mod front;
 mod meek;
 pub mod moat;
 pub mod socks;
@@ -57,6 +58,7 @@ use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use tokio::sync::watch;
 
+pub use front::{FrontSettings, FRONT_HOST, FRONT_PORT};
 pub use socks::{Allowlist, OnionError};
 
 use bridge::Connector;
@@ -151,6 +153,10 @@ pub struct TorSettings {
     /// ⚠️ Мосты `WebTunnel` на частных адресах — только для проверки со
     /// своим мостом в локальной сети. Платформа это поле не выставляет.
     pub allow_private_bridges: bool,
+    /// TLS до сервера в самом мосте ([`FRONT_HOST`], `front.rs`): платформа
+    /// говорит с мостом открытым HTTP, и TLS открывается заранее, вместе с
+    /// потоком. `None` — TLS ведёт платформа, как прежде.
+    pub front: Option<FrontSettings>,
 }
 
 /// Подключаемый транспорт: как добраться до моста.
@@ -220,6 +226,8 @@ pub struct EmbeddedTor {
     client: Arc<TorClient<tor_rtcompat::PreferredRuntime>>,
     /// Прогретые изоляции анонимного порта ([`EmbeddedTor::prepare_send`]).
     warm: Arc<WarmPool>,
+    /// TLS до сервера ведёт мост ([`EmbeddedTor::tls_front`]).
+    front: bool,
     /// Открытый вход для сайтов мини-приложений.
     web: std::sync::Mutex<Option<WebSession>>,
     /// `Option` — чтобы [`Drop`] мог остановить рантайм с таймаутом.
@@ -345,7 +353,8 @@ impl EmbeddedTor {
         let (username, password) = (random_token(), random_token());
         let credentials = Arc::new(socks::Credentials::new(&username, &password));
 
-        let destinations = Arc::new(settings.destinations);
+        let (destinations, front) = with_front(settings.destinations, settings.front.as_ref())?;
+        let destinations = Arc::new(destinations);
 
         // Прогрев onion-сервиса сервера: первая встреча — это дескриптор
         // и цепочки встречи, десятки секунд. Без прогрева их ждал первый
@@ -354,7 +363,7 @@ impl EmbeddedTor {
             runtime.spawn(warm_onion(Arc::clone(&client), host, port));
         }
 
-        let warm = spawn_warm_pool(&runtime, &client, destinations.onion_targets());
+        let warm = spawn_warm_pool(&runtime, &client, destinations.onion_targets(), front.clone());
 
         runtime.spawn(bridge::serve(
             listener,
@@ -362,6 +371,7 @@ impl EmbeddedTor {
                 client: Arc::clone(&client),
                 isolated: false,
                 warm: None,
+                front: front.clone(),
             }),
             Arc::clone(&destinations),
             Some(Arc::clone(&credentials)),
@@ -372,6 +382,7 @@ impl EmbeddedTor {
                 client: Arc::clone(&client),
                 isolated: true,
                 warm: Some(Arc::clone(&warm)),
+                front: front.clone(),
             }),
             destinations,
             Some(credentials),
@@ -385,6 +396,7 @@ impl EmbeddedTor {
             socks_credentials: (username, password),
             client,
             warm,
+            front: front.is_some(),
             web: std::sync::Mutex::new(None),
             runtime: Some(runtime),
         })
@@ -404,9 +416,19 @@ impl EmbeddedTor {
     ///
     /// Не ждёт и ничего не блокирует: зовётся из потока отправки.
     pub fn prepare_send(&self) {
+        // (TLS моста — см. `tls_front`: тогда открытый поток приходит уже
+        // с TLS, и остаётся один круг — сам запрос.)
         if let Some(until) = Instant::now().checked_add(HOT_FOR) {
             self.warm.arm(until);
         }
+    }
+
+    /// Адрес и порт, по которым платформа говорит с сервером через мост
+    /// открытым HTTP (мост ведёт TLS сам, `front.rs`); `None` — TLS ведёт
+    /// платформа.
+    #[must_use]
+    pub fn tls_front(&self) -> Option<(&'static str, u16)> {
+        self.front.then_some((FRONT_HOST, FRONT_PORT))
     }
 
     /// Открывает вход для сайтов мини-приложений: SOCKS5 на 127.0.0.1,
@@ -677,6 +699,79 @@ struct Arti<R: tor_rtcompat::Runtime> {
     isolated: bool,
     /// Прогретые изоляции — только у анонимного порта.
     warm: Option<Arc<WarmPool>>,
+    /// TLS моста до сервера (`front.rs`), если включён.
+    front: Option<front::TlsFront>,
+}
+
+/// Поток до назначения: как есть либо уже с TLS моста (`front.rs`).
+pub(crate) enum Upstream {
+    Plain(Box<DataStream>),
+    Tls(Box<tokio_rustls::client::TlsStream<DataStream>>),
+}
+
+impl tokio::io::AsyncRead for Upstream {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        match self.get_mut() {
+            Self::Plain(stream) => std::pin::Pin::new(stream.as_mut()).poll_read(cx, buf),
+            Self::Tls(stream) => std::pin::Pin::new(stream.as_mut()).poll_read(cx, buf),
+        }
+    }
+}
+
+impl tokio::io::AsyncWrite for Upstream {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<io::Result<usize>> {
+        match self.get_mut() {
+            Self::Plain(stream) => std::pin::Pin::new(stream.as_mut()).poll_write(cx, buf),
+            Self::Tls(stream) => std::pin::Pin::new(stream.as_mut()).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        match self.get_mut() {
+            Self::Plain(stream) => std::pin::Pin::new(stream.as_mut()).poll_flush(cx),
+            Self::Tls(stream) => std::pin::Pin::new(stream.as_mut()).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        match self.get_mut() {
+            Self::Plain(stream) => std::pin::Pin::new(stream.as_mut()).poll_shutdown(cx),
+            Self::Tls(stream) => std::pin::Pin::new(stream.as_mut()).poll_shutdown(cx),
+        }
+    }
+}
+
+impl Upstream {
+    fn is_tls(&self) -> bool {
+        matches!(self, Self::Tls(_))
+    }
+}
+
+/// TLS моста поверх открытого потока.
+async fn front_handshake(front: &front::TlsFront, stream: DataStream) -> io::Result<Upstream> {
+    let tls = front
+        .connector
+        .connect(front.server_name.clone(), stream)
+        .await
+        .map_err(|error| {
+            tracing::debug!(kind = ?error.kind(), "tor front: tls failed");
+            io::Error::new(io::ErrorKind::ConnectionRefused, "tor: tls failed")
+        })?;
+    Ok(Upstream::Tls(Box::new(tls)))
 }
 
 /// Прогретые изоляции для анонимных соединений с onion-сервисом сервера.
@@ -728,7 +823,7 @@ impl Warm {
 
 /// Открытый поток к onion-сервису, ещё без данных.
 struct Hot {
-    stream: DataStream,
+    stream: Upstream,
     at: Instant,
     ttl: Duration,
 }
@@ -741,8 +836,10 @@ impl Hot {
         if self.at.elapsed() >= self.ttl {
             return false;
         }
-        // Сервер молчит до ClientHello: готовое чтение — это закрытие
-        // (0 байт) либо сбой; данные до запроса тоже повод не брать поток.
+        // Сервер молчит до запроса (до ClientHello, а с TLS моста — до
+        // HTTP-запроса; служебные записи TLS читает сам rustls): готовое
+        // чтение — это закрытие (0 байт) либо сбой; данные до запроса тоже
+        // повод не брать поток.
         let mut probe = [0_u8; 1];
         self.stream.read(&mut probe).now_or_never().is_none()
     }
@@ -750,8 +847,8 @@ impl Hot {
 
 /// Что досталось соединению из пула.
 enum Taken {
-    /// Поток уже открыт: остаётся TLS и запрос.
-    Hot(Box<DataStream>),
+    /// Поток уже открыт (и с TLS моста, если он нужен): остаётся запрос.
+    Hot(Box<Upstream>),
     /// Изоляция с готовой цепочкой встречи: поток открыть самим.
     Token(IsolationToken),
 }
@@ -759,7 +856,7 @@ enum Taken {
 impl WarmPool {
     /// Свежая прогретая изоляция для назначения — один раз. Сначала —
     /// с уже открытым потоком.
-    fn take(&self, target: &(String, u16)) -> Option<Taken> {
+    fn take(&self, target: &(String, u16), tls: bool) -> Option<Taken> {
         let (taken, was_hot) = {
             let mut ready = self.ready.lock().ok()?;
             ready.retain(|warm| warm.at.elapsed() < WARM_MAX_AGE);
@@ -770,7 +867,10 @@ impl WarmPool {
                 .filter(|(_, warm)| &warm.target == target)
                 .filter_map(|(index, warm)| {
                     let speed = warm.speed();
-                    warm.hot.as_mut().is_some_and(Hot::usable).then_some((index, speed))
+                    warm.hot
+                        .as_mut()
+                        .is_some_and(|hot| hot.stream.is_tls() == tls && hot.usable())
+                        .then_some((index, speed))
                 })
                 .min_by_key(|(_, speed)| *speed)
                 .map(|(index, _)| index);
@@ -922,7 +1022,7 @@ impl WarmPool {
 
     /// Поток для запаса открыт (или нет). Записи уже нет — её забрало
     /// соединение, пока поток открывался: поток закрывается пустым.
-    fn heated(&self, id: u64, stream: Option<DataStream>, rtt: Duration) {
+    fn heated(&self, id: u64, stream: Option<Upstream>, rtt: Duration) {
         let Ok(mut ready) = self.ready.lock() else {
             return;
         };
@@ -947,6 +1047,7 @@ async fn keep_hot<R: tor_rtcompat::Runtime>(
     client: Arc<TorClient<R>>,
     pool: Arc<WarmPool>,
     targets: Vec<(String, u16)>,
+    front: Option<front::TlsFront>,
 ) {
     loop {
         if !pool.armed() {
@@ -959,6 +1060,7 @@ async fn keep_hot<R: tor_rtcompat::Runtime>(
                 let client = Arc::clone(&client);
                 let pool = Arc::clone(&pool);
                 let target = target.clone();
+                let front = front.clone();
                 tokio::spawn(async move {
                     // 🔐 Случайная задержка: открытия разных изоляций не
                     // складываются для сервера в одну пачку.
@@ -974,7 +1076,21 @@ async fn keep_hot<R: tor_rtcompat::Runtime>(
                     .await
                     .ok()
                     .and_then(Result::ok);
-                    pool.heated(id, stream, started.elapsed());
+                    let rtt = started.elapsed();
+                    // С TLS моста — и рукопожатие заранее: запросу остаётся
+                    // один круг. 🔐 Без возобновления сессий (`front.rs`).
+                    let stream = match (stream, &front) {
+                        (Some(stream), Some(front)) => tokio::time::timeout(
+                            HOT_CONNECT_TIMEOUT,
+                            front_handshake(front, stream),
+                        )
+                        .await
+                        .ok()
+                        .and_then(Result::ok),
+                        (stream, None) => stream.map(|stream| Upstream::Plain(Box::new(stream))),
+                        (None, Some(_)) => None,
+                    };
+                    pool.heated(id, stream, rtt);
                 });
             }
         }
@@ -985,6 +1101,21 @@ async fn keep_hot<R: tor_rtcompat::Runtime>(
     }
 }
 
+/// TLS моста: адрес-фронт ([`FRONT_HOST`]) ведёт к назначению сервера, и
+/// TLS до него ведёт мост (`front.rs`).
+fn with_front(
+    destinations: Allowlist,
+    settings: Option<&FrontSettings>,
+) -> Result<(Allowlist, Option<front::TlsFront>), TorError> {
+    let Some(settings) = settings else {
+        return Ok((destinations, None));
+    };
+    let destinations = destinations
+        .with_tls_front(FRONT_HOST, FRONT_PORT, &settings.server_name, settings.server_port)
+        .map_err(|_| TorError::Config)?;
+    Ok((destinations, Some(front::TlsFront::new(settings)?)))
+}
+
 /// Анонимные соединения с onion-сервисом — на заранее прогретых изоляциях
 /// (`WarmPool`): каждая по-прежнему одна на соединение; пока ждут
 /// отправку — и с открытыми потоками (`keep_hot`).
@@ -992,6 +1123,7 @@ fn spawn_warm_pool<R: tor_rtcompat::Runtime>(
     runtime: &Runtime,
     client: &Arc<TorClient<R>>,
     onion_targets: Vec<(String, u16)>,
+    front: Option<front::TlsFront>,
 ) -> Arc<WarmPool> {
     let warm = Arc::new(WarmPool::default());
     if !onion_targets.is_empty() {
@@ -1000,7 +1132,7 @@ fn spawn_warm_pool<R: tor_rtcompat::Runtime>(
             Arc::clone(&warm),
             onion_targets.clone(),
         ));
-        runtime.spawn(keep_hot(Arc::clone(client), Arc::clone(&warm), onion_targets));
+        runtime.spawn(keep_hot(Arc::clone(client), Arc::clone(&warm), onion_targets, front));
     }
     warm
 }
@@ -1119,17 +1251,19 @@ fn jitter_millis(base: u64, spread: u64) -> Duration {
 }
 
 impl<R: tor_rtcompat::Runtime> Connector for Arti<R> {
-    type Stream = DataStream;
+    type Stream = Upstream;
 
-    fn connect(&self, target: &Target) -> impl Future<Output = io::Result<DataStream>> + Send {
+    fn connect(&self, target: &Target) -> impl Future<Output = io::Result<Upstream>> + Send {
         let client = Arc::clone(&self.client);
+        let tls = target.tls;
+        let front = self.front.clone();
         let target = (target.host.clone(), target.port);
         let mut prefs = StreamPrefs::new();
         let mut hot = None;
         if self.isolated {
             // Открытый поток либо прогретая изоляция, если есть (`WarmPool`),
             // иначе новая изоляция.
-            let token = match self.warm.as_ref().and_then(|pool| pool.take(&target)) {
+            let token = match self.warm.as_ref().and_then(|pool| pool.take(&target, tls)) {
                 Some(Taken::Hot(stream)) => {
                     hot = Some(*stream);
                     None
@@ -1156,7 +1290,7 @@ impl<R: tor_rtcompat::Runtime> Connector for Arti<R> {
             if let Some(stream) = hot {
                 return Ok(stream);
             }
-            client
+            let stream = client
                 .connect_with_prefs(target, &prefs)
                 .await
                 .map_err(|error| {
@@ -1165,7 +1299,16 @@ impl<R: tor_rtcompat::Runtime> Connector for Arti<R> {
                         io::ErrorKind::ConnectionRefused,
                         "tor: destination unreachable",
                     )
-                })
+                })?;
+            if !tls {
+                return Ok(Upstream::Plain(Box::new(stream)));
+            }
+            // 🔐 Назначение с TLS моста, а TLS не собран — отказ, а не
+            // открытый HTTP до сервера.
+            let front = front.ok_or_else(|| {
+                io::Error::new(io::ErrorKind::ConnectionRefused, "tor: no tls front")
+            })?;
+            front_handshake(&front, stream).await
         }
     }
 }
@@ -1258,7 +1401,7 @@ mod tests {
         assert_eq!(heating.len(), HOT_STREAMS);
         assert!(pool.to_heat(&target()).is_empty(), "уже открываются");
 
-        let Some(Taken::Token(token)) = pool.take(&target()) else {
+        let Some(Taken::Token(token)) = pool.take(&target(), false) else {
             panic!("ожидалась изоляция без потока");
         };
         assert!(heating.iter().all(|(_, heated)| *heated != token));
@@ -1272,10 +1415,10 @@ mod tests {
         pool.put(target(), IsolationToken::new());
         let heating = pool.to_heat(&target());
         assert_eq!(heating.len(), 1);
-        assert!(matches!(pool.take(&target()), Some(Taken::Token(_))));
+        assert!(matches!(pool.take(&target(), false), Some(Taken::Token(_))));
         pool.heated(heating[0].0, None, Duration::ZERO);
         assert!(pool.ready.lock().expect("замок").is_empty());
-        assert!(pool.take(&target()).is_none());
+        assert!(pool.take(&target(), false).is_none());
     }
 
     /// Неудачное открытие снимает отметку: изоляцию откроют снова.
@@ -1303,7 +1446,7 @@ mod tests {
         assert!(pool.offer(target(), IsolationToken::new(), Some(ms(700))));
         assert!(pool.offer(target(), IsolationToken::new(), None), "без замера — берётся");
 
-        let Some(Taken::Token(token)) = pool.take(&target()) else {
+        let Some(Taken::Token(token)) = pool.take(&target(), false) else {
             panic!("ожидалась изоляция");
         };
         assert_eq!(token, fast, "первой — самая быстрая");
@@ -1322,6 +1465,7 @@ mod tests {
             bridges: Vec::new(),
             transports: Vec::new(),
             allow_private_bridges: false,
+            front: None,
         });
 
         assert!(matches!(result, Err(TorError::NoDestinations)));

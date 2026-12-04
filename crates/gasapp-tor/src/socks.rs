@@ -108,6 +108,9 @@ pub(crate) struct Target {
     pub host: String,
     /// Порт.
     pub port: u16,
+    /// TLS до назначения ведёт мост ([`Allowlist::with_tls_front`]):
+    /// клиент говорит с мостом открытым HTTP.
+    pub tls: bool,
 }
 
 /// Почему рукопожатие не состоялось.
@@ -148,6 +151,9 @@ pub struct Allowlist {
     onion: Vec<((String, u16), (String, u16))>,
     /// Вход для сайтов мини-приложений ([`Allowlist::web`]).
     web: bool,
+    /// Адреса, на которых TLS до назначения ведёт мост: адрес → назначение
+    /// из списка ([`Allowlist::with_tls_front`]).
+    fronts: Vec<((String, u16), (String, u16))>,
 }
 
 impl Allowlist {
@@ -165,6 +171,7 @@ impl Allowlist {
                 .collect(),
             onion: Vec::new(),
             web: false,
+            fronts: Vec::new(),
         }
     }
 
@@ -182,6 +189,7 @@ impl Allowlist {
             entries: Vec::new(),
             onion: Vec::new(),
             web: true,
+            fronts: Vec::new(),
         }
     }
 
@@ -212,6 +220,30 @@ impl Allowlist {
         self.onion.retain(|(key, _)| *key != from);
         self.onion.push((from, (onion, onion_port)));
 
+        Ok(self)
+    }
+
+    /// Адрес `front:front_port`, соединение с которым мост ведёт к
+    /// назначению `host:port` **со своим TLS** (`front.rs`): клиент говорит
+    /// с мостом открытым HTTP, и TLS можно начать заранее.
+    ///
+    /// # Errors
+    ///
+    /// [`OnionError::UnknownDestination`] — назначения нет в списке.
+    pub fn with_tls_front(
+        mut self,
+        front: &str,
+        front_port: u16,
+        host: &str,
+        port: u16,
+    ) -> Result<Self, OnionError> {
+        let to = (normalize(host), port);
+        if !self.entries.contains(&to) {
+            return Err(OnionError::UnknownDestination);
+        }
+        let from = (normalize(front), front_port);
+        self.fronts.retain(|(key, _)| *key != from);
+        self.fronts.push((from, to));
         Ok(self)
     }
 
@@ -253,7 +285,12 @@ impl Allowlist {
             return (target.port == 443 && is_public_host(&target.host)).then(|| target.clone());
         }
 
-        let key = (normalize(&target.host), target.port);
+        let mut key = (normalize(&target.host), target.port);
+        let mut tls = false;
+        if let Some((_, to)) = self.fronts.iter().find(|(from, _)| *from == key) {
+            key = to.clone();
+            tls = true;
+        }
 
         if !self.entries.contains(&key) {
             return None;
@@ -264,10 +301,15 @@ impl Allowlist {
             .iter()
             .find(|(from, _)| *from == key)
             .map_or_else(
-                || target.clone(),
+                || Target {
+                    host: key.0.clone(),
+                    port: key.1,
+                    tls,
+                },
                 |(_, (onion, port))| Target {
                     host: onion.clone(),
                     port: *port,
+                    tls,
                 },
             );
 
@@ -488,6 +530,7 @@ where
     Ok(Target {
         host,
         port: u16::from_be_bytes(port),
+        tls: false,
     })
 }
 
@@ -551,7 +594,8 @@ mod tests {
             result.expect("рукопожатие"),
             Target {
                 host: "gasapp.example.org".to_owned(),
-                port: 443
+                port: 443,
+                tls: false,
             }
         );
         // Только выбор способа: ответ на запрос — после соединения.
@@ -684,6 +728,7 @@ mod tests {
         let target = |host: &str, port| Target {
             host: host.to_owned(),
             port,
+            tls: false,
         };
 
         assert!(list.permits(&target("gasapp.example.org", 443)));
@@ -705,6 +750,7 @@ mod tests {
         let target = |host: &str, port| Target {
             host: host.to_owned(),
             port,
+            tls: false,
         };
         let list = Allowlist::new([("gasapp.example.org", 443), ("10.0.2.2", 8443)])
             .via_onion("GasApp.Example.org", 443, ONION, 443)
@@ -763,12 +809,40 @@ mod tests {
 
     /// Вход для сайтов: любой публичный HTTPS, но не устройство и не
     /// локальная сеть.
+    /// TLS моста: адрес-фронт ведёт к onion-сервису сервера с `tls`, обычный
+    /// адрес сервера — туда же без него; фронт только к назначению из списка.
+    #[test]
+    fn the_tls_front_leads_to_the_server_with_bridge_tls() {
+        let target = |host: &str, port| Target {
+            host: host.to_owned(),
+            port,
+            tls: false,
+        };
+        let list = Allowlist::new([("gasapp.example.org", 443)])
+            .via_onion("gasapp.example.org", 443, ONION, 443)
+            .expect("onion")
+            .with_tls_front("api.gasapp.invalid", 80, "GasApp.Example.org", 443)
+            .expect("фронт");
+
+        let front = list.route(&target("API.gasapp.invalid", 80)).expect("фронт разрешён");
+        assert_eq!((front.host.as_str(), front.port, front.tls), (ONION, 443, true));
+        let direct = list.route(&target("gasapp.example.org", 443)).expect("сервер");
+        assert_eq!((direct.host.as_str(), direct.port, direct.tls), (ONION, 443, false));
+        assert!(list.route(&target("api.gasapp.invalid", 443)).is_none(), "другой порт");
+        assert!(list.route(&target("other.gasapp.invalid", 80)).is_none());
+
+        assert!(Allowlist::new([("gasapp.example.org", 443)])
+            .with_tls_front("api.gasapp.invalid", 80, "evil.example.org", 443)
+            .is_err());
+    }
+
     #[test]
     fn the_web_entry_reaches_only_public_https() {
         let web = Allowlist::web();
         let target = |host: &str, port: u16| Target {
             host: host.to_owned(),
             port,
+            tls: false,
         };
         for good in [
             "example.org",

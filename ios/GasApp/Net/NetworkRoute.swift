@@ -18,8 +18,11 @@ enum NetworkRoute: Equatable, Sendable {
     case direct
     /// SOCKS5-прокси, указанный человеком.
     case socks(host: String, port: UInt16)
-    /// Встроенный Tor: мост на 127.0.0.1 с логином на запуск.
-    case tor(port: UInt16, isolatedPort: UInt16, username: String, password: String)
+    /// Встроенный Tor: мост на 127.0.0.1 с логином на запуск. `front` —
+    /// адрес, по которому идти к серверу открытым HTTP через мост, а TLS с
+    /// пиннингом ведёт мост сам, заранее (`frontBase`); nil — TLS ведёт
+    /// платформа.
+    case tor(port: UInt16, isolatedPort: UInt16, username: String, password: String, front: String?)
     /// Выбран Tor, но он ещё не готов: сеть закрыта.
     case closed
 
@@ -61,13 +64,24 @@ enum NetworkRoute: Equatable, Sendable {
             return config
         case let .socks(host, port):
             return Self.apply(socks: host, port: port, credentials: nil, to: config)
-        case let .tor(port, isolatedPort, username, password):
+        case let .tor(port, isolatedPort, username, password, _):
             // 🔐 Анонимный запрос — через порт, где каждое соединение
             // получает свою цепочку: соседние анонимные запросы сервер
             // не свяжет между собой.
             return Self.apply(socks: "127.0.0.1", port: anonymous ? isolatedPort : port,
                               credentials: (username, password), to: config)
         }
+    }
+
+    /// Адрес сервера, если TLS до него ведёт мост встроенного Tor
+    /// (`http://api.gasapp.invalid:80`); nil — `https` сборки.
+    ///
+    /// 🔐 Открытый HTTP — только до моста на 127.0.0.1, через SOCKS5 с
+    /// паролем. Зона `.invalid` в DNS не существует: мимо моста такой адрес
+    /// никуда не ведёт, а не уходит открытым в интернет.
+    var frontBase: URL? {
+        guard case let .tor(_, _, _, _, front) = self, let front else { return nil }
+        return URL(string: front)
     }
 
     private static func apply(

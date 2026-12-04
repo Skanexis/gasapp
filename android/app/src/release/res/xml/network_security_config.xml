@@ -74,4 +74,17 @@
         </pin-set>
     </domain-config>
 
+    <!--
+      Мост встроенного Tor (ядро, `gasapp-tor/src/front.rs`): на маршруте
+      Tor приложение говорит с ним открытым HTTP через SOCKS5 на 127.0.0.1,
+      а TLS до сервера с теми же пинами ведёт мост — заранее, вместе с
+      потоком через Tor (отправка на круг быстрее).
+      🔐 Только этот адрес и без поддоменов. Зона `.invalid` в DNS не
+      существует (RFC 6761): мимо моста запрос на этот адрес никуда не
+      уйдёт, а не уйдёт открытым в интернет.
+    -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">api.gasapp.invalid</domain>
+    </domain-config>
+
 </network-security-config>

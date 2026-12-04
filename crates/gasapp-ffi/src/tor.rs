@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use gasapp_tor::moat::MoatError;
-use gasapp_tor::{Allowlist, EmbeddedTor, TorError, TorSettings, TorStatus};
+use gasapp_tor::{Allowlist, EmbeddedTor, FrontSettings, TorError, TorSettings, TorStatus};
 use gasapp_types::GasAppError;
 
 use crate::FfiError;
@@ -59,6 +59,15 @@ pub struct FfiTorSettings {
     /// TLS и пиннинг платформы — прежние (см. `Allowlist::via_onion`).
     /// 🔐 Задаётся сборкой приложения, не сервером.
     pub server_onion: Option<String>,
+    /// Пины TLS сервера — base64 от SHA-256 SPKI, как в конфиге сборки
+    /// (`GASAPP_PINS`). Два и больше — TLS до сервера ведёт мост
+    /// (`FfiTorStatus::front_host`), и он открывается заранее, вместе с
+    /// потоком: отправка через Tor — круг вместо двух. Пусто — TLS ведёт
+    /// платформа, как прежде.
+    pub pins: Vec<String>,
+    /// До какого времени (мс Unix) пины действуют; `None` — всегда. После
+    /// срока — только проверка цепочки, как у платформ.
+    pub pins_expire_millis: Option<i64>,
 }
 
 /// Состояние встроенного Tor.
@@ -84,6 +93,14 @@ pub struct FfiTorStatus {
     pub socks_username: String,
     /// Пароль SOCKS5 моста.
     pub socks_password: String,
+    /// Адрес, по которому платформа говорит с сервером через мост открытым
+    /// HTTP (`http://адрес:порт`, через тот же SOCKS5): TLS до сервера с
+    /// пиннингом ведёт мост. Пусто — TLS ведёт платформа (`https`).
+    ///
+    /// 🔐 Адрес — в зоне `.invalid`: мимо моста он никуда не ведёт.
+    pub front_host: String,
+    /// Порт [`FfiTorStatus::front_host`]; 0 — нет.
+    pub front_port: u16,
 }
 
 impl FfiTorStatus {
@@ -97,6 +114,8 @@ impl FfiTorStatus {
         bridges: false,
         socks_username: String::new(),
         socks_password: String::new(),
+        front_host: String::new(),
+        front_port: 0,
     };
 
     fn of(tor: &EmbeddedTor) -> Self {
@@ -115,6 +134,8 @@ impl FfiTorStatus {
             bridges: !tor.bridges().is_empty(),
             socks_username: tor.socks_credentials().0.to_owned(),
             socks_password: tor.socks_credentials().1.to_owned(),
+            front_host: tor.tls_front().map(|(host, _)| host.to_owned()).unwrap_or_default(),
+            front_port: tor.tls_front().map_or(0, |(_, port)| port),
         }
     }
 }
@@ -156,6 +177,9 @@ pub fn start_embedded_tor(settings: FfiTorSettings) -> Result<u16, FfiError> {
             .map_err(|_| FfiError::InvalidArgument)?;
     }
 
+    // TLS моста — только с полным набором пинов; иначе TLS ведёт платформа.
+    let front = front_settings(&settings);
+
     // 🔐 Та же проверка, что при сохранении: отпечаток обязателен,
     // транспорт — только поддерживаемый.
     let bridges = settings
@@ -186,6 +210,7 @@ pub fn start_embedded_tor(settings: FfiTorSettings) -> Result<u16, FfiError> {
             bridges,
             transports: Vec::new(),
             allow_private_bridges: false,
+            front,
         })
         .map_err(|error| match error {
             TorError::NoDestinations => FfiError::InvalidArgument,
@@ -277,6 +302,35 @@ pub fn embedded_tor_status() -> FfiTorStatus {
         .unwrap_or(FfiTorStatus::STOPPED)
 }
 
+/// Настройки TLS моста из пинов сборки; `None` — пинов меньше двух или
+/// хоть один не разобрался: тогда TLS ведёт платформа со своими пинами.
+fn front_settings(settings: &FfiTorSettings) -> Option<FrontSettings> {
+    use base64::Engine as _;
+    let pins = settings
+        .pins
+        .iter()
+        .map(|pin| pin.trim())
+        .filter(|pin| !pin.is_empty())
+        .map(|pin| {
+            base64::engine::general_purpose::STANDARD
+                .decode(pin)
+                .ok()
+                .and_then(|raw| <[u8; 32]>::try_from(raw).ok())
+        })
+        .collect::<Option<Vec<_>>>()?;
+    if pins.len() < 2 {
+        return None;
+    }
+    Some(FrontSettings {
+        server_name: settings.server_host.trim().to_owned(),
+        server_port: settings.server_port,
+        pins,
+        pins_expire: settings
+            .pins_expire_millis
+            .map(|millis| u64::try_from(millis.max(0) / 1000).unwrap_or(0)),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,7 +344,33 @@ mod tests {
             server_port: port,
             bridges: Vec::new(),
             server_onion: None,
+            pins: Vec::new(),
+            pins_expire_millis: None,
         }
+    }
+
+    /// Пины: два и больше разобранных — TLS моста; меньше либо негодный —
+    /// TLS ведёт платформа.
+    #[test]
+    fn front_needs_two_valid_pins() {
+        let dir = std::env::temp_dir();
+        let mut with = settings(&dir, "gasapp.example.org", 443);
+        with.pins = vec![
+            "MBTjAAasPRzKnp6gIy6c03Yf0VKluvRmF2pfpjwKHpo=".to_owned(),
+            "s/tdAOmUzd8syaTuqfgGvFcn6DzA5Cmb+Vby1ST+U3Y=".to_owned(),
+        ];
+        with.pins_expire_millis = Some(1_900_000_000_000);
+        let front = front_settings(&with).expect("TLS моста");
+        assert_eq!(front.pins.len(), 2);
+        assert_eq!(front.pins_expire, Some(1_900_000_000));
+
+        let mut one = with.clone();
+        one.pins.truncate(1);
+        assert!(front_settings(&one).is_none());
+
+        let mut broken = with;
+        broken.pins.push("не base64".to_owned());
+        assert!(front_settings(&broken).is_none());
     }
 
     /// 🔐 Без назначения мост не запускается.

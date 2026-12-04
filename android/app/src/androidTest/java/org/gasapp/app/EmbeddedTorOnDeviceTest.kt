@@ -54,6 +54,8 @@ class EmbeddedTorOnDeviceTest {
                 serverPort = PORT.toUShort(),
                 bridges = emptyList(),
                 serverOnion = null,
+                pins = emptyList(),
+                pinsExpireMillis = null,
             ),
         ).toInt()
         EmbeddedTor.installAuthenticator()

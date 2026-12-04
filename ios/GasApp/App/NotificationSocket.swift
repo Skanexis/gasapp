@@ -101,13 +101,15 @@ final class NotificationSocket {
     /// Одно соединение — до обрыва. `true` — оно открылось (сервер ответил
     /// на пинг), тогда следующая попытка — сразу.
     private func session() async -> Bool {
+        let route = NetworkRoute.current
         guard let server = AppConfig.serverURL,
               let device = CoreStore.shared.deviceId,
               let messenger = try? CoreStore.shared.current(),
-              let config = NetworkRoute.current.configuration(anonymous: false),
-              var components = URLComponents(url: server, resolvingAgainstBaseURL: false)
+              let config = route.configuration(anonymous: false),
+              // TLS моста встроенного Tor — ws до моста, TLS ведёт он.
+              var components = URLComponents(url: route.frontBase ?? server, resolvingAgainstBaseURL: false)
         else { return false }
-        components.scheme = server.scheme == "https" ? "wss" : "ws"
+        components.scheme = components.scheme == "https" ? "wss" : "ws"
         components.path = "/v1/ws/\(device)"
         guard let url = components.url else { return false }
 

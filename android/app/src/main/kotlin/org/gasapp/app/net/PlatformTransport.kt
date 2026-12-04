@@ -158,7 +158,9 @@ class PlatformTransport(private val baseUrl: String) : HttpTransport {
 
     @Throws(IOException::class)
     private fun openConnection(method: String, path: String, anonymous: Boolean): HttpURLConnection {
-        val url = URL("$baseUrl$path")
+        // Через встроенный Tor с TLS моста — открытым HTTP до моста (он
+        // ведёт TLS с пиннингом сам, заранее); иначе — https сборки.
+        val url = URL("${NetworkProxy.frontBase() ?: baseUrl}$path")
 
         // 🔐 Прокси передаётся явно: `openConnection()` без аргумента
         // спросил бы системный ProxySelector и при недоступном прокси
