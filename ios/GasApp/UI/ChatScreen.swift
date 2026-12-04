@@ -1158,7 +1158,7 @@ struct ChatScreen: View {
             let queued = try? await Background.run {
                 try messenger.queueMessage(peerUsername: peer, text: text, replyTo: reply, nowMillis: now)
             }
-            if let queued, let id = queued {
+            if let id = queued {
                 let startsDay = messages.last.map {
                     !Calendar.current.isDate(Self.date(of: $0), inSameDayAs: Date(timeIntervalSince1970: TimeInterval(now) / 1000))
                 } ?? true
