@@ -57,6 +57,56 @@ object AttachmentPrep {
     fun prepare(bytes: ByteArray): ByteArray = if (isHeif(bytes)) toJpeg(bytes) else bytes
 
     /**
+     * Снимок, отправляемый **фотографией** (не файлом): не больше
+     * [PHOTO_SIDE] по длинной стороне, JPEG [PHOTO_QUALITY] — как у
+     * Telegram и WhatsApp.
+     *
+     * Через Tor размер — это время: снимок камеры в 3–8 МБ шёл десятки
+     * секунд, ужатый (300–500 КБ) — секунды. Маленький снимок
+     * (≤ [PHOTO_SIDE] и ≤ [PHOTO_KEEP_BYTES]), PNG (прозрачность) и
+     * анимация уходят как есть; HEIC/AVIF — в JPEG всегда ([prepare]).
+     * Файлом картинка уходит без пересжатия — для этого есть «Файл».
+     *
+     * 🔐 Пересобранный JPEG — без метаданных исходника (место, камера):
+     * ядро чистит их и так, а здесь их и не остаётся.
+     */
+    fun preparePhoto(bytes: ByteArray): ByteArray {
+        val heif = isHeif(bytes)
+        if (!heif && !isJpeg(bytes)) return bytes
+
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val longest = maxOf(bounds.outWidth, bounds.outHeight)
+        if (!heif && longest in 1..PHOTO_SIDE && bytes.size <= PHOTO_KEEP_BYTES) return bytes
+
+        val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            // Уменьшение — при декодировании: быстрее и без полноразмерного
+            // Bitmap в памяти. Поворот по EXIF ImageDecoder применяет сам.
+            val width = info.size.width
+            val height = info.size.height
+            val side = maxOf(width, height)
+            if (side > PHOTO_SIDE) {
+                val scale = PHOTO_SIDE.toDouble() / side
+                decoder.setTargetSize(
+                    (width * scale).toInt().coerceAtLeast(1),
+                    (height * scale).toInt().coerceAtLeast(1),
+                )
+            }
+        }
+
+        return ByteArrayOutputStream().use { out ->
+            bitmap.compress(Bitmap.CompressFormat.JPEG, PHOTO_QUALITY, out)
+            bitmap.recycle()
+            out.toByteArray()
+        }.takeIf { it.size < bytes.size || heif } ?: bytes
+    }
+
+    /** JPEG по сигнатуре `FF D8 FF`. */
+    private fun isJpeg(bytes: ByteArray): Boolean =
+        bytes.size >= 3 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte()
+
+    /**
      * 🔐 Очистится ли файл с таким MIME сам — без вопроса человеку.
      *
      * Ядро (`gasapp_media::scrub`) чистит только JPEG, PNG, WebP, GIF,
@@ -135,4 +185,13 @@ object AttachmentPrep {
     private val HEIF_BRANDS = setOf("heic", "heix", "hevc", "heim", "heis", "hevm", "mif1", "msf1", "avif")
 
     private const val JPEG_QUALITY = 92
+
+    /** Длинная сторона фотографии при отправке ([preparePhoto]). */
+    private const val PHOTO_SIDE = 1920
+
+    /** Качество JPEG фотографии при отправке. */
+    private const val PHOTO_QUALITY = 80
+
+    /** Снимок не больше этого (и не больше [PHOTO_SIDE]) уходит как есть. */
+    private const val PHOTO_KEEP_BYTES = 1024 * 1024
 }

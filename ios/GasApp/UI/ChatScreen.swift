@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+import ImageIO
 import PhotosUI
 import SwiftUI
 import UIKit
@@ -910,18 +911,27 @@ struct ChatScreen: View {
         sendUpload(PendingUpload(kind: .voice, data: audio, name: "voice.m4a", duration: duration, waveform: waveform))
     }
 
-    /// Снимок без метаданных и не больше 2560 точек по длинной стороне.
+    /// Снимок для отправки фотографией: без метаданных, не больше 1920
+    /// точек по длинной стороне, JPEG 0,8 — как у Telegram и WhatsApp.
+    ///
+    /// Через Tor размер — это время: прежние 2560 точек и 0,85 давали
+    /// 0,6–1,2 МБ, теперь 300–500 КБ. Уменьшение — сразу при чтении
+    /// (ImageIO, миниатюра с поворотом по EXIF): без полноразмерной
+    /// картинки в памяти и в разы быстрее перерисовки. 🔐 Миниатюра
+    /// метаданных исходника (место, камера) не несёт.
     nonisolated static func strippedJPEG(_ data: Data) -> Data? {
-        guard let image = UIImage(data: data) else { return nil }
-        let longest = max(image.size.width, image.size.height)
-        let scale = longest > 2560 ? 2560 / longest : 1
-        let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        let redrawn = UIGraphicsImageRenderer(size: size, format: format).image { _ in
-            image.draw(in: CGRect(origin: .zero, size: size))
+        let maxSide = 1920
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxSide,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return nil
         }
-        return redrawn.jpegData(compressionQuality: 0.85)
+        return UIImage(cgImage: image).jpegData(compressionQuality: 0.8)
     }
 
     // MARK: - Ядро

@@ -709,7 +709,13 @@ class ChannelActivity : AppCompatActivity() {
                     if (raw.size > limit) return@runCatching TOO_LARGE
 
                     // HEIC/AVIF — в JPEG: их метаданные ядро вырезать не может.
-                    val bytes = AttachmentPrep.prepare(raw)
+                    val bytes = if (kind == FfiAttachmentKind.IMAGE) {
+                        // Фотографией — ужатой, как в Telegram и WhatsApp: через
+                        // Tor размер — это время.
+                        AttachmentPrep.preparePhoto(raw)
+                    } else {
+                        AttachmentPrep.prepare(raw)
+                    }
                     if (bytes.size > limit) return@runCatching TOO_LARGE
 
                     FfiAttachmentFile(

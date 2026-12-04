@@ -228,8 +228,47 @@ pub fn hash(challenge: &[u8], nonce: u64) -> [u8; 32] {
 /// попыток: это признак завышенной сложности, а не невезения.
 #[must_use]
 pub fn solve(challenge: &[u8], difficulty: u32) -> Option<u64> {
-    (0..MAX_ATTEMPTS).find(|&nonce| leading_zero_bits(&hash(challenge, nonce)) >= difficulty)
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(MAX_THREADS);
+    let threads = u64::try_from(threads).unwrap_or(1);
+    if threads <= 1 || difficulty < PARALLEL_FROM {
+        return (0..MAX_ATTEMPTS)
+            .find(|&nonce| leading_zero_bits(&hash(challenge, nonce)) >= difficulty);
+    }
+
+    // Все ядра: поток `k` проверяет k, k + n, k + 2n… и останавливается,
+    // как только известно решение меньше его текущей попытки. Так находится
+    // то же наименьшее решение, что и по порядку, — но в разы быстрее:
+    // стомегабайтный файл (23 бита) — секунды на одном ядре перед загрузкой.
+    let found = std::sync::atomic::AtomicU64::new(u64::MAX);
+    std::thread::scope(|scope| {
+        for start in 0..threads {
+            let found = &found;
+            scope.spawn(move || {
+                let mut nonce = start;
+                while nonce < MAX_ATTEMPTS
+                    && nonce < found.load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    if leading_zero_bits(&hash(challenge, nonce)) >= difficulty {
+                        found.fetch_min(nonce, std::sync::atomic::Ordering::Relaxed);
+                        break;
+                    }
+                    nonce = nonce.saturating_add(threads);
+                }
+            });
+        }
+    });
+    let nonce = found.into_inner();
+    (nonce != u64::MAX).then_some(nonce)
 }
+
+/// С какой сложности подбор идёт на всех ядрах: ниже — доли миллисекунды,
+/// и потоки стоили бы дороже самой работы.
+const PARALLEL_FROM: u32 = 14;
+
+/// Больше потоков подбора не нужно: телефон греется, а выигрыш мал.
+const MAX_THREADS: usize = 8;
 
 /// Считает старшие нулевые биты.
 fn leading_zero_bits(bytes: &[u8]) -> u32 {
@@ -251,6 +290,17 @@ fn leading_zero_bits(bytes: &[u8]) -> u32 {
 
 #[cfg(test)]
 mod tests {
+
+    /// 🔐 Подбор на всех ядрах находит то же наименьшее решение, что и по
+    /// порядку: сервер и тесты видят одно и то же.
+    #[test]
+    fn parallel_solve_finds_the_smallest_nonce() {
+        let challenge = upload_challenge(b"parallel");
+        let sequential = (0..MAX_ATTEMPTS)
+            .find(|&nonce| leading_zero_bits(&hash(&challenge, nonce)) >= 16)
+            .expect("решение");
+        assert_eq!(solve(&challenge, 16), Some(sequential));
+    }
 
     /// Эталон посчитан независимой реализацией (Python, hashlib);
     /// тот же вектор проверяет сервер.

@@ -721,7 +721,13 @@ class ChatActivity : AppCompatActivity() {
 
                     // HEIC/AVIF — в JPEG: их метаданные ядро вырезать не может
                     // и отвергает такие файлы (см. AttachmentPrep).
-                    val bytes = AttachmentPrep.prepare(raw)
+                    val bytes = if (kind == FfiAttachmentKind.IMAGE) {
+                        // Фотографией — ужатой, как в Telegram и WhatsApp: через
+                        // Tor размер — это время.
+                        AttachmentPrep.preparePhoto(raw)
+                    } else {
+                        AttachmentPrep.prepare(raw)
+                    }
 
                     if (bytes.size > MAX_ATTACHMENT_BYTES) {
                         return@runCatching AttachOutcome.TooLarge
