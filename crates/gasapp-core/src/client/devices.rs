@@ -224,6 +224,10 @@ impl<T: Transport> Client<T> {
     /// доставлено хотя бы одному устройству: недоступное устройство не
     /// должно лишать сообщения остальные.
     ///
+    /// ⚡ Конверты всем устройствам запечатываются заранее и уходят
+    /// одновременно (`send_sealed_all`): собеседнику с телефоном и
+    /// компьютером сообщение уходит за один круг до сервера, а не за два.
+    ///
     /// # Errors
     ///
     /// Первая ошибка, если не доставлено ни одному.
@@ -237,7 +241,6 @@ impl<T: Transport> Client<T> {
         now: Timestamp,
         rng: &mut R,
     ) -> Result<()> {
-        let mut delivered = 0usize;
         let mut first_error = None;
         // Свои устройства ключ доступа аккаунта уже знают.
         let shared = *account == self.own_account(identity)?
@@ -245,9 +248,10 @@ impl<T: Transport> Client<T> {
                 .storage
                 .access_key_shared_with(&peer_account(account))?;
 
+        let mut ready = Vec::with_capacity(targets.len());
         for target in targets {
             let session_id = session::device_session_id(chat_id, account, &target.identity);
-            let outcome = (|| {
+            let sealed = (|| {
                 let existing = self.storage.load_session(&session_id)?;
                 let state = match existing {
                     Some(state) if shared => state,
@@ -272,9 +276,28 @@ impl<T: Transport> Client<T> {
                 // Сессия сохраняется до отправки: см. порядок операций.
                 self.storage
                     .save_session(&session_id, &outgoing.session, now)?;
-                self.deliver(identity, account, target, &outgoing.envelope, now, rng)
+                self.seal_for(identity, account, target, &outgoing.envelope, now, rng)
             })();
-            match outcome {
+            match sealed {
+                Ok(request) => ready.push(request),
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
+            }
+        }
+
+        // Состояние сессий к этому моменту сохранено: на время запросов
+        // платформа может уступить замок ядра (`client::yielding`).
+        let outcomes = if ready.is_empty() {
+            Vec::new()
+        } else {
+            let _delivering = super::yielding::Delivering::start();
+            self.api.send_sealed_all(&ready)
+        };
+
+        let mut delivered = 0usize;
+        for outcome in outcomes {
+            match self.delivered(account, outcome, now) {
                 Ok(()) => delivered = delivered.saturating_add(1),
                 Err(error) => {
                     first_error.get_or_insert(error);

@@ -346,6 +346,35 @@ impl<T: Transport> Client<T> {
         now: Timestamp,
         rng: &mut R,
     ) -> Result<()> {
+        let request = self.seal_for(identity, account, target, envelope, now, rng)?;
+
+        // Состояние сессии к этому моменту сохранено: на время запроса
+        // платформа может уступить замок ядра (`client::yielding`) — приём
+        // не ждёт, пока конверт идёт через Tor.
+        let outcome = {
+            let _delivering = super::yielding::Delivering::start();
+            self.api.send_sealed(&request)
+        };
+
+        self.delivered(account, outcome, now)
+    }
+
+    /// Запечатывает конверт устройству `target` — запрос, готовый уйти
+    /// ([`Client::deliver`], [`Client::send_to_devices`]).
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Crypto`] — запечатать или решить proof-of-work не вышло.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn seal_for<R: RngCore + CryptoRng>(
+        &self,
+        identity: &IdentityKeyPair,
+        account: &PublicKeyBytes,
+        target: &super::devices::Target,
+        envelope: &[u8],
+        now: Timestamp,
+        rng: &mut R,
+    ) -> Result<SealedSendRequest> {
         let peer = peer_account(account);
         let peer_device = target.device_id.as_str();
 
@@ -376,23 +405,32 @@ impl<T: Transport> Client<T> {
             ),
         };
 
-        // Состояние сессии к этому моменту сохранено: на время запроса
-        // платформа может уступить замок ядра (`client::yielding`) — приём
-        // не ждёт, пока конверт идёт через Tor.
-        let outcome = {
-            let _delivering = super::yielding::Delivering::start();
-            self.api.send_sealed(&SealedSendRequest {
-                destination_device_id: peer_device.to_owned(),
-                sealed: hex(&sealed),
-                access_key: access_key.map(|key| hex(&key)),
-                pow_nonce,
-            })
-        };
+        Ok(SealedSendRequest {
+            destination_device_id: peer_device.to_owned(),
+            sealed: hex(&sealed),
+            access_key: access_key.map(|key| hex(&key)),
+            pow_nonce,
+        })
+    }
 
+    /// Итог отправки конверта аккаунту `account`: отвергнутый ключ
+    /// доступа забывается — следующая отправка пойдёт с proof-of-work.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::InvalidSignature`] — сервер отверг ключ доступа;
+    /// прочие — как у отправки.
+    pub(super) fn delivered(
+        &self,
+        account: &PublicKeyBytes,
+        outcome: Result<String>,
+        now: Timestamp,
+    ) -> Result<()> {
         match outcome {
             Ok(_) => Ok(()),
             Err(GasAppError::InvalidSignature) => {
-                self.storage.forget_contact_access_key(&peer)?;
+                self.storage
+                    .forget_contact_access_key(&peer_account(account))?;
                 self.storage
                     .log_security_event("sealed_sender_access_rejected", None, now)?;
 

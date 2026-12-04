@@ -3032,7 +3032,12 @@ impl<T: Transport> Client<T> {
         // чтобы не ломать интерфейс FFI.
         let _ = (device_id, now);
 
-        let payload = self.api.download_attachment(&descriptor.location)?;
+        // Длина блоба следует из размера файла: большой качается частями,
+        // одновременно, каждая часть своей цепочкой Tor.
+        let payload = self.api.download_attachment_sized(
+            &descriptor.location,
+            expected_payload_len(descriptor.size)?,
+        )?;
 
         open_file(descriptor, &payload)
     }

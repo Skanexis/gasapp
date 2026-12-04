@@ -172,6 +172,35 @@ impl Transport for ForeignTransport {
         }
         self.execute_now(request)
     }
+
+    /// Одновременно, каждый запрос — в своём потоке: платформенный HTTP
+    /// (`HttpURLConnection`, `URLSession`) блокирует поток на время
+    /// запроса, а через Tor анонимные запросы идут разными цепочками,
+    /// и N запросов занимают один круг до сервера вместо N.
+    fn execute_all(&self, requests: &[HttpRequest]) -> Vec<gasapp_types::Result<HttpResponse>> {
+        if requests.len() < 2 {
+            return requests
+                .iter()
+                .map(|request| self.execute(request))
+                .collect();
+        }
+        let run = || {
+            std::thread::scope(|scope| {
+                let running: Vec<_> = requests
+                    .iter()
+                    .map(|request| scope.spawn(move || self.execute_now(request)))
+                    .collect();
+                running
+                    .into_iter()
+                    .map(|handle| handle.join().unwrap_or(Err(GasAppError::Network)))
+                    .collect()
+            })
+        };
+        if gasapp_core::client::network_may_yield() {
+            return self.lock.yield_during(run);
+        }
+        run()
+    }
 }
 
 impl ForeignTransport {
