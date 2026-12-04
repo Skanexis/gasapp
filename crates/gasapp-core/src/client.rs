@@ -315,6 +315,12 @@ const PREFETCH_TTL_MILLIS: i64 = 20_000;
 /// сообщение в пути.
 const PREFETCH_QUEUE: usize = 3;
 
+/// Сколько отправка ждёт discovery, уже запрошенного заранее и ещё не
+/// пришедшего ([`Client::ensure_discovery`]), — считая от начала того
+/// запроса. Здоровый круг через Tor — секунда-две; дольше — цепочка,
+/// скорее всего, встала, и отправка спрашивает сама.
+const PREFETCH_JOIN: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Годен ли заранее запрошенный ответ ([`PREFETCH_TTL_MILLIS`]).
 fn prefetch_fresh(at: Timestamp, now: Timestamp) -> bool {
     (0..=PREFETCH_TTL_MILLIS).contains(&now.as_millis().saturating_sub(at.as_millis()))
@@ -351,6 +357,12 @@ pub struct Client<T: Transport> {
     /// ([`Client::prefetch_discovery`]): каждый берётся одним сообщением,
     /// по порядку, и не старше [`PREFETCH_TTL_MILLIS`].
     prefetched: Mutex<HashMap<String, std::collections::VecDeque<(DiscoveryResponse, Timestamp)>>>,
+    /// Заранее запрошенные discovery, ещё не вернувшиеся: имя → когда
+    /// начаты. Отправка дожидается идущего, а не спрашивает второй раз
+    /// ([`Client::ensure_discovery`]).
+    prefetching: Mutex<HashMap<String, Vec<std::time::Instant>>>,
+    /// Будит ждущих идущий discovery (`prefetching`): запрос вернулся.
+    prefetch_done: std::sync::Condvar,
     /// Подтверждения приёма, отложенные до показа сообщений
     /// ([`Client::receive_messages_deferred`]).
     deferred_acks: Mutex<Vec<String>>,
@@ -430,6 +442,8 @@ impl<T: Transport> Client<T> {
             vault: Mutex::new(VaultGuard::new(Timestamp::from_millis(0))),
             discovered: Mutex::new(HashMap::new()),
             prefetched: Mutex::new(HashMap::new()),
+            prefetching: Mutex::new(HashMap::new()),
+            prefetch_done: std::sync::Condvar::new(),
             deferred_acks: Mutex::new(Vec::new()),
             post_send: Mutex::new(Vec::new()),
             pending_deliveries: Mutex::new(HashMap::new()),
@@ -577,19 +591,101 @@ impl<T: Transport> Client<T> {
     /// спросит сама).
     pub fn prefetch_discovery(&self, peer_username: &str, now: Timestamp) -> Result<()> {
         let name = canonical_username(peer_username)?;
-        let found = self.api.discover(&name)?;
-        if let Ok(mut cache) = self.discovered.lock() {
-            cache.insert(name.clone(), (found.clone(), now));
+        let started = std::time::Instant::now();
+        if let Ok(mut flying) = self.prefetching.lock() {
+            flying.entry(name.clone()).or_default().push(started);
         }
-        if let Ok(mut cache) = self.prefetched.lock() {
-            let queue = cache.entry(name).or_default();
-            queue.retain(|(_, at)| prefetch_fresh(*at, now));
-            while queue.len() >= PREFETCH_QUEUE {
-                queue.pop_front();
+        let found = self.api.discover(&name);
+        if let Ok(found) = &found {
+            if let Ok(mut cache) = self.discovered.lock() {
+                cache.insert(name.clone(), (found.clone(), now));
             }
-            queue.push_back((found, now));
+            if let Ok(mut cache) = self.prefetched.lock() {
+                let queue = cache.entry(name.clone()).or_default();
+                queue.retain(|(_, at)| prefetch_fresh(*at, now));
+                while queue.len() >= PREFETCH_QUEUE {
+                    queue.pop_front();
+                }
+                queue.push_back((found.clone(), now));
+            }
         }
-        Ok(())
+        // Вернулся — и с ответом, и без: ждущие решают сами
+        // ([`Client::ensure_discovery`]).
+        if let Ok(mut flying) = self.prefetching.lock() {
+            if let Some(list) = flying.get_mut(&name) {
+                if let Some(at) = list.iter().position(|at| *at == started) {
+                    list.swap_remove(at);
+                }
+                if list.is_empty() {
+                    flying.remove(&name);
+                }
+            }
+        }
+        self.prefetch_done.notify_all();
+        found.map(|_| ())
+    }
+
+    /// Идёт ли сейчас заранее запрошенный discovery этого собеседника:
+    /// второй такой же не нужен — отправка возьмёт этот.
+    #[must_use]
+    pub fn prefetch_in_flight(&self, peer_username: &str) -> bool {
+        let Ok(name) = canonical_username(peer_username) else {
+            return false;
+        };
+        self.prefetching
+            .lock()
+            .is_ok_and(|flying| flying.contains_key(&name))
+    }
+
+    /// Discovery для ближайшей отправки этому собеседнику — вне замка
+    /// ядра, перед ней. Готовый заранее есть — ничего. Запрошенный заранее
+    /// ещё в пути (человек начал печатать и отправил раньше, чем пришёл
+    /// ответ) — дождаться его, не дольше [`PREFETCH_JOIN`] от его начала:
+    /// свой запрос через Tor с нуля пришёл бы позже. Иначе — свой.
+    ///
+    /// 🔐 Ничего не ослабляет: дождавшийся ответ — тот же одноразовый
+    /// заранее запрошенный, и отправка проверяет его как свежий.
+    ///
+    /// # Errors
+    ///
+    /// Как у [`Client::prefetch_discovery`] (не страшно: отправка спросит
+    /// сама).
+    pub fn ensure_discovery(&self, peer_username: &str, now: Timestamp) -> Result<()> {
+        let name = canonical_username(peer_username)?;
+        if self.prefetched_count(&name, now) > 0 || self.join_prefetch(&name, now) {
+            return Ok(());
+        }
+        self.prefetch_discovery(&name, now)
+    }
+
+    /// Ждёт идущий discovery собеседника ([`Client::ensure_discovery`]):
+    /// `true` — готовый ответ есть; `false` — в пути ничего, все вернулись
+    /// без ответа или ждать дольше [`PREFETCH_JOIN`] от начала самого
+    /// свежего запроса.
+    fn join_prefetch(&self, name: &str, now: Timestamp) -> bool {
+        let Ok(mut flying) = self.prefetching.lock() else {
+            return false;
+        };
+        loop {
+            if self.prefetched_count(name, now) > 0 {
+                return true;
+            }
+            let Some(deadline) = flying
+                .get(name)
+                .and_then(|started| started.iter().max())
+                .and_then(|started| started.checked_add(PREFETCH_JOIN))
+            else {
+                return false;
+            };
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            match self.prefetch_done.wait_timeout(flying, left) {
+                Ok((guard, _)) => flying = guard,
+                Err(_) => return false,
+            }
+        }
     }
 
     /// Просит сервер прислать на почту код подтверждения — первый шаг
@@ -5080,5 +5176,129 @@ impl gasapp_net::auth::RequestSigner for DeviceSigner<'_> {
         let private = gasapp_types::PrivateKeyBytes::new(*self.identity.private().expose_secret());
 
         Ok(gasapp_protocol::xeddsa::montgomery::sign(&private, message)?.to_vec())
+    }
+}
+
+#[cfg(test)]
+mod prefetch_tests {
+    use super::*;
+    use gasapp_net::client::{HttpRequest, HttpResponse};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Condvar;
+
+    /// Discovery, который отвечает, только когда его отпустят: первый
+    /// ответ — `first`, остальные — сразу и успешно.
+    struct Gate {
+        open: Mutex<bool>,
+        opened: Condvar,
+        calls: AtomicUsize,
+        first_fails: bool,
+    }
+
+    impl Gate {
+        fn new(first_fails: bool) -> Self {
+            Self {
+                open: Mutex::new(false),
+                opened: Condvar::new(),
+                calls: AtomicUsize::new(0),
+                first_fails,
+            }
+        }
+
+        fn release(&self) {
+            *self.open.lock().expect("замок") = true;
+            self.opened.notify_all();
+        }
+    }
+
+    impl Transport for &Gate {
+        fn execute(&self, request: &HttpRequest) -> Result<HttpResponse> {
+            assert!(request.path.starts_with("/v1/discovery/username/"));
+            let call = self.calls.fetch_add(1, Ordering::SeqCst);
+            if call == 0 {
+                let mut open = self.open.lock().expect("замок");
+                while !*open {
+                    open = self.opened.wait(open).expect("замок");
+                }
+                if self.first_fails {
+                    return Err(GasAppError::Network);
+                }
+            }
+            Ok(HttpResponse {
+                status: 200,
+                body: r#"{"account_id":"a","identity_key":"00"}"#.to_owned(),
+                binary_body: Vec::new(),
+            })
+        }
+    }
+
+    fn storage() -> (Storage, tempfile::TempDir) {
+        let directory = tempfile::tempdir().expect("каталог");
+        let path = directory
+            .path()
+            .join("gasapp.db")
+            .to_string_lossy()
+            .into_owned();
+        (Storage::new(&path, &[0x5Au8; 32]).expect("база"), directory)
+    }
+
+    fn now() -> Timestamp {
+        Timestamp::from_millis(1_760_000_000_000)
+    }
+
+    /// Отправка, начатая, пока заранее запрошенный discovery в пути, ждёт
+    /// его и не спрашивает второй раз.
+    #[test]
+    fn a_send_joins_the_discovery_already_in_flight() {
+        let gate = Gate::new(false);
+        let (storage, _dir) = storage();
+        let client = Client::new(&gate, storage);
+        std::thread::scope(|scope| {
+            let early = scope.spawn(|| client.prefetch_discovery("bob", now()));
+            while !client.prefetch_in_flight("bob") {
+                std::thread::yield_now();
+            }
+            let send = scope.spawn(|| client.ensure_discovery("bob", now()));
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            gate.release();
+            early.join().expect("поток").expect("заранее");
+            send.join().expect("поток").expect("дождался");
+        });
+        assert_eq!(gate.calls.load(Ordering::SeqCst), 1, "второго запроса нет");
+        assert_eq!(client.prefetched_count("bob", now()), 1);
+        assert!(!client.prefetch_in_flight("bob"));
+    }
+
+    /// Запрошенный заранее вернулся без ответа — отправка спрашивает сама.
+    #[test]
+    fn a_failed_discovery_in_flight_leaves_the_send_its_own() {
+        let gate = Gate::new(true);
+        let (storage, _dir) = storage();
+        let client = Client::new(&gate, storage);
+        std::thread::scope(|scope| {
+            let early = scope.spawn(|| client.prefetch_discovery("bob", now()));
+            while !client.prefetch_in_flight("bob") {
+                std::thread::yield_now();
+            }
+            let send = scope.spawn(|| client.ensure_discovery("bob", now()));
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            gate.release();
+            assert!(early.join().expect("поток").is_err());
+            send.join().expect("поток").expect("свой");
+        });
+        assert_eq!(gate.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(client.prefetched_count("bob", now()), 1);
+    }
+
+    /// Готовый заранее — без запроса; в пути ничего — свой.
+    #[test]
+    fn ensure_discovery_asks_only_when_nothing_is_ready() {
+        let gate = Gate::new(false);
+        gate.release();
+        let (storage, _dir) = storage();
+        let client = Client::new(&gate, storage);
+        client.ensure_discovery("bob", now()).expect("свой");
+        client.ensure_discovery("@Bob", now()).expect("готовый");
+        assert_eq!(gate.calls.load(Ordering::SeqCst), 1);
     }
 }

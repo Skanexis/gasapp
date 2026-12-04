@@ -618,9 +618,9 @@ impl Messenger {
             // Discovery — вне замка ядра: под замком серия — один круг
             // через Tor на всё накопленное (`flush_outbox_peer`). Пока она
             // в пути, написанное следом копится и уходит следующим кругом.
-            if !self.client.has_prefetched(peer, now) {
-                let _ = guard(|| self.client.prefetch_discovery(peer, now));
-            }
+            // Запрошенный заранее ещё в пути (начали печатать, отправили
+            // раньше ответа) — дождаться его, а не спрашивать с нуля.
+            let _ = guard(|| self.client.ensure_discovery(peer, now));
             // Очередь длиннее серии: discovery следующей — пока эта в пути,
             // а не после неё. 🔐 Каждый ответ — одной серии (`prefetched`).
             let next_needs_discovery = usize::try_from(waiting)
@@ -686,9 +686,7 @@ impl Messenger {
     /// видимого (реакция, правка, удаление, закреп): сетевой запрос не
     /// держит ядро. Отправка возьмёт его один раз (`discover_for_message`).
     fn prefetch_unlocked(&self, peer_username: &str, now: Timestamp) {
-        if !self.client.has_prefetched(peer_username, now) {
-            let _ = guard(|| self.client.prefetch_discovery(peer_username, now));
-        }
+        let _ = guard(|| self.client.ensure_discovery(peer_username, now));
     }
 
     pub(crate) fn reader(&self) -> Result<std::sync::MutexGuard<'_, Client<Offline>>, FfiError> {
@@ -839,9 +837,7 @@ impl Messenger {
     ) -> Result<String, FfiError> {
         let target = parse_message_id(&reply_to)?;
         let now = Timestamp::from_millis(now_millis);
-        if !self.client.has_prefetched(&peer_username, now) {
-            let _ = guard(|| self.client.prefetch_discovery(&peer_username, now));
-        }
+        let _ = guard(|| self.client.ensure_discovery(&peer_username, now));
         let client = self.client_for_send()?;
         let _yield = gasapp_core::client::YieldAllowed::start();
         let message_id = guard(|| {
@@ -866,9 +862,7 @@ impl Messenger {
         // Discovery — вне замка ядра (сетевой запрос, состояния сессий не
         // касается): если приём держит ядро, отправка не ждёт за ним ещё
         // и этот запрос. Сбой не страшен — отправка спросит сама.
-        if !self.client.has_prefetched(&peer_username, now) {
-            let _ = guard(|| self.client.prefetch_discovery(&peer_username, now));
-        }
+        let _ = guard(|| self.client.ensure_discovery(&peer_username, now));
         let client = self.client_for_send()?;
         let _yield = gasapp_core::client::YieldAllowed::start();
 
@@ -2250,6 +2244,12 @@ impl Messenger {
     ) -> Result<(), FfiError> {
         // Человек набирает текст: к отправке потоки Tor будут открыты.
         crate::tor::prepare_send();
+        // Такой же уже в пути (печатают, пришло сообщение, открыли чат —
+        // всё сразу): второй не нужен, отправка дождётся этого
+        // (`ensure_discovery`).
+        if self.client.prefetch_in_flight(&peer_username) {
+            return Ok(());
+        }
         // Вне замка ядра: сетевой запрос, состояния сессий не касается.
         guard(|| {
             self.client
@@ -2747,9 +2747,7 @@ impl Messenger {
     ) -> Result<(), FfiError> {
         let id = parse_message_id(&message_id)?;
         let now = Timestamp::from_millis(now_millis);
-        if !self.client.has_prefetched(&peer_username, now) {
-            let _ = guard(|| self.client.prefetch_discovery(&peer_username, now));
-        }
+        let _ = guard(|| self.client.ensure_discovery(&peer_username, now));
         let client = self.client()?;
         guard(|| client.forward_message(&peer_username, &id, now, &mut rand_core::OsRng))
     }
