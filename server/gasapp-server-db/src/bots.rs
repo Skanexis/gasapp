@@ -266,11 +266,10 @@ pub async fn register_bot(
                 .bind(account_id)
                 .fetch_all(&mut *tx)
                 .await?;
-        let now_millis: i64 = sqlx::query_scalar(
-            "SELECT (EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint",
-        )
-        .fetch_one(&mut *tx)
-        .await?;
+        let now_millis: i64 =
+            sqlx::query_scalar("SELECT (EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint")
+                .fetch_one(&mut *tx)
+                .await?;
         let device_id = crate::repo::rebind_in(
             &mut tx,
             account_id,

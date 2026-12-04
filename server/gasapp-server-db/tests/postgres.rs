@@ -1048,11 +1048,32 @@ async fn service_roles_get_only_their_rights() {
     assert!(!denied_as(&pool, "gasapp_api", "SELECT count(*) FROM accounts").await);
     assert!(!denied_as(&pool, "gasapp_api", "SELECT evidence_key FROM admin_state").await);
     assert!(!denied_as(&pool, "gasapp_api", "SELECT version FROM _sqlx_migrations").await);
-    assert!(denied_as(&pool, "gasapp_api", "UPDATE admin_state SET evidence_key = NULL").await);
-    assert!(denied_as(&pool, "gasapp_api", "SELECT last_report_seq FROM admin_state").await);
+    assert!(
+        denied_as(
+            &pool,
+            "gasapp_api",
+            "UPDATE admin_state SET evidence_key = NULL"
+        )
+        .await
+    );
+    assert!(
+        denied_as(
+            &pool,
+            "gasapp_api",
+            "SELECT last_report_seq FROM admin_state"
+        )
+        .await
+    );
     assert!(denied_as(&pool, "gasapp_api", "SELECT count(*) FROM admin_actions").await);
     assert!(denied_as(&pool, "gasapp_api", "DELETE FROM _sqlx_migrations").await);
-    assert!(denied_as(&pool, "gasapp_api", "CREATE TABLE gasapp_api_probe (id int)").await);
+    assert!(
+        denied_as(
+            &pool,
+            "gasapp_api",
+            "CREATE TABLE gasapp_api_probe (id int)"
+        )
+        .await
+    );
 
     // Отправщик пушей.
     assert!(!denied_as(&pool, "gasapp_push", "SELECT count(*) FROM push_tokens").await);
@@ -1069,5 +1090,12 @@ async fn service_roles_get_only_their_rights() {
         )
         .await
     );
-    assert!(denied_as(&pool, "gasapp_admin", "CREATE TABLE gasapp_admin_probe (id int)").await);
+    assert!(
+        denied_as(
+            &pool,
+            "gasapp_admin",
+            "CREATE TABLE gasapp_admin_probe (id int)"
+        )
+        .await
+    );
 }
