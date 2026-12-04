@@ -87,6 +87,48 @@
         </LinearLayout>
 
         <!--
+          Срок исчезающих сообщений: часы и «1 д» рядом с меню. Виден,
+          только когда сообщения исчезают; нажатие — выбор срока.
+        -->
+        <LinearLayout
+            android:id="@+id/chat_timer"
+            android:layout_width="wrap_content"
+            android:layout_height="24dp"
+            android:layout_marginStart="8dp"
+            android:background="@drawable/bg_timer_chip"
+            android:clickable="true"
+            android:focusable="true"
+            android:foreground="?attr/selectableItemBackgroundBorderless"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="8dp"
+            android:paddingEnd="9dp"
+            android:visibility="gone"
+            tools:visibility="visible">
+
+            <ImageView
+                android:layout_width="12dp"
+                android:layout_height="12dp"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_clock"
+                app:tint="@color/accent_base" />
+
+            <TextView
+                android:id="@+id/chat_timer_label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="4dp"
+                android:fontFamily="@font/inter"
+                android:importantForAccessibility="no"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:textColor="@color/accent_base"
+                android:textFontWeight="600"
+                android:textSize="12sp"
+                tools:text="1d" />
+        </LinearLayout>
+
+        <!--
           Меню чата: сверка, таймер исчезновения, присутствие.
 
           Отдельная кнопка, а не длинное нажатие на заголовок:

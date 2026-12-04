@@ -42,6 +42,8 @@ data class ChatSummary(
     val muted: Boolean = false,
     /** Фото собеседника (уже уменьшенное). */
     val photo: android.graphics.Bitmap? = null,
+    /** Срок исчезающих сообщений, секунды; 0 — не исчезают. */
+    val timer: UInt = 0u,
 )
 
 /**
@@ -136,6 +138,8 @@ class ChatListAdapter(
         private val verified: ImageView = view.findViewById(R.id.chat_verified)
         private val presence: View = view.findViewById(R.id.chat_presence)
         private val unread: TextView = view.findViewById(R.id.chat_unread)
+        private val timer: View = view.findViewById(R.id.chat_timer)
+        private val timerLabel: TextView = view.findViewById(R.id.chat_timer_label)
 
         // Цвета, начертания и формат чисел — один раз на строку, а не
         // на каждую привязку: прокрутка не должна ходить в ресурсы.
@@ -214,6 +218,20 @@ class ChatListAdapter(
                 View.VISIBLE
             } else {
                 View.GONE
+            }
+
+            // Исчезающие сообщения — значком на аватаре: иначе понять,
+            // где переписка стирается, можно было только из меню чата.
+            if (chat.timer > 0u) {
+                val context = itemView.context
+                timer.visibility = View.VISIBLE
+                timerLabel.text = DisappearingTimer.short(context, chat.timer)
+                timer.contentDescription = context.getString(
+                    R.string.chat_timer_badge,
+                    DisappearingTimer.label(context, chat.timer).lowercase(),
+                )
+            } else {
+                timer.visibility = View.GONE
             }
 
             if (chat.unread > 0) {

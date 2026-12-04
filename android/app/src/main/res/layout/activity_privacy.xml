@@ -56,6 +56,24 @@
 
             </org.gasapp.app.components.GasAppGroup>
 
+            <!-- Общий таймер исчезающих сообщений: для всех чатов без своего. -->
+            <TextView
+                style="@style/GasAppSectionLabel"
+                android:layout_marginTop="@dimen/space_l"
+                android:text="@string/privacy_section_messages" />
+
+            <org.gasapp.app.components.GasAppGroup style="@style/GasAppGroup">
+
+                <include
+                    android:id="@+id/privacy_disappearing"
+                    layout="@layout/item_settings_row" />
+            </org.gasapp.app.components.GasAppGroup>
+
+            <TextView
+                style="@style/GasAppCaption"
+                android:layout_marginTop="@dimen/space_s"
+                android:text="@string/disappearing_default_hint" />
+
             <TextView
                 style="@style/GasAppSectionLabel"
                 android:layout_marginTop="@dimen/space_l"

@@ -48,6 +48,43 @@
             android:visibility="gone"
             tools:visibility="visible" />
 
+        <!-- Исчезающие сообщения: часы и срок в левом нижнем углу —
+             правый занят галочкой и точкой присутствия. -->
+        <LinearLayout
+            android:id="@+id/chat_timer"
+            android:layout_width="wrap_content"
+            android:layout_height="18dp"
+            android:layout_gravity="bottom|start"
+            android:background="@drawable/bg_timer_badge"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="5dp"
+            android:paddingEnd="6dp"
+            android:visibility="gone"
+            tools:visibility="visible">
+
+            <ImageView
+                android:layout_width="9dp"
+                android:layout_height="9dp"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_clock"
+                app:tint="@color/accent_base" />
+
+            <TextView
+                android:id="@+id/chat_timer_label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="2dp"
+                android:fontFamily="@font/inter"
+                android:importantForAccessibility="no"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:textColor="@color/text_secondary"
+                android:textFontWeight="600"
+                android:textSize="9sp"
+                tools:text="1d" />
+        </LinearLayout>
+
         <ImageView
             android:id="@+id/chat_verified"
             android:layout_width="18dp"

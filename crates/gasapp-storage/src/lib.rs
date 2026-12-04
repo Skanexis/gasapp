@@ -3736,6 +3736,53 @@ impl Storage {
             .map(|seconds| (seconds > 0).then_some(seconds)))
     }
 
+    /// Чаты со своим таймером: срок в секундах, 0 — свой «выключено».
+    /// Чаты без строки здесь следуют общему таймеру
+    /// ([`Storage::default_disappearing_timer`]). Одним запросом — для
+    /// значка таймера в списке чатов.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Storage`] — чтение не удалось.
+    pub fn explicit_disappearing_timers(&self) -> Result<Vec<(ChatId, u32)>> {
+        let connection = self.connection.lock().map_err(|_| GasAppError::Storage)?;
+        let mut statement = connection
+            .prepare_cached(
+                "SELECT chat_id, disappearing_timer FROM chat_states
+                 WHERE disappearing_timer IS NOT NULL",
+            )
+            .map_err(storage_error)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, u32>(1)?))
+            })
+            .map_err(storage_error)?;
+        let mut timers = Vec::new();
+        for row in rows {
+            let (chat, seconds) = row.map_err(storage_error)?;
+            timers.push((ChatId::from_uuid(uuid_from_slice(&chat)?), seconds));
+        }
+        Ok(timers)
+    }
+
+    /// Ближайший срок исчезновения среди сообщений; `None` — исчезающих нет.
+    /// По частичному индексу `expires_at` — дёшево.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Storage`] — чтение не удалось.
+    pub fn next_expiry(&self) -> Result<Option<Timestamp>> {
+        let connection = self.connection.lock().map_err(|_| GasAppError::Storage)?;
+        let next: Option<i64> = connection
+            .query_row(
+                "SELECT MIN(expires_at) FROM messages WHERE expires_at IS NOT NULL",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(storage_error)?;
+        Ok(next.map(Timestamp::from_millis))
+    }
+
     /// Общий таймер исчезающих сообщений из настроек: `None` — выключен.
     ///
     /// # Errors

@@ -52,6 +52,7 @@ class GasAppSheet private constructor(
         val emoji: String?,
         val destructive: Boolean,
         val action: () -> Unit,
+        val checked: Boolean = false,
     )
 
     /** Добавляет пункт со значком. */
@@ -62,6 +63,18 @@ class GasAppSheet private constructor(
         action: () -> Unit,
     ): GasAppSheet {
         items.add(Item(label, icon, null, destructive, action))
+
+        return this
+    }
+
+    /**
+     * Добавляет вариант выбора; текущий — галочкой и акцентом.
+     *
+     * Без отметки панель выбора (таймер, автоблокировка) не говорила,
+     * что выбрано сейчас, и человек выбирал заново наугад.
+     */
+    fun choice(label: String, checked: Boolean, action: () -> Unit): GasAppSheet {
+        items.add(Item(label, null, null, false, action, checked))
 
         return this
     }
@@ -144,6 +157,14 @@ class GasAppSheet private constructor(
         }
 
         when {
+            item.checked -> {
+                val accent = ContextCompat.getColor(activity, R.color.accent_base)
+                icon.setImageResource(R.drawable.ic_check)
+                icon.setColorFilter(accent)
+                label.setTextColor(accent)
+                row.isSelected = true
+            }
+
             item.emoji != null -> {
                 emoji.text = item.emoji
                 emoji.visibility = View.VISIBLE

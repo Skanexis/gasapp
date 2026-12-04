@@ -241,6 +241,21 @@ No GasApp yet? The link shows where to get it.</string>
     <string name="disappearing_hour">After an hour</string>
     <string name="disappearing_day">After a day</string>
     <string name="disappearing_week">After a week</string>
+    <string name="privacy_section_messages">Messages</string>
+    <string name="disappearing_after">After %s</string>
+    <string name="disappearing_as_settings">As in Settings</string>
+    <string name="disappearing_as_settings_value">As in Settings · %s</string>
+    <string name="disappearing_turned_on">New messages will disappear for both of you</string>
+    <string name="disappearing_turned_off">Disappearing messages off</string>
+    <string name="disappearing_new_only">The timer applies to new messages; earlier ones stay.</string>
+    <string name="disappearing_default_hint">For all chats. A chat can have its own timer — it wins. Applies to new messages.</string>
+    <string name="disappearing_default_set">New messages in chats without their own timer will disappear %s</string>
+    <string name="chat_timer_badge">Messages disappear %s</string>
+    <string name="timer_short_seconds">%ds</string>
+    <string name="timer_short_minutes">%dm</string>
+    <string name="timer_short_hours">%dh</string>
+    <string name="timer_short_days">%dd</string>
+    <string name="timer_short_weeks">%dw</string>
     <string name="presence_enable">Turn on: the other person will see when you have read their messages</string>
     <string name="presence_disable">Turn off</string>
 

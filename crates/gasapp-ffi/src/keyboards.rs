@@ -90,6 +90,8 @@ impl Messenger {
     /// [`FfiError::Core`] — чтение хранилища не удалось.
     pub fn chat_page(&self, chat_id: String, limit: u32) -> Result<Vec<FfiChatItem>, FfiError> {
         let parsed = uuid::Uuid::parse_str(&chat_id).map_err(|_| FfiError::InvalidArgument)?;
+        // Истёкшее — удалить до показа (`Messenger::purge_due`).
+        self.purge_due();
         let client = self.reader()?;
         let items = guard(|| client.chat_page(&gasapp_types::ChatId::from_uuid(parsed), limit))?;
         items

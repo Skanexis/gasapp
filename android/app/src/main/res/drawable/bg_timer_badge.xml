@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!--
+  Значок исчезающих сообщений на аватаре: пилюля с часами и сроком.
+  Обводка цветом фона вырезает её из круга аватара, как у значка
+  верификации.
+-->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="@color/bg_card" />
+    <stroke
+        android:width="2dp"
+        android:color="@color/bg_base" />
+    <corners android:radius="9dp" />
+</shape>

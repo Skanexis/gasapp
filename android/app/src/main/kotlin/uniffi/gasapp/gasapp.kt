@@ -1196,6 +1196,10 @@ internal open class UniffiVTableCallbackInterfaceHttpTransport(
 
 
 
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -1381,6 +1385,8 @@ fun uniffi_gasapp_checksum_method_messenger_chat_previews(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_chat_request(
 ): Short
+fun uniffi_gasapp_checksum_method_messenger_chat_timers(
+): Short
 fun uniffi_gasapp_checksum_method_messenger_chat_unread_counts(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_chats(
@@ -1472,6 +1478,8 @@ fun uniffi_gasapp_checksum_method_messenger_mark_chat_read(
 fun uniffi_gasapp_checksum_method_messenger_message_buttons(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_messages(
+): Short
+fun uniffi_gasapp_checksum_method_messenger_next_message_expiry(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_on_background(
 ): Short
@@ -1809,6 +1817,8 @@ fun uniffi_gasapp_fn_method_messenger_chat_previews(`ptr`: Pointer,uniffi_out_er
 ): RustBuffer.ByValue
 fun uniffi_gasapp_fn_method_messenger_chat_request(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_gasapp_fn_method_messenger_chat_timers(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_gasapp_fn_method_messenger_chat_unread_counts(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_gasapp_fn_method_messenger_chats(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
@@ -1900,6 +1910,8 @@ fun uniffi_gasapp_fn_method_messenger_mark_chat_read(`ptr`: Pointer,`chatId`: Ru
 fun uniffi_gasapp_fn_method_messenger_message_buttons(`ptr`: Pointer,`messageIdText`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_gasapp_fn_method_messenger_messages(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,`limit`: Int,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_gasapp_fn_method_messenger_next_message_expiry(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_gasapp_fn_method_messenger_on_background(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
@@ -2568,6 +2580,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_gasapp_checksum_method_messenger_chat_request() != 52098.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_gasapp_checksum_method_messenger_chat_timers() != 2969.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_gasapp_checksum_method_messenger_chat_unread_counts() != 40148.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2706,6 +2721,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_gasapp_checksum_method_messenger_messages() != 39098.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_gasapp_checksum_method_messenger_next_message_expiry() != 54213.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_gasapp_checksum_method_messenger_on_background() != 3955.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2772,7 +2790,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_gasapp_checksum_method_messenger_publish_channel_post() != 63012.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_gasapp_checksum_method_messenger_purge_expired() != 55076.toShort()) {
+    if (lib.uniffi_gasapp_checksum_method_messenger_purge_expired() != 26618.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_method_messenger_queue_message() != 44966.toShort()) {
@@ -4218,6 +4236,16 @@ public interface MessengerInterface {
     fun `chatRequest`(`chatId`: kotlin.String): FfiChatRequest
     
     /**
+     * Чаты, где сообщения исчезают, и срок — для значка таймера в списке
+     * чатов: свой таймер чата либо общий из настроек. Без сети.
+     *
+     * # Errors
+     *
+     * [`FfiError::Core`] — чтение не удалось.
+     */
+    fun `chatTimers`(): List<FfiChatTimerEntry>
+    
+    /**
      * Непрочитанные входящие по чатам — для значков списка и вкладки.
      * Без сети.
      *
@@ -4781,6 +4809,21 @@ public interface MessengerInterface {
     fun `messages`(`chatId`: kotlin.String, `limit`: kotlin.UInt): List<FfiMessage>
     
     /**
+     * Когда исчезнет ближайшее сообщение (мс Unix) — чтобы экран
+     * перечитал переписку ровно тогда, а не при следующем событии.
+     * `None` — исчезающих нет. Без сети.
+     *
+     * 🔐 Сама чистка — в базе (`purge_due` перед каждым показом и при
+     * открытии): сообщение с часовым сроком, полученное перед тем, как
+     * телефон убрали на неделю, не переживёт свой срок.
+     *
+     * # Errors
+     *
+     * [`FfiError::Core`] — чтение не удалось.
+     */
+    fun `nextMessageExpiry`(): kotlin.Long?
+    
+    /**
      * 🔐 Сообщает ядру об уходе приложения в фон.
      *
      * Vault закрывается немедленно, не дожидаясь таймаута: в фоне
@@ -5024,14 +5067,8 @@ public interface MessengerInterface {
     /**
      * Удаляет истёкшие сообщения.
      *
-     * 🔐 Вызывать **сразу после открытия** хранилища и затем
-     * периодически. Таймер в приложении работает, только пока оно
-     * запущено: сообщение с часовым сроком, полученное перед тем,
-     * как телефон убрали на неделю, пережило бы свой срок в семь раз.
-     * Изъятие устройства показало бы переписку, которую пользователь
-     * считает исчезнувшей.
-     *
-     * Возвращает число удалённых сообщений.
+     * Перед показом переписки и списка чатов это делается и само
+     * (`purge_due`); здесь — при открытии базы и по просьбе человека.
      *
      * # Errors
      *
@@ -6847,6 +6884,27 @@ open class Messenger: Disposable, AutoCloseable, MessengerInterface
 
     
     /**
+     * Чаты, где сообщения исчезают, и срок — для значка таймера в списке
+     * чатов: свой таймер чата либо общий из настроек. Без сети.
+     *
+     * # Errors
+     *
+     * [`FfiError::Core`] — чтение не удалось.
+     */
+    @Throws(FfiException::class)override fun `chatTimers`(): List<FfiChatTimerEntry> {
+            return FfiConverterSequenceTypeFfiChatTimerEntry.lift(
+    callWithPointer {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_method_messenger_chat_timers(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Непрочитанные входящие по чатам — для значков списка и вкладки.
      * Без сети.
      *
@@ -7902,6 +7960,32 @@ open class Messenger: Disposable, AutoCloseable, MessengerInterface
 
     
     /**
+     * Когда исчезнет ближайшее сообщение (мс Unix) — чтобы экран
+     * перечитал переписку ровно тогда, а не при следующем событии.
+     * `None` — исчезающих нет. Без сети.
+     *
+     * 🔐 Сама чистка — в базе (`purge_due` перед каждым показом и при
+     * открытии): сообщение с часовым сроком, полученное перед тем, как
+     * телефон убрали на неделю, не переживёт свой срок.
+     *
+     * # Errors
+     *
+     * [`FfiError::Core`] — чтение не удалось.
+     */
+    @Throws(FfiException::class)override fun `nextMessageExpiry`(): kotlin.Long? {
+            return FfiConverterOptionalLong.lift(
+    callWithPointer {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_method_messenger_next_message_expiry(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * 🔐 Сообщает ядру об уходе приложения в фон.
      *
      * Vault закрывается немедленно, не дожидаясь таймаута: в фоне
@@ -8383,14 +8467,8 @@ open class Messenger: Disposable, AutoCloseable, MessengerInterface
     /**
      * Удаляет истёкшие сообщения.
      *
-     * 🔐 Вызывать **сразу после открытия** хранилища и затем
-     * периодически. Таймер в приложении работает, только пока оно
-     * запущено: сообщение с часовым сроком, полученное перед тем,
-     * как телефон убрали на неделю, пережило бы свой срок в семь раз.
-     * Изъятие устройства показало бы переписку, которую пользователь
-     * считает исчезнувшей.
-     *
-     * Возвращает число удалённых сообщений.
+     * Перед показом переписки и списка чатов это делается и само
+     * (`purge_due`); здесь — при открытии базы и по просьбе человека.
      *
      * # Errors
      *
@@ -11489,6 +11567,47 @@ public object FfiConverterTypeFfiChatTimer: FfiConverterRustBuffer<FfiChatTimer>
     override fun write(value: FfiChatTimer, buf: ByteBuffer) {
             FfiConverterUInt.write(value.`seconds`, buf)
             FfiConverterBoolean.write(value.`followsDefault`, buf)
+    }
+}
+
+
+
+/**
+ * Таймер исчезающих сообщений чата в списке ([`Messenger::chat_timers`]).
+ */
+data class FfiChatTimerEntry (
+    /**
+     * Чат, UUID.
+     */
+    var `chatId`: kotlin.String, 
+    /**
+     * Действующий срок в секундах (больше нуля).
+     */
+    var `seconds`: kotlin.UInt
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiChatTimerEntry: FfiConverterRustBuffer<FfiChatTimerEntry> {
+    override fun read(buf: ByteBuffer): FfiChatTimerEntry {
+        return FfiChatTimerEntry(
+            FfiConverterString.read(buf),
+            FfiConverterUInt.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiChatTimerEntry) = (
+            FfiConverterString.allocationSize(value.`chatId`) +
+            FfiConverterUInt.allocationSize(value.`seconds`)
+    )
+
+    override fun write(value: FfiChatTimerEntry, buf: ByteBuffer) {
+            FfiConverterString.write(value.`chatId`, buf)
+            FfiConverterUInt.write(value.`seconds`, buf)
     }
 }
 
@@ -14867,6 +14986,34 @@ public object FfiConverterSequenceTypeFfiChatPreview: FfiConverterRustBuffer<Lis
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeFfiChatPreview.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeFfiChatTimerEntry: FfiConverterRustBuffer<List<FfiChatTimerEntry>> {
+    override fun read(buf: ByteBuffer): List<FfiChatTimerEntry> {
+        val len = buf.getInt()
+        return List<FfiChatTimerEntry>(len) {
+            FfiConverterTypeFfiChatTimerEntry.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<FfiChatTimerEntry>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeFfiChatTimerEntry.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<FfiChatTimerEntry>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeFfiChatTimerEntry.write(it, buf)
         }
     }
 }

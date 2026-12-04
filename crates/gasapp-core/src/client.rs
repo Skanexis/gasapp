@@ -4128,6 +4128,54 @@ impl<T: Transport> Client<T> {
         self.storage.purge_expired(now)
     }
 
+    /// Удаляет истёкшие сообщения, если срок хоть одного уже наступил:
+    /// перед показом переписки и списка чатов. Прежде чистка шла только
+    /// при открытии базы, а приложение держит её открытой днями — и
+    /// исчезающие сообщения не исчезали, пока его не перезапустят.
+    /// Наступившего срока нет — одно чтение по индексу, без записи.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Storage`] — чтение или удаление не удалось.
+    pub fn purge_expired_if_due(&self, now: Timestamp) -> Result<usize> {
+        match self.storage.next_expiry()? {
+            Some(next) if next.as_millis() <= now.as_millis() => self.storage.purge_expired(now),
+            _ => Ok(0),
+        }
+    }
+
+    /// Когда исчезнет ближайшее сообщение — чтобы экран перечитал переписку
+    /// ровно тогда. `None` — исчезающих нет.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Storage`] — чтение не удалось.
+    pub fn next_message_expiry(&self) -> Result<Option<Timestamp>> {
+        self.storage.next_expiry()
+    }
+
+    /// Действующие таймеры чатов из `chats` — для значка в списке: только
+    /// чаты, где сообщения исчезают (свой срок либо общий из настроек).
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Storage`] — чтение не удалось.
+    pub fn chat_timers(&self, chats: &[ChatId]) -> Result<Vec<(ChatId, u32)>> {
+        let explicit: HashMap<ChatId, u32> = self
+            .storage
+            .explicit_disappearing_timers()?
+            .into_iter()
+            .collect();
+        let default = self.storage.default_disappearing_timer()?.unwrap_or(0);
+        Ok(chats
+            .iter()
+            .filter_map(|chat| {
+                let seconds = explicit.get(chat).copied().unwrap_or(default);
+                (seconds > 0).then_some((*chat, seconds))
+            })
+            .collect())
+    }
+
     /// Задаёт таймер исчезающих сообщений для чата.
     ///
     /// `None` выключает таймер. Уже сохранённые сообщения сохраняют

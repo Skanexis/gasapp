@@ -59,6 +59,7 @@ class PrivacyActivity : AppCompatActivity() {
         findViewById<ImageView>(R.id.privacy_back).setOnClickListener { finish() }
 
         bindPresence()
+        bindDisappearing()
         bindScreenshots()
         bindDeviceLocks()
         bindDuress()
@@ -105,6 +106,49 @@ class PrivacyActivity : AppCompatActivity() {
             icon = R.drawable.ic_check,
             checked = readBool(Settings.PRESENCE, default = false),
         ) { wanted -> writeBool(Settings.PRESENCE, wanted) }
+    }
+
+    /**
+     * Общий таймер исчезающих сообщений: для всех чатов без своего.
+     * Свой таймер чата (и «выключено» в чате) сильнее общего.
+     */
+    private fun bindDisappearing() {
+        val seconds = runCatching { Core.messenger().defaultDisappearingTimer() }.getOrDefault(0u)
+
+        SettingsRow.bind(
+            root = findViewById(R.id.privacy_disappearing),
+            label = R.string.chat_disappearing,
+            value = org.gasapp.app.ui.DisappearingTimer.label(this, seconds),
+            icon = R.drawable.ic_clock,
+            onClick = { chooseDisappearing(seconds) },
+        )
+    }
+
+    private fun chooseDisappearing(current: UInt) {
+        val sheet = GasAppSheet.on(this, R.string.chat_disappearing)
+
+        for ((label, seconds) in org.gasapp.app.ui.DisappearingTimer.OPTIONS) {
+            sheet.choice(getString(label), checked = seconds == current) {
+                lifecycleScope.launch {
+                    val done = withContext(Dispatchers.IO) {
+                        runCatching { Core.messenger().setDefaultDisappearingTimer(seconds) }.isSuccess
+                    }
+                    when {
+                        !done -> GasAppToast.show(this@PrivacyActivity, R.string.message_action_failed, GasAppToast.Tone.Error)
+                        seconds > 0u -> GasAppToast.show(
+                            this@PrivacyActivity,
+                            getString(
+                                R.string.disappearing_default_set,
+                                org.gasapp.app.ui.DisappearingTimer.label(this@PrivacyActivity, seconds).lowercase(),
+                            ),
+                        )
+                    }
+                    bindDisappearing()
+                }
+            }
+        }
+
+        sheet.show()
     }
 
     /**

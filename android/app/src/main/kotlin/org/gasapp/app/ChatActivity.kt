@@ -38,6 +38,8 @@ import org.gasapp.app.net.NotificationHub
 import org.gasapp.app.ui.AttachmentKindMark
 import org.gasapp.app.ui.AttachmentPreview
 import org.gasapp.app.ui.DeliveryMark
+import org.gasapp.app.ui.DisappearingTimer
+import org.gasapp.app.ui.ExpiryWatch
 import org.gasapp.app.ui.MessageAdapter
 import org.gasapp.app.ui.MessageButton
 import org.gasapp.app.ui.MessageItem
@@ -305,6 +307,10 @@ class ChatActivity : AppCompatActivity() {
         setUpBars()
         showPeerPhoto()
         findViewById<ImageView>(R.id.chat_menu).setOnClickListener { showChatMenu() }
+        findViewById<View>(R.id.chat_timer).apply {
+            setOnClickListener { showDisappearingOptions() }
+            org.gasapp.app.core.TouchTarget.expand(this)
+        }
 
         // 🔐 Индикатор набора не отправляется. Приложение собеседника
         // его не показывает — ядро выбрасывает его при приёме, — а
@@ -849,6 +855,7 @@ class ChatActivity : AppCompatActivity() {
         super.onStop()
 
         NotificationHub.unsubscribe(onEnvelope)
+        expiryWatch.stop()
 
         adapter.clear()
         forgetShown()
@@ -1214,9 +1221,13 @@ class ChatActivity : AppCompatActivity() {
                         // показанным: с несколькими живыми чатами это чтение
                         // на каждое новое сообщение, и 200 сообщений с
                         // вложениями каждый раз стояли перед показом нового.
+                        // Истёк срок — целиком: исчезнувшее может лежать
+                        // и старее хвоста, а склейка оставила бы его на виду.
                         val shown = shownMessages
+                        val whole = reloadWhole
+                        reloadWhole = false
                         messages = withContext(Dispatchers.IO) {
-                            if (initial) {
+                            if (initial || whole) {
                                 readMessages(MESSAGE_LIMIT)
                             } else {
                                 mergeTail(readMessages(TAIL_PAGE), shown) ?: readMessages(MESSAGE_LIMIT)
@@ -1231,9 +1242,61 @@ class ChatActivity : AppCompatActivity() {
 
                     keepOnEmpty = false
                 } while (reloadAgain && isShown())
+
+                refreshTimer()
             } finally {
                 reloading = false
             }
+        }
+    }
+
+    /** Перечитывание, когда исчезает ближайшее сообщение. */
+    private val expiryWatch = ExpiryWatch {
+        reloadWhole = true
+        reload()
+    }
+
+    /** Следующее перечитывание — целиком, без склейки с показанным. */
+    private var reloadWhole = false
+
+    /** Таймер чата, как его показывает шапка; `null` — ещё не прочитан. */
+    private var chatTimer: uniffi.gasapp.FfiChatTimer? = null
+
+    /** Общий срок из настроек — для пункта «Как в настройках». */
+    private var defaultTimer: UInt = 0u
+
+    /**
+     * Срок исчезающих — в шапку, и перечитывание к ближайшему исчезновению.
+     *
+     * После каждого чтения: срок меняет и собеседник (его сообщение
+     * о таймере приходит, как обычное), и общий таймер в настройках.
+     */
+    private suspend fun refreshTimer() {
+        if (chatId.isEmpty()) return
+        val (timer, default, nextExpiry) = withContext(Dispatchers.IO) {
+            val messenger = Core.messenger()
+            Triple(
+                runCatching { messenger.chatDisappearingTimer(chatId) }.getOrNull(),
+                runCatching { messenger.defaultDisappearingTimer() }.getOrDefault(0u),
+                runCatching { messenger.nextMessageExpiry() }.getOrNull(),
+            )
+        }
+        if (!isShown()) return
+
+        chatTimer = timer
+        defaultTimer = default
+        expiryWatch.schedule(nextExpiry)
+
+        val seconds = timer?.seconds ?: 0u
+        findViewById<View>(R.id.chat_timer).apply {
+            visibility = if (seconds > 0u) View.VISIBLE else View.GONE
+            contentDescription = getString(
+                R.string.chat_timer_badge,
+                DisappearingTimer.label(this@ChatActivity, seconds).lowercase(),
+            )
+        }
+        if (seconds > 0u) {
+            findViewById<TextView>(R.id.chat_timer_label).text = DisappearingTimer.short(this, seconds)
         }
     }
 
@@ -1770,19 +1833,56 @@ class ChatActivity : AppCompatActivity() {
      * уже считает обречённым на исчезновение.
      */
     private fun showDisappearingOptions() {
+        val current = chatTimer
         val sheet = GasAppSheet.on(this, R.string.chat_disappearing)
 
-        for ((label, seconds) in DISAPPEARING_OPTIONS) {
-            sheet.action(getString(label)) {
-                runAction {
-                    // Таймер общий: уходит собеседнику, и сообщения
-                    // исчезают у обоих (ядро: set_shared_disappearing_timer).
+        // «Как в настройках» — чат следует общему таймеру; остальное —
+        // свой срок этого чата, он сильнее общего.
+        sheet.choice(
+            getString(
+                R.string.disappearing_as_settings_value,
+                DisappearingTimer.label(this, defaultTimer).lowercase(),
+            ),
+            checked = current?.followsDefault == true,
+        ) {
+            changeTimer(defaultTimer) {
+                Core.messenger().followDefaultDisappearingTimer(peerUsername, System.currentTimeMillis())
+            }
+        }
+
+        for ((label, seconds) in DisappearingTimer.OPTIONS) {
+            sheet.choice(getString(label), checked = current?.followsDefault == false && current?.seconds == seconds) {
+                // Таймер общий: уходит собеседнику, и сообщения
+                // исчезают у обоих (ядро: set_shared_disappearing_timer).
+                changeTimer(seconds) {
                     Core.messenger().setDisappearingTimer(peerUsername, seconds, System.currentTimeMillis())
                 }
             }
         }
 
         sheet.show()
+    }
+
+    /**
+     * Меняет срок и говорит, что вышло: срок действует на новые
+     * сообщения, и без подсказки прежние, оставшиеся на месте,
+     * выглядели бы поломкой таймера.
+     */
+    private fun changeTimer(seconds: UInt, change: () -> Unit) {
+        lifecycleScope.launch {
+            val done = withContext(Dispatchers.IO) { runCatching { change() }.isSuccess }
+
+            when {
+                !done -> GasAppToast.show(this@ChatActivity, R.string.message_action_failed, GasAppToast.Tone.Error)
+                seconds == 0u -> GasAppToast.show(this@ChatActivity, R.string.disappearing_turned_off)
+                else -> GasAppToast.show(
+                    this@ChatActivity,
+                    getString(R.string.disappearing_turned_on) + ". " + getString(R.string.disappearing_new_only),
+                )
+            }
+
+            reload()
+        }
     }
 
     /**
@@ -2178,20 +2278,6 @@ class ChatActivity : AppCompatActivity() {
          * Короткий и заданный: свободный ввод превратил бы реакцию
          * во второе поле сообщения, а её смысл — в одном нажатии.
          */
-        /**
-         * Сроки исчезающих сообщений.
-         *
-         * Ноль выключает таймер. Набор короткий: длинный список
-         * превращает решение о том, сколько живёт переписка,
-         * в перебор вариантов.
-         */
-        private val DISAPPEARING_OPTIONS = listOf(
-            R.string.disappearing_off to 0u,
-            R.string.disappearing_hour to 3_600u,
-            R.string.disappearing_day to 86_400u,
-            R.string.disappearing_week to 604_800u,
-        )
-
         /**
          * Имя по умолчанию для сохранения.
          *

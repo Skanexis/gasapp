@@ -11201,6 +11201,54 @@ fn the_default_timer_covers_chats_without_their_own() {
     );
 }
 
+/// Общий таймер «1 день» при открытой базе: прежде чистка шла только при
+/// её открытии, и приложение, державшее базу днями, показывало истёкшее.
+/// Теперь — перед показом (`purge_expired_if_due`): до срока ничего не
+/// трогается, после — исчезает; ближайший срок известен экрану, а чат
+/// помечен таймером для списка.
+#[test]
+fn a_day_timer_expires_while_the_app_stays_open() {
+    let server = FakeServer::new();
+    let dir = tempfile::tempdir().expect("каталог");
+    let (alice, _bob, _alice_device, _bob_device) = alice_and_bob(&server, &dir);
+    let day = 24 * 60 * 60;
+
+    assert_eq!(alice.next_message_expiry().expect("срок"), None);
+    alice
+        .set_default_disappearing_timer(Some(day))
+        .expect("общий таймер");
+    alice
+        .send_message("bob", "на день", now(), &mut OsRng)
+        .expect("отправлено");
+    let chat = alice.chats().expect("чаты")[0];
+
+    assert_eq!(
+        alice.chat_timers(&[chat]).expect("таймеры"),
+        vec![(chat, day)],
+        "значок таймера в списке чатов"
+    );
+    let expiry = alice.next_message_expiry().expect("срок").expect("есть");
+    assert_eq!(expiry, later(i64::from(day)));
+
+    assert_eq!(alice.purge_expired_if_due(later(60)).expect("рано"), 0);
+    assert_eq!(texts_of(&alice), vec!["на день".to_owned()]);
+
+    assert!(
+        alice
+            .purge_expired_if_due(later(i64::from(day) + 1))
+            .expect("пора")
+            > 0
+    );
+    assert!(alice.messages(&chat, 50).expect("сообщения").is_empty());
+    assert_eq!(alice.next_message_expiry().expect("срок"), None);
+
+    // Свой «выключено» в чате — значка нет.
+    alice
+        .set_shared_disappearing_timer("bob", None, later(i64::from(day) + 10), &mut OsRng)
+        .expect("выключено");
+    assert!(alice.chat_timers(&[chat]).expect("таймеры").is_empty());
+}
+
 /// Discovery заранее: следующая отправка берёт его один раз и только
 /// свежим (не старше 20 секунд); проверки — те же, что у свежего ответа.
 #[test]

@@ -231,6 +231,21 @@
     <string name="disappearing_hour">Через час</string>
     <string name="disappearing_day">Через сутки</string>
     <string name="disappearing_week">Через неделю</string>
+    <string name="privacy_section_messages">Сообщения</string>
+    <string name="disappearing_after">Через %s</string>
+    <string name="disappearing_as_settings">Как в настройках</string>
+    <string name="disappearing_as_settings_value">Как в настройках · %s</string>
+    <string name="disappearing_turned_on">Новые сообщения будут исчезать у вас обоих</string>
+    <string name="disappearing_turned_off">Исчезающие сообщения выключены</string>
+    <string name="disappearing_new_only">Таймер действует на новые сообщения; прежние останутся.</string>
+    <string name="disappearing_default_hint">Для всех чатов. В чате можно поставить свой таймер — он сильнее. Действует на новые сообщения.</string>
+    <string name="disappearing_default_set">Новые сообщения в чатах без своего таймера будут исчезать %s</string>
+    <string name="chat_timer_badge">Сообщения исчезают %s</string>
+    <string name="timer_short_seconds">%d с</string>
+    <string name="timer_short_minutes">%d мин</string>
+    <string name="timer_short_hours">%d ч</string>
+    <string name="timer_short_days">%d д</string>
+    <string name="timer_short_weeks">%d нед</string>
     <string name="presence_enable">Включить: собеседник увидит, что вы прочитали его сообщения</string>
     <string name="presence_disable">Выключить</string>
 

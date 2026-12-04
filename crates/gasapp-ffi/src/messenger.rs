@@ -667,6 +667,20 @@ impl Messenger {
     pub(crate) fn writer(&self) -> Result<std::sync::MutexGuard<'_, Client<Offline>>, FfiError> {
         self.writer.lock().map_err(|_| FfiError::Panic)
     }
+
+    /// Перед показом переписки или списка чатов: истёкшие сообщения —
+    /// удалить, если срок хоть одного наступил (`purge_expired_if_due`).
+    /// Сбой не мешает показу.
+    pub(crate) fn purge_due(&self) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())
+            .unwrap_or(0);
+        if let Ok(writer) = self.writer() {
+            let _ = guard(|| writer.purge_expired_if_due(Timestamp::from_millis(now)));
+        }
+    }
 }
 
 #[uniffi::export]
@@ -1053,6 +1067,8 @@ impl Messenger {
     ///
     /// [`FfiError::Core`] — чтение хранилища не удалось.
     pub fn chat_previews(&self) -> Result<Vec<FfiChatPreview>, FfiError> {
+        // Истёкшее не попадает ни в превью, ни в порядок чатов.
+        self.purge_due();
         let client = self.reader()?;
         let previews = guard(|| client.chat_previews())?;
         Ok(previews
@@ -1440,6 +1456,7 @@ impl Messenger {
     /// [`FfiError::Core`] — чтение хранилища не удалось.
     pub fn messages(&self, chat_id: String, limit: u32) -> Result<Vec<FfiMessage>, FfiError> {
         let parsed = uuid::Uuid::parse_str(&chat_id).map_err(|_| FfiError::InvalidArgument)?;
+        self.purge_due();
         let client = self.reader()?;
 
         let messages = guard(|| client.messages(&ChatId::from_uuid(parsed), limit))?;
@@ -1451,16 +1468,44 @@ impl Messenger {
 /// Дополнительные операции хранилища.
 #[uniffi::export]
 impl Messenger {
+    /// Когда исчезнет ближайшее сообщение (мс Unix) — чтобы экран
+    /// перечитал переписку ровно тогда, а не при следующем событии.
+    /// `None` — исчезающих нет. Без сети.
+    ///
+    /// 🔐 Сама чистка — в базе (`purge_due` перед каждым показом и при
+    /// открытии): сообщение с часовым сроком, полученное перед тем, как
+    /// телефон убрали на неделю, не переживёт свой срок.
+    ///
+    /// # Errors
+    ///
+    /// [`FfiError::Core`] — чтение не удалось.
+    pub fn next_message_expiry(&self) -> Result<Option<i64>, FfiError> {
+        let client = self.reader()?;
+        Ok(guard(|| client.next_message_expiry())?.map(|at| at.as_millis()))
+    }
+
+    /// Чаты, где сообщения исчезают, и срок — для значка таймера в списке
+    /// чатов: свой таймер чата либо общий из настроек. Без сети.
+    ///
+    /// # Errors
+    ///
+    /// [`FfiError::Core`] — чтение не удалось.
+    pub fn chat_timers(&self) -> Result<Vec<FfiChatTimerEntry>, FfiError> {
+        let client = self.reader()?;
+        let chats = guard(|| client.chats())?;
+        Ok(guard(|| client.chat_timers(&chats))?
+            .into_iter()
+            .map(|(chat_id, seconds)| FfiChatTimerEntry {
+                chat_id: chat_id.to_string(),
+                seconds,
+            })
+            .collect())
+    }
+
     /// Удаляет истёкшие сообщения.
     ///
-    /// 🔐 Вызывать **сразу после открытия** хранилища и затем
-    /// периодически. Таймер в приложении работает, только пока оно
-    /// запущено: сообщение с часовым сроком, полученное перед тем,
-    /// как телефон убрали на неделю, пережило бы свой срок в семь раз.
-    /// Изъятие устройства показало бы переписку, которую пользователь
-    /// считает исчезнувшей.
-    ///
-    /// Возвращает число удалённых сообщений.
+    /// Перед показом переписки и списка чатов это делается и само
+    /// (`purge_due`); здесь — при открытии базы и по просьбе человека.
     ///
     /// # Errors
     ///
@@ -2852,6 +2897,15 @@ pub struct FfiChatTimer {
     pub seconds: u32,
     /// Чат следует общему таймеру из настроек.
     pub follows_default: bool,
+}
+
+/// Таймер исчезающих сообщений чата в списке ([`Messenger::chat_timers`]).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiChatTimerEntry {
+    /// Чат, UUID.
+    pub chat_id: String,
+    /// Действующий срок в секундах (больше нуля).
+    pub seconds: u32,
 }
 
 /// Настройки чата в списке.

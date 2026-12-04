@@ -266,9 +266,9 @@ struct SettingsScreen: View {
                     } label: {
                         SettingRow(icon: "timer", tone: .peach,
                                    title: L10n.t("Исчезающие сообщения", "Disappearing messages", "Messaggi effimeri"),
-                                   detail: L10n.t("Для всех чатов. В чате можно поставить своё",
-                                                  "For all chats. A chat can have its own",
-                                                  "Per tutte le chat. Una chat può avere il suo"))
+                                   detail: L10n.t("Для всех чатов, на новые сообщения. В чате можно поставить своё",
+                                                  "For all chats, on new messages. A chat can have its own",
+                                                  "Per tutte le chat, sui nuovi messaggi. Una chat può avere il suo"))
                     }
                     Toggle(isOn: Binding(
                         get: { blockScreenshots },
@@ -838,6 +838,55 @@ enum TimerChoice {
 
     static func title(_ seconds: UInt32) -> String {
         all.first { $0.seconds == seconds }?.title
-            ?? L10n.t("Через \(seconds) с", "After \(seconds) s", "Dopo \(seconds) s")
+            ?? L10n.t("Через \(short(seconds))", "After \(short(seconds))", "Dopo \(short(seconds))")
+    }
+
+    /// Короткая метка для значка: «1 ч», «1 д», «1 нед». Срок, кратный
+    /// неделе, — неделями, остальное — крупнейшей целой единицей.
+    static func short(_ seconds: UInt32) -> String {
+        let week: UInt32 = 604_800, day: UInt32 = 86_400, hour: UInt32 = 3600, minute: UInt32 = 60
+        if seconds >= week, seconds % week == 0 {
+            let n = seconds / week
+            return L10n.t("\(n) нед", "\(n)w", "\(n) sett")
+        }
+        if seconds >= day { let n = seconds / day; return L10n.t("\(n) д", "\(n)d", "\(n) g") }
+        if seconds >= hour { let n = seconds / hour; return L10n.t("\(n) ч", "\(n)h", "\(n) h") }
+        if seconds >= minute { let n = seconds / minute; return L10n.t("\(n) мин", "\(n)m", "\(n) min") }
+        return L10n.t("\(seconds) с", "\(seconds)s", "\(seconds) s")
+    }
+
+    /// Для VoiceOver: «Сообщения исчезают через сутки».
+    static func spoken(_ seconds: UInt32) -> String {
+        let phrase = Self.title(seconds).lowercased()
+        return L10n.t("Сообщения исчезают \(phrase)", "Messages disappear \(phrase)", "I messaggi spariscono \(phrase)")
+    }
+}
+
+/// Значок исчезающих сообщений: часы и срок. На аватаре в списке чатов
+/// (обведён цветом фона, как вырезан из круга) и в шапке чата.
+struct TimerBadge: View {
+    let seconds: UInt32
+    /// Маленький — на аватаре; обычный — в шапке.
+    var compact = true
+
+    var body: some View {
+        HStack(spacing: compact ? 2 : 3) {
+            Image(systemName: "timer")
+                .font(.system(size: compact ? 8 : 10, weight: .bold))
+                .foregroundStyle(GasAppColor.accent)
+            Text(TimerChoice.short(seconds))
+                .font(GasFont.text(compact ? 10 : 11, .semibold))
+                .foregroundStyle(compact ? GasAppColor.textSecondary : GasAppColor.accent)
+                .lineLimit(1)
+                .fixedSize()
+        }
+        .padding(.horizontal, compact ? 5 : 7)
+        .padding(.vertical, compact ? 2 : 2.5)
+        .background(Capsule().fill(compact ? GasAppColor.bgCard : GasAppColor.accent.opacity(0.14)))
+        .overlay {
+            if compact { Capsule().strokeBorder(GasAppColor.bgBase, lineWidth: 2).padding(-1) }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(TimerChoice.spoken(seconds))
     }
 }

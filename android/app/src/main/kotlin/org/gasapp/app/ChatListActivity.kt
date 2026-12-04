@@ -266,6 +266,7 @@ class ChatListActivity : AppCompatActivity() {
         super.onStop()
 
         NotificationHub.unsubscribe(onEnvelope)
+        expiryWatch.stop()
 
         adapter.clear()
     }
@@ -328,17 +329,26 @@ class ChatListActivity : AppCompatActivity() {
             try {
                 do {
                     showAgain = false
-                    val chats = withContext(Dispatchers.IO) { readChats() }
+                    val (chats, nextExpiry) = withContext(Dispatchers.IO) {
+                        readChats() to runCatching { Core.messenger().nextMessageExpiry() }.getOrNull()
+                    }
 
                     // 🔐 Экран ушёл, пока читалась база: расшифрованные превью
                     // в очищенный список не возвращаются (см. onStop).
-                    if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) render(chats)
+                    if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                        render(chats)
+                        // Исчезнет последнее сообщение чата — превью сменится сразу.
+                        expiryWatch.schedule(nextExpiry)
+                    }
                 } while (showAgain && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
             } finally {
                 showing = false
             }
         }
     }
+
+    /** Перечитывание списка, когда исчезает ближайшее сообщение. */
+    private val expiryWatch = org.gasapp.app.ui.ExpiryWatch { showLocal() }
 
     /** Идёт чтение списка ([showLocal]). */
     private var showing = false
@@ -419,6 +429,9 @@ class ChatListActivity : AppCompatActivity() {
             val prefs = runCatching { messenger.chatPrefs() }.getOrDefault(emptyList()).associateBy { it.chatId }
             val photos = runCatching { messenger.chatPhotos() }.getOrDefault(emptyList())
                 .associate { it.chatId to photoOf(it.chatId, it.image) }
+            // Сроки исчезающих — одним вызовом на весь список.
+            val timers = runCatching { messenger.chatTimers() }.getOrDefault(emptyList())
+                .associate { it.chatId to it.seconds }
 
             // Все чаты с последним сообщением — одним вызовом
             // (`chatPreviews`), а не по два-три обращения к базе на чат.
@@ -449,6 +462,7 @@ class ChatListActivity : AppCompatActivity() {
                     pinned = (prefs[chatId]?.pinnedAt ?: 0L) > 0L,
                     muted = prefs[chatId]?.muted == true,
                     photo = photos[chatId],
+                    timer = timers[chatId] ?: 0u,
                 )
             }.let { chats ->
                 // Закреплённые — наверху (позже закреплённый — выше).

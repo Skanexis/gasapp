@@ -112,6 +112,8 @@ struct ChatScreen: View {
     @State private var blocked = false
     /// Таймер исчезающих в этом чате (для меню).
     @State private var timer: FfiChatTimer?
+    /// Когда исчезнет ближайшее сообщение (мс Unix) — тогда переписка перечитается.
+    @State private var nextExpiry: Int64?
     /// Когда последний раз заранее спрашивали discovery собеседника.
     @State private var lastPrefetch = Date.distantPast
     @State private var showSafety = false
@@ -350,7 +352,16 @@ struct ChatScreen: View {
                                image: PhotoStore.shared.chats[resolvedChatId])
                         VStack(alignment: .leading, spacing: 0) {
                             Text(title).font(GasFont.text(16, .bold)).foregroundStyle(GasAppColor.textPrimary)
-                            Text(verificationLabel.0).font(GasFont.text(11, .semibold)).foregroundStyle(verificationLabel.1)
+                            HStack(spacing: 6) {
+                                Text(verificationLabel.0).font(GasFont.text(11, .semibold)).foregroundStyle(verificationLabel.1)
+                                // Срок исчезающих — рядом, чтобы он был виден
+                                // всё время, пока пишешь, а не только в меню.
+                                if let seconds = timer?.seconds, seconds > 0 {
+                                    TimerBadge(seconds: seconds, compact: false)
+                                        .transition(.scale.combined(with: .opacity))
+                                }
+                            }
+                            .animation(.snappy(duration: 0.25), value: timer?.seconds)
                         }
                     }
                 }
@@ -383,24 +394,7 @@ struct ChatScreen: View {
                         if !resolvedChatId.isEmpty {
                             // Исчезающие сообщения: ядро стирает их у обоих по сроку.
                             Menu {
-                                // «Как в настройках» — чат следует общему таймеру;
-                                // остальное — своё для этого чата, оно сильнее.
-                                Button { followDefaultTimer() } label: {
-                                    if timer?.followsDefault == true {
-                                        Label(L10n.t("Как в настройках", "As in Settings", "Come nelle impostazioni"), systemImage: "checkmark")
-                                    } else {
-                                        Text(L10n.t("Как в настройках", "As in Settings", "Come nelle impostazioni"))
-                                    }
-                                }
-                                ForEach(TimerChoice.all, id: \.seconds) { choice in
-                                    Button { setTimer(choice.seconds) } label: {
-                                        if timer?.followsDefault == false && timer?.seconds == choice.seconds {
-                                            Label(choice.title, systemImage: "checkmark")
-                                        } else {
-                                            Text(choice.title)
-                                        }
-                                    }
-                                }
+                                timerChoices
                             } label: {
                                 Label {
                                     Text(L10n.t("Исчезающие сообщения", "Disappearing messages", "Messaggi effimeri"))
@@ -508,7 +502,20 @@ struct ChatScreen: View {
         // хвост переписки: с тремя-четырьмя живыми чатами это зов на каждое
         // сообщение, и 500 сообщений с вложениями каждый раз стояли перед
         // показом нового — и перед списком чатов (база одна).
-        .onChange(of: inbox.revision) { _, _ in refreshes.run { await refresh(tail: true) } }
+        .onChange(of: inbox.revision) { _, _ in
+            // Срок меняет и собеседник: его сообщение о таймере приходит, как обычное.
+            refreshes.run { await refresh(tail: true); await loadTimer() }
+        }
+        // Истёк срок ближайшего — перечитать целиком: исчезнувшее может
+        // лежать и старее хвоста, а склейка оставила бы его на экране.
+        .task(id: nextExpiry) {
+            guard let at = nextExpiry else { return }
+            let delay = max(0, at - CoreStore.nowMillis) + 500
+            try? await Task.sleep(for: .milliseconds(delay))
+            guard !Task.isCancelled else { return }
+            await refresh()
+            await loadTimer()
+        }
         // Пока чат открыт — новые сообщения забираются каждые 3 секунды.
         .onAppear { inbox.chatOpened() }
         .onDisappear { inbox.chatClosed() }
@@ -572,6 +579,27 @@ struct ChatScreen: View {
 
     static func date(of message: MessageRow) -> Date {
         Date(timeIntervalSince1970: TimeInterval(message.timestamp) / 1000)
+    }
+
+    /// Варианты срока: «Как в настройках» — чат следует общему таймеру;
+    /// остальное — своё для этого чата, оно сильнее. Выбранный — с галочкой.
+    @ViewBuilder private var timerChoices: some View {
+        Button { followDefaultTimer() } label: {
+            if timer?.followsDefault == true {
+                Label(L10n.t("Как в настройках", "As in Settings", "Come nelle impostazioni"), systemImage: "checkmark")
+            } else {
+                Text(L10n.t("Как в настройках", "As in Settings", "Come nelle impostazioni"))
+            }
+        }
+        ForEach(TimerChoice.all, id: \.seconds) { choice in
+            Button { setTimer(choice.seconds) } label: {
+                if timer?.followsDefault == false && timer?.seconds == choice.seconds {
+                    Label(choice.title, systemImage: "checkmark")
+                } else {
+                    Text(choice.title)
+                }
+            }
+        }
     }
 
     /// Срок исчезающих — подписью в меню чата.
@@ -703,7 +731,10 @@ struct ChatScreen: View {
     private func loadTimer() async {
         guard let messenger = try? CoreStore.shared.current(), !resolvedChatId.isEmpty else { return }
         let chat = resolvedChatId
-        timer = try? await Background.run { try messenger.chatDisappearingTimer(chatId: chat) }
+        let loaded = try? await Background.run { try messenger.chatDisappearingTimer(chatId: chat) }
+        if timer != loaded { timer = loaded }
+        let next = (try? await Background.run { try messenger.nextMessageExpiry() }) ?? nil
+        if nextExpiry != next { nextExpiry = next }
     }
 
     private func followDefaultTimer() {
@@ -733,7 +764,9 @@ struct ChatScreen: View {
             await loadTimer()
             toast = done
                 ? (seconds == 0 ? L10n.t("Исчезающие сообщения выключены", "Disappearing messages off", "Messaggi effimeri disattivati")
-                                : L10n.t("Новые сообщения будут исчезать у вас обоих", "New messages will disappear for both of you", "I nuovi messaggi spariranno per entrambi"))
+                                : L10n.t("Новые сообщения будут исчезать у вас обоих. Прежние останутся.",
+                         "New messages will disappear for both of you. Earlier ones stay.",
+                         "I nuovi messaggi spariranno per entrambi. Quelli precedenti restano."))
                 : L10n.t("Не удалось изменить", "Could not change it", "Impossibile modificarlo")
         }
     }
@@ -1558,13 +1591,11 @@ struct ChatScreen: View {
                     }
                     .disabled(contact == nil)
                     Menu {
-                        Button(L10n.t("Выключить", "Off", "Disattivati")) { setTimer(0) }
-                        Button(L10n.t("Через час", "After 1 hour", "Dopo 1 ora")) { setTimer(3600) }
-                        Button(L10n.t("Через сутки", "After 1 day", "Dopo 1 giorno")) { setTimer(86_400) }
-                        Button(L10n.t("Через неделю", "After 1 week", "Dopo 1 settimana")) { setTimer(604_800) }
+                        timerChoices
                     } label: {
                         SettingRow(icon: "timer", tone: .peach,
-                                   title: L10n.t("Исчезающие сообщения", "Disappearing messages", "Messaggi effimeri"))
+                                   title: L10n.t("Исчезающие сообщения", "Disappearing messages", "Messaggi effimeri"),
+                                   detail: timerSummary)
                     }
                     .disabled(resolvedChatId.isEmpty)
                 }

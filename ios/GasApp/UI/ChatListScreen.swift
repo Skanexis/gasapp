@@ -19,6 +19,8 @@ struct ChatRowModel: Identifiable, Hashable {
     var pinnedAt: Int64 = 0
     /// Без звука.
     var muted = false
+    /// Срок исчезающих сообщений, секунды; 0 — не исчезают.
+    var timer: UInt32 = 0
 }
 
 /// Список переписок — аналог `ChatListActivity`.
@@ -29,6 +31,8 @@ struct ChatListScreen: View {
     /// Перечитывания по сигналам входящих — по одному за раз.
     @State private var reloads = Coalescer()
     @State private var loaded = false
+    /// Когда исчезнет ближайшее сообщение (мс Unix) — тогда список перечитается.
+    @State private var nextExpiry: Int64?
     @State private var path: [Route] = []
     /// Ссылка на контакт, которую человек должен подтвердить.
     @State private var incomingLink: String?
@@ -154,6 +158,15 @@ struct ChatListScreen: View {
             .gasScreen()
         }
         .task { inbox.start(); await reload() }
+        // Исчезло последнее сообщение чата — превью сменится сразу, а не
+        // при следующем входящем.
+        .task(id: nextExpiry) {
+            guard let at = nextExpiry else { return }
+            let delay = max(0, at - CoreStore.nowMillis) + 500
+            try? await Task.sleep(for: .milliseconds(delay))
+            guard !Task.isCancelled else { return }
+            await reload()
+        }
         .onChange(of: model.pendingContactLink, initial: true) { _, link in
             guard let link else { return }
             model.pendingContactLink = nil
@@ -332,6 +345,9 @@ struct ChatListScreen: View {
             for contact in contacts { if let chat = contact.chatId { byChat[chat] = contact } }
             var prefs: [String: FfiChatPrefs] = [:]
             for item in (try? messenger.chatPrefs()) ?? [] { prefs[item.chatId] = item }
+            // Сроки исчезающих — одним вызовом на весь список.
+            var timers: [String: UInt32] = [:]
+            for item in (try? messenger.chatTimers()) ?? [] { timers[item.chatId] = item.seconds }
 
             // Все чаты с последним сообщением — одним вызовом
             // (`chatPreviews`), а не по два-три обращения к базе на чат.
@@ -354,7 +370,8 @@ struct ChatListScreen: View {
                     unread: unread[chatId] ?? 0,
                     lastOutgoing: last.flatMap { $0.outgoing ? $0.status : nil },
                     pinnedAt: prefs[chatId]?.pinnedAt ?? 0,
-                    muted: prefs[chatId]?.muted ?? false
+                    muted: prefs[chatId]?.muted ?? false,
+                    timer: timers[chatId] ?? 0
                 )
             }
             // Закреплённые — наверху (позже закреплённый — выше), остальные —
@@ -368,6 +385,8 @@ struct ChatListScreen: View {
             if rows.isEmpty { rows = loadedRows } else { withAnimation(.snappy(duration: 0.3)) { rows = loadedRows } }
         }
         if !loaded { loaded = true }
+        let next = (try? await Background.run { try messenger.nextMessageExpiry() }) ?? nil
+        if nextExpiry != next { nextExpiry = next }
     }
 }
 
@@ -420,6 +439,11 @@ struct ChatRowView: View {
     var body: some View {
         HStack(spacing: 12) {
             Avatar(name: row.peerUsername.isEmpty ? row.name : row.peerUsername, size: 52, image: photos.chats[row.id])
+                // Исчезающие сообщения — значком на аватаре: иначе понять,
+                // где переписка стирается, можно было только из меню чата.
+                .overlay(alignment: .bottomLeading) {
+                    if row.timer > 0 { TimerBadge(seconds: row.timer).offset(x: -3, y: 2) }
+                }
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
                     Text(row.name).font(GasFont.text(17, .bold)).foregroundStyle(GasAppColor.textPrimary)
