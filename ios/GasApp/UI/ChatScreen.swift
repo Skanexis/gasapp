@@ -321,6 +321,8 @@ struct ChatScreen: View {
         .animation(.snappy(duration: 0.2), value: pinnedId)
         .animation(.snappy(duration: 0.2), value: searching)
         .onChange(of: searchText) { _, text in findHits(text) }
+        // Ночное небо за сообщениями (`ChatWallpaper`).
+        .background { ChatWallpaper().ignoresSafeArea() }
         .gasScreen()
         .gasPushed()
         .navigationTitle(title)
@@ -1684,7 +1686,13 @@ struct MessageBubble: View {
         .padding(.horizontal, 11)
         .padding(.top, 7)
         .padding(.bottom, 6)
-        .background(bubbleShape.fill(message.outgoing ? GasAppColor.bubbleOutgoing : GasAppColor.bgCard))
+        .background(bubbleShape.fill(message.outgoing ? Self.outgoingFill : AnyShapeStyle(GasAppColor.bgCard)))
+        // Входящий — тонкой кромкой: на звёздном фоне край пузыря читается.
+        .overlay {
+            if !message.outgoing {
+                bubbleShape.stroke(GasAppColor.line.opacity(0.45), lineWidth: 0.6)
+            }
+        }
         .contentShape(.contextMenuPreview, bubbleShape)
         // Пузырь — не шире 340 точек; на узком экране его держит отступ 52.
         .frame(maxWidth: Self.maxWidth, alignment: message.outgoing ? .trailing : .leading)
@@ -1709,6 +1717,11 @@ struct MessageBubble: View {
     }
 
     static let maxWidth: CGFloat = 340
+
+    /// Свой пузырь — мягким градиентом сверху вниз, а не плоской заливкой.
+    private static let outgoingFill = AnyShapeStyle(LinearGradient(
+        colors: [Color(hex: 0x4A56D0), GasAppColor.bubbleOutgoing],
+        startPoint: .top, endPoint: .bottom))
 
     /// Углы: со стороны говорящего внутри «пачки» — мелкие, у последнего
     /// в пачке — хвостик (DESIGN.md: угол 6 со стороны говорящего).

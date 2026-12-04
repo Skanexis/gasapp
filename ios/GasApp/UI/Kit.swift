@@ -270,6 +270,51 @@ extension View {
     }
 }
 
+/// Фон переписки и канала — ночное небо (DESIGN.md, «Night scene»):
+/// мягкое индиго сверху, тёплый отсвет снизу и редкие звёзды. Плоская
+/// заливка за пузырями выглядела пустой; узор — неподвижный и рисуется
+/// один раз (`drawingGroup`), прокрутку он не утяжеляет.
+struct ChatWallpaper: View {
+    var body: some View {
+        ZStack {
+            GasAppColor.bgBase
+            RadialGradient(colors: [Color(hex: 0x2A3490, opacity: 0.55), .clear],
+                           center: .topLeading, startRadius: 0, endRadius: 520)
+            RadialGradient(colors: [Color(hex: 0xFFCB2E, opacity: 0.07), .clear],
+                           center: .bottomTrailing, startRadius: 0, endRadius: 460)
+            Canvas { context, size in
+                // Звёзды — по сетке с постоянным разбросом: один и тот же
+                // узор при каждом открытии, без мерцания при перерисовке.
+                var seed: UInt64 = 0x9E37_79B9_7F4A_7C15
+                func next() -> Double {
+                    seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+                    return Double(seed >> 11) / Double(1 << 53)
+                }
+                let step: CGFloat = 46
+                var y: CGFloat = 0
+                while y < size.height {
+                    var x: CGFloat = 0
+                    while x < size.width {
+                        if next() < 0.32 {
+                            let radius = CGFloat(0.5 + next() * 1.1)
+                            let point = CGPoint(x: x + CGFloat(next()) * step, y: y + CGFloat(next()) * step)
+                            let alpha = 0.10 + next() * 0.22
+                            context.fill(Path(ellipseIn: CGRect(x: point.x - radius, y: point.y - radius,
+                                                                width: radius * 2, height: radius * 2)),
+                                         with: .color(Color.white.opacity(alpha)))
+                        }
+                        x += step
+                    }
+                    y += step
+                }
+            }
+        }
+        .drawingGroup()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
 /// Знак премиума: золотой жетон с короной.
 ///
 /// `.pill` — с подписью, под именем в профиле; `.mark` — одна корона в

@@ -2,6 +2,7 @@
 
 import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Канал — аналог `ChannelActivity`: лента записей, реакции, медиа;
 /// владелец и админы публикуют.
@@ -214,6 +215,8 @@ struct ChannelScreen: View {
             if canPost { composer }
         }
         .animation(.snappy(duration: 0.25), value: message)
+        // Ночное небо за сообщениями (`ChatWallpaper`).
+        .background { ChatWallpaper().ignoresSafeArea() }
         .gasScreen()
         .gasPushed()
         .navigationTitle(title)
@@ -320,7 +323,11 @@ struct ChannelScreen: View {
     @ViewBuilder
     private func postMenu(_ post: FfiChannelPost) -> some View {
         if !post.text.isEmpty {
-            Button { UIPasteboard.general.string = post.text } label: {
+            Button {
+                // 🔐 Только на этом устройстве и на минуту, как в переписке.
+                UIPasteboard.general.setItems([[UTType.plainText.identifier: post.text]],
+                                              options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(60)])
+            } label: {
                 Label(L10n.t("Скопировать текст", "Copy text", "Copia testo"), systemImage: "doc.on.doc")
             }
         }

@@ -2,6 +2,7 @@
 
 import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 import UIKit
 
 /// Управление своим каналом — то же, что у владельца на Android
@@ -203,7 +204,10 @@ struct ChannelManageScreen: View {
                                 }
                                 Spacer()
                                 Button {
-                                    UIPasteboard.general.string = ChannelLinks.webLink(from: link)
+                                    // 🔐 Как всюду в приложении: только на этом устройстве (без
+                                    // «Универсального буфера») и на минуту.
+                                    UIPasteboard.general.setItems([[UTType.plainText.identifier: ChannelLinks.webLink(from: link)]],
+                                                                  options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(60)])
                                     UINotificationFeedbackGenerator().notificationOccurred(.success)
                                 } label: {
                                     Image(systemName: "doc.on.doc").font(.system(size: 15, weight: .semibold))
