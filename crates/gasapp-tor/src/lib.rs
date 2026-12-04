@@ -86,6 +86,13 @@ const RETRY_MAX: Duration = Duration::from_mins(1);
 /// и пачками (части файла, все устройства собеседника) — запас больше.
 const WARM_POOL: usize = 12;
 
+/// Запас, пока приложение свёрнуто ([`EmbeddedTor::set_foreground`]).
+/// 🔋 Полный запас перестраивается каждые [`WARM_MAX_AGE`] — двенадцать
+/// цепочек встречи за восемь минут, пока телефон лежит в кармане. В фоне
+/// держатся три: первое сообщение после возврата уходит без постройки,
+/// а остальной запас добирается по три сразу, пока человек читает.
+const WARM_BACKGROUND: usize = 3;
+
 /// Меньше стольких прогретых — запас на исходе: пополнять без пауз
 /// и по две постройки сразу.
 const WARM_LOW: usize = 6;
@@ -444,6 +451,13 @@ impl EmbeddedTor {
     /// Не ждёт: зовётся из потока платформы.
     pub fn network_changed(&self) {
         self.warm.reset();
+    }
+
+    /// Приложение на экране (`true`) или свёрнуто. 🔋 Свёрнутому — малый
+    /// запас прогретых цепочек ([`WARM_BACKGROUND`]) и ни одного открытого
+    /// потока; вернули — запас добирается сразу. Не ждёт.
+    pub fn set_foreground(&self, foreground: bool) {
+        self.warm.set_background(!foreground);
     }
 
     /// Адрес и порт, по которым платформа говорит с сервером через мост
@@ -821,6 +835,8 @@ struct WarmPool {
     hot_wake: tokio::sync::Notify,
     /// Номера записей: открытый поток возвращается в ту же запись.
     next_id: std::sync::atomic::AtomicU64,
+    /// Приложение свёрнуто: запас меньше ([`WARM_BACKGROUND`]).
+    background: std::sync::atomic::AtomicBool,
 }
 
 struct Warm {
@@ -999,6 +1015,34 @@ impl WarmPool {
             .ok()
             .and_then(|armed| *armed)
             .is_some_and(|until| Instant::now() < until)
+    }
+
+    /// Сколько прогретых держать сейчас: свёрнуто — меньше.
+    fn target_size(&self) -> usize {
+        if self.background.load(std::sync::atomic::Ordering::Relaxed) {
+            WARM_BACKGROUND
+        } else {
+            WARM_POOL
+        }
+    }
+
+    /// Приложение свернули или вернули. Свернули — открытые потоки
+    /// закрываются, лишние цепочки не перестраиваются, доживают свой срок.
+    /// Вернули — запас добирается сразу.
+    fn set_background(&self, background: bool) {
+        let was = self
+            .background
+            .swap(background, std::sync::atomic::Ordering::Relaxed);
+        if background {
+            // Свёрнутому отправка не грозит: окно «скоро отправка» закрыто,
+            // открытые потоки — тоже.
+            if let Ok(mut armed) = self.armed_until.lock() {
+                *armed = None;
+            }
+            self.cool();
+        } else if was {
+            self.taken.notify_one();
+        }
     }
 
     /// Сеть сменилась: всё готовое — на выброс, постройка — сразу.
@@ -1192,7 +1236,7 @@ async fn keep_warm<R: tor_rtcompat::Runtime>(
     let mut first = true;
     loop {
         for target in &targets {
-            while pool.fresh(target) < WARM_POOL {
+            while pool.fresh(target) < pool.target_size() {
                 if !first {
                     // Запас на исходе (идёт переписка) — пополнять быстрее.
                     tokio::time::sleep(warm_jitter(pool.fresh(target) < WARM_LOW)).await;
@@ -1409,6 +1453,19 @@ mod tests {
 
     fn target() -> (String, u16) {
         ("example.onion".to_owned(), 443)
+    }
+
+    /// Свёрнутому — малый запас и закрытое окно отправки.
+    #[test]
+    fn background_keeps_a_small_reserve_and_disarms() {
+        let pool = WarmPool::default();
+        assert_eq!(pool.target_size(), WARM_POOL);
+        pool.arm(Instant::now() + Duration::from_secs(30));
+        pool.set_background(true);
+        assert_eq!(pool.target_size(), WARM_BACKGROUND);
+        assert!(!pool.armed(), "свёрнутому окно отправки закрыто");
+        pool.set_background(false);
+        assert_eq!(pool.target_size(), WARM_POOL);
     }
 
     /// Подсказка продлевает «горячее» окно, но не укорачивает его.

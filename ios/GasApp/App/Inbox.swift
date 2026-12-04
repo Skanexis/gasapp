@@ -37,6 +37,14 @@ final class Inbox {
     /// Сколько экранов переписки сейчас открыто.
     private var chatsOpen = 0
 
+    /// Есть ли у телефона сеть вообще (`NetworkController`, NWPathMonitor).
+    /// Нет — опрос не идёт: вернувшаяся сеть зовёт `hurry()` сама.
+    var deviceOnline = true
+
+    /// Пауза, пока сети нет вовсе: страховка на случай, если монитор
+    /// пути промолчит о возвращении.
+    private static let offlineInterval: Double = 120
+
     /// Открыт сокет уведомлений: о новом скажет сервер, опрос — страховка
     /// (на случай, если соединение умерло молча и ping ещё не заметил).
     private static let socketInterval: Double = 30
@@ -211,6 +219,13 @@ final class Inbox {
             }
             network.requestFailed()
             failuresInRow += 1
+            // 🔋 Сети нет вовсе — не опрашивать каждые несколько секунд:
+            // вернувшаяся сеть разбудит приём сама (`NetworkController`).
+            if !deviceOnline {
+                interval = Self.offlineInterval
+                lastError = L10n.t("Нет связи с сервером", "No connection", "Nessuna connessione")
+                return
+            }
             // Один сбой через Tor — обычное дело (цепочка перестроилась):
             // повтор почти сразу и без «Нет связи». Прежде одна ошибка
             // держала «Нет связи» до следующего удачного приёма — до минуты,

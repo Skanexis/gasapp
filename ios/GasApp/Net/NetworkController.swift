@@ -81,8 +81,12 @@ final class NetworkController: @unchecked Sendable {
     private func pathChanged(_ path: NWPath) {
         guard path.status == .satisfied else {
             pathWasDown = true
+            // 🔋 Сети нет вовсе — приём и очередь не стучатся в пустоту:
+            // вернувшаяся сеть разбудит их сама (ниже).
+            Task { @MainActor in Inbox.shared.deviceOnline = false }
             return
         }
+        Task { @MainActor in Inbox.shared.deviceOnline = true }
         let signature = path.availableInterfaces
             .map { "\($0.type)-\($0.name)" }
             .joined(separator: ",")

@@ -42,6 +42,8 @@ class GasAppApplication : Application() {
         SafeArea.install(this)
         // Смена сети — сразу новые соединения, а не таймауты (NetworkWatch).
         org.gasapp.app.net.NetworkWatch.install(this)
+        // 🔋 Свёрнутому — малый запас цепочек Tor (AppVisibility).
+        org.gasapp.app.net.AppVisibility.install(this)
 
         // В фоне: запуск Tor читает каталог состояния с диска.
         Thread({ EmbeddedTor.prewarmIfChosen(this) }, "gasapp-tor-prewarm").start()

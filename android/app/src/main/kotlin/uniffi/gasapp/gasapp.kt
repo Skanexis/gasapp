@@ -1200,6 +1200,8 @@ internal open class UniffiVTableCallbackInterfaceHttpTransport(
 
 
 
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -1296,6 +1298,8 @@ fun uniffi_gasapp_checksum_func_start_embedded_tor(
 fun uniffi_gasapp_checksum_func_stop_direct_front(
 ): Short
 fun uniffi_gasapp_checksum_func_stop_embedded_tor(
+): Short
+fun uniffi_gasapp_checksum_func_tor_app_foreground(
 ): Short
 fun uniffi_gasapp_checksum_func_tor_network_changed(
 ): Short
@@ -2189,6 +2193,8 @@ fun uniffi_gasapp_fn_func_stop_direct_front(uniffi_out_err: UniffiRustCallStatus
 ): Unit
 fun uniffi_gasapp_fn_func_stop_embedded_tor(uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
+fun uniffi_gasapp_fn_func_tor_app_foreground(`foreground`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
 fun uniffi_gasapp_fn_func_tor_network_changed(uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_gasapp_fn_func_update_required(uniffi_out_err: UniffiRustCallStatus, 
@@ -2446,6 +2452,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_func_stop_embedded_tor() != 48495.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_gasapp_checksum_func_tor_app_foreground() != 30280.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_func_tor_network_changed() != 61095.toShort()) {
@@ -16173,6 +16182,20 @@ public object FfiConverterSequenceSequenceTypeFfiMessageButton: FfiConverterRust
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_gasapp_fn_func_stop_embedded_tor(
         _status)
+}
+    
+    
+
+        /**
+         * Приложение на экране (`true`) или свёрнуто. 🔋 Свёрнутому встроенный
+         * Tor держит малый запас прогретых цепочек и не держит открытых потоков;
+         * вернули — запас добирается сразу ([`EmbeddedTor::set_foreground`]).
+         * Не ждёт: замок занят — подсказка пропускается.
+         */ fun `torAppForeground`(`foreground`: kotlin.Boolean)
+        = 
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_func_tor_app_foreground(
+        FfiConverterBoolean.lower(`foreground`),_status)
 }
     
     

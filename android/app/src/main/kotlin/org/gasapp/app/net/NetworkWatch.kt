@@ -30,6 +30,14 @@ object NetworkWatch {
     @Volatile
     private var seen = false
 
+    /**
+     * Сети у телефона нет вовсе (была и пропала). 🔋 Очередь отправки
+     * тогда не повторяет попытки: вернувшаяся сеть зовёт её сама.
+     * До первого ответа системы — считается, что сеть есть.
+     */
+    val offline: Boolean
+        get() = seen && current == null
+
     /** Подписка на сеть по умолчанию — один раз, при запуске приложения. */
     fun install(context: Context) {
         val manager = context.getSystemService(ConnectivityManager::class.java) ?: return

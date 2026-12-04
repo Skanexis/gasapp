@@ -42,6 +42,19 @@ pub(crate) fn prepare_send() {
     }
 }
 
+/// Приложение на экране (`true`) или свёрнуто. 🔋 Свёрнутому встроенный
+/// Tor держит малый запас прогретых цепочек и не держит открытых потоков;
+/// вернули — запас добирается сразу ([`EmbeddedTor::set_foreground`]).
+/// Не ждёт: замок занят — подсказка пропускается.
+#[uniffi::export]
+pub fn tor_app_foreground(foreground: bool) {
+    if let Ok(running) = TOR.try_lock() {
+        if let Some(tor) = running.as_ref() {
+            tor.set_foreground(foreground);
+        }
+    }
+}
+
 /// Сеть устройства сменилась (Wi-Fi ↔ мобильная): заранее построенные
 /// цепочки Tor и открытые потоки шли через прежнюю — сбросить и построить
 /// заново ([`EmbeddedTor::network_changed`]); то же с запасом соединений

@@ -16,13 +16,19 @@ import kotlinx.coroutines.withContext
  * Сообщение записывается в базу сразу, «отправляется», без сети
  * (`ChatActivity.send`). Отсюда очередь уходит по порядку: сразу после
  * записи, после каждого удачного приёма, при появлении сети. Нет сети —
- * повтор каждые несколько секунд, сам. Не ушло за пять минут — ядро
- * ставит «не отправлено», и человек повторяет из меню сообщения.
+ * повтор сам: 3 секунды, затем всё реже, до минуты (🔋 радио без сети
+ * не будится каждые три секунды бесконечно). Любой зов извне — новое
+ * сообщение, приём, вернувшаяся сеть — снова сразу и часто. Не ушло
+ * за пять минут — ядро ставит «не отправлено», и человек повторяет
+ * из меню сообщения.
  *
  * Один проход за раз: зов посреди прохода — ещё один сразу после него.
  */
 object Outbox {
     private const val RETRY_MILLIS = 3_000L
+
+    /** Потолок паузы между повторами без сети. */
+    private const val MAX_RETRY_MILLIS = 60_000L
 
     private val _revision = MutableStateFlow(0)
 
@@ -33,8 +39,17 @@ object Outbox {
     private var again = false
     private var retry: Job? = null
 
+    /** Пауза до следующего повтора; растёт, пока очередь не уходит. */
+    private var retryDelay = RETRY_MILLIS
+
     /** Доставить очередь сейчас. Зовётся из главного потока. */
     fun kick() {
+        // Зов извне — сеть вернулась, новое сообщение: повторы снова частые.
+        retryDelay = RETRY_MILLIS
+        start()
+    }
+
+    private fun start() {
         retry?.cancel()
         retry = null
         if (running) {
@@ -61,6 +76,7 @@ object Outbox {
                     _revision.value = _revision.value + 1
                 }
                 if (report.sent > 0u) {
+                    retryDelay = RETRY_MILLIS
                     // Копии своим устройствам и сверка журнала — следом, в
                     // фоне: ядро пропускает вперёд следующие отправки.
                     AppScope.launch(Dispatchers.IO) {
@@ -72,10 +88,14 @@ object Outbox {
         } finally {
             running = false
         }
-        if (needRetry) {
+        // 🔋 Сети нет вовсе — повторять незачем: вернувшаяся сеть зовёт
+        // kick() сама (NetworkWatch).
+        if (needRetry && !org.gasapp.app.net.NetworkWatch.offline) {
+            val wait = retryDelay
+            retryDelay = (retryDelay * 2).coerceAtMost(MAX_RETRY_MILLIS)
             retry = AppScope.launch {
-                delay(RETRY_MILLIS)
-                kick()
+                delay(wait)
+                start()
             }
         }
     }
