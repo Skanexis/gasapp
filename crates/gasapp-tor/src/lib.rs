@@ -97,8 +97,8 @@ const WARM_MAX_AGE: Duration = Duration::from_mins(8);
 const WARM_CHECK: Duration = Duration::from_mins(1);
 
 /// Сколько потоков держать открытыми, пока ждут отправку ([`WarmPool::arm`]).
-/// Два: сообщение и квитанция либо «печатает» рядом с ним.
-const HOT_STREAMS: usize = 2;
+/// Три: discovery, конверт и квитанция либо «печатает» рядом с ними.
+const HOT_STREAMS: usize = 3;
 
 /// Сколько открытый поток годен — меньше 15 секунд, после которых nginx
 /// onion-входа закрывает соединение без начала TLS (`client_header_timeout`
@@ -111,6 +111,13 @@ const HOT_FOR: Duration = Duration::from_secs(30);
 
 /// Как часто проверять открытые потоки, пока пул «горячий».
 const HOT_CHECK: Duration = Duration::from_secs(1);
+
+/// Во сколько раз медленнее медианы цепочка считается медленной и не
+/// берётся в запас ([`WarmPool::offer`]).
+const SLOW_FACTOR: u32 = 2;
+
+/// Сколько замеренных цепочек нужно, чтобы судить о медиане.
+const SLOW_MIN_SAMPLES: usize = 3;
 
 /// Предел открытия одного потока для запаса.
 const HOT_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -707,6 +714,16 @@ struct Warm {
     heating: bool,
     /// Уже открытый поток к сервису — без единого байта данных.
     hot: Option<Hot>,
+    /// Круг через цепочку: время открытия пустого потока. Запросы берут
+    /// самые быстрые цепочки первыми.
+    rtt: Option<Duration>,
+}
+
+impl Warm {
+    /// Для сравнения: не замеренная — после замеренных.
+    fn speed(&self) -> Duration {
+        self.rtt.unwrap_or(Duration::MAX)
+    }
 }
 
 /// Открытый поток к onion-сервису, ещё без данных.
@@ -746,17 +763,30 @@ impl WarmPool {
         let (taken, was_hot) = {
             let mut ready = self.ready.lock().ok()?;
             ready.retain(|warm| warm.at.elapsed() < WARM_MAX_AGE);
-            let hot = ready.iter_mut().position(|warm| {
-                &warm.target == target && warm.hot.as_mut().is_some_and(Hot::usable)
-            });
-            let position = hot.or_else(|| {
-                // Без открытого потока — та, что не открывается сейчас: иначе
-                // открытие для запаса потратилось бы впустую.
+            // Из годных — самая быстрая цепочка.
+            let hot = ready
+                .iter_mut()
+                .enumerate()
+                .filter(|(_, warm)| &warm.target == target)
+                .filter_map(|(index, warm)| {
+                    let speed = warm.speed();
+                    warm.hot.as_mut().is_some_and(Hot::usable).then_some((index, speed))
+                })
+                .min_by_key(|(_, speed)| *speed)
+                .map(|(index, _)| index);
+            let fastest = |heating: Option<bool>| {
                 ready
                     .iter()
-                    .position(|warm| &warm.target == target && !warm.heating)
-                    .or_else(|| ready.iter().position(|warm| &warm.target == target))
-            })?;
+                    .enumerate()
+                    .filter(|(_, warm)| {
+                        &warm.target == target && heating.is_none_or(|flag| warm.heating == flag)
+                    })
+                    .min_by_key(|(_, warm)| warm.speed())
+                    .map(|(index, _)| index)
+            };
+            // Без открытого потока — та, что не открывается сейчас: иначе
+            // открытие для запаса потратилось бы впустую.
+            let position = hot.or_else(|| fastest(Some(false)).or_else(|| fastest(None)))?;
             let warm = ready.remove(position)?;
             match (hot, warm.hot) {
                 (Some(_), Some(open)) => (Taken::Hot(Box::new(open.stream)), true),
@@ -779,7 +809,40 @@ impl WarmPool {
         })
     }
 
+    /// Принять построенную цепочку, если она не медленная: круг больше
+    /// [`SLOW_FACTOR`] медиан запаса — отказ, построится другая. Пока
+    /// замеров мало, берётся любая: на медленной сети (мосты) медленны все.
+    ///
+    /// 🔐 Отбор лишь отбрасывает худшие из построенных Arti цепочек, как
+    /// его же отсечка по времени постройки; выбор узлов не меняется.
+    fn offer(&self, target: (String, u16), token: IsolationToken, rtt: Option<Duration>) -> bool {
+        if let (Some(rtt), Ok(ready)) = (rtt, self.ready.lock()) {
+            let mut measured: Vec<Duration> = ready
+                .iter()
+                .filter(|warm| warm.target == target)
+                .filter_map(|warm| warm.rtt)
+                .collect();
+            if measured.len() >= SLOW_MIN_SAMPLES {
+                measured.sort_unstable();
+                let median = measured
+                    .len()
+                    .checked_div(2)
+                    .and_then(|middle| measured.get(middle).copied());
+                if median.is_some_and(|median| rtt > median.saturating_mul(SLOW_FACTOR)) {
+                    return false;
+                }
+            }
+        }
+        self.put_measured(target, token, rtt);
+        true
+    }
+
+    #[cfg(test)]
     fn put(&self, target: (String, u16), token: IsolationToken) {
+        self.put_measured(target, token, None);
+    }
+
+    fn put_measured(&self, target: (String, u16), token: IsolationToken, rtt: Option<Duration>) {
         let id = self
             .next_id
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -791,6 +854,7 @@ impl WarmPool {
                 at: Instant::now(),
                 heating: false,
                 hot: None,
+                rtt,
             });
         }
     }
@@ -841,9 +905,13 @@ impl WarmPool {
             }
         }
         let wanted = HOT_STREAMS.saturating_sub(open);
-        ready
+        // Открывать — на самых быстрых цепочках.
+        let mut idle: Vec<&mut Warm> = ready
             .iter_mut()
             .filter(|warm| &warm.target == target && warm.hot.is_none() && !warm.heating)
+            .collect();
+        idle.sort_by_key(|warm| warm.speed());
+        idle.into_iter()
             .take(wanted)
             .map(|warm| {
                 warm.heating = true;
@@ -854,12 +922,16 @@ impl WarmPool {
 
     /// Поток для запаса открыт (или нет). Записи уже нет — её забрало
     /// соединение, пока поток открывался: поток закрывается пустым.
-    fn heated(&self, id: u64, stream: Option<DataStream>) {
+    fn heated(&self, id: u64, stream: Option<DataStream>, rtt: Duration) {
         let Ok(mut ready) = self.ready.lock() else {
             return;
         };
         if let Some(warm) = ready.iter_mut().find(|warm| warm.id == id) {
             warm.heating = false;
+            if stream.is_some() {
+                // Свежий замер той же цепочки.
+                warm.rtt = Some(rtt);
+            }
             warm.hot = stream.map(|stream| Hot {
                 stream,
                 at: Instant::now(),
@@ -894,6 +966,7 @@ async fn keep_hot<R: tor_rtcompat::Runtime>(
                     let mut prefs = StreamPrefs::new();
                     prefs.set_isolation(token);
                     prefs.connect_to_onion_services(BoolOrAuto::Explicit(true));
+                    let started = Instant::now();
                     let stream = tokio::time::timeout(
                         HOT_CONNECT_TIMEOUT,
                         client.connect_with_prefs(target, &prefs),
@@ -901,7 +974,7 @@ async fn keep_hot<R: tor_rtcompat::Runtime>(
                     .await
                     .ok()
                     .and_then(Result::ok);
-                    pool.heated(id, stream);
+                    pool.heated(id, stream, started.elapsed());
                 });
             }
         }
@@ -956,17 +1029,22 @@ async fn keep_warm<R: tor_rtcompat::Runtime>(
                 let built = if pool.fresh(target) < WARM_CRITICAL {
                     let (first, second) =
                         tokio::join!(warm_one(&client, target), warm_one(&client, target));
-                    [first, second]
-                        .into_iter()
-                        .flatten()
-                        .map(|token| pool.put(target.clone(), token))
-                        .count()
+                    let mut built = 0_usize;
+                    for (token, rtt) in [first, second].into_iter().flatten() {
+                        // Отвергнутая медленная тоже построена: строится
+                        // следующая без паузы на сбой.
+                        pool.offer(target.clone(), token, rtt);
+                        built = built.saturating_add(1);
+                    }
+                    built
                 } else {
-                    warm_one(&client, target)
-                        .await
-                        .map(|token| pool.put(target.clone(), token))
-                        .into_iter()
-                        .count()
+                    match warm_one(&client, target).await {
+                        Some((token, rtt)) => {
+                            pool.offer(target.clone(), token, rtt);
+                            1
+                        }
+                        None => 0,
+                    }
                 };
                 if built == 0 {
                     tokio::time::sleep(RETRY_FIRST).await;
@@ -983,11 +1061,13 @@ async fn keep_warm<R: tor_rtcompat::Runtime>(
 }
 
 /// Одна прогретая изоляция: цепочка встречи с сервисом построена и
-/// остаётся у Arti, соединение закрыто.
+/// остаётся у Arti, соединение закрыто. Второй пустой поток по готовой
+/// цепочке — замер её круга ([`WarmPool::offer`]): в Tor круг разных
+/// цепочек различается в разы, и запросы берут быстрые.
 async fn warm_one<R: tor_rtcompat::Runtime>(
     client: &Arc<TorClient<R>>,
     target: &(String, u16),
-) -> Option<IsolationToken> {
+) -> Option<(IsolationToken, Option<Duration>)> {
     let token = IsolationToken::new();
     let mut prefs = StreamPrefs::new();
     prefs.set_isolation(token);
@@ -996,7 +1076,20 @@ async fn warm_one<R: tor_rtcompat::Runtime>(
         // Соединение не нужно — нужна цепочка, она остаётся у Arti.
         Ok(stream) => {
             drop(stream);
-            Some(token)
+            // 🔐 Замер — пустой поток без единого байта, как и первый.
+            let started = Instant::now();
+            let rtt = tokio::time::timeout(
+                HOT_CONNECT_TIMEOUT,
+                client.connect_with_prefs(target.clone(), &prefs),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .map(|probe| {
+                drop(probe);
+                started.elapsed()
+            });
+            Some((token, rtt))
         }
         Err(error) => {
             tracing::debug!(kind = ?error.kind(), "tor: warm isolation failed");
@@ -1158,6 +1251,9 @@ mod tests {
         for _ in 0..3 {
             pool.put(target(), IsolationToken::new());
         }
+        for _ in 0..HOT_STREAMS {
+            pool.put(target(), IsolationToken::new());
+        }
         let heating = pool.to_heat(&target());
         assert_eq!(heating.len(), HOT_STREAMS);
         assert!(pool.to_heat(&target()).is_empty(), "уже открываются");
@@ -1177,7 +1273,7 @@ mod tests {
         let heating = pool.to_heat(&target());
         assert_eq!(heating.len(), 1);
         assert!(matches!(pool.take(&target()), Some(Taken::Token(_))));
-        pool.heated(heating[0].0, None);
+        pool.heated(heating[0].0, None, Duration::ZERO);
         assert!(pool.ready.lock().expect("замок").is_empty());
         assert!(pool.take(&target()).is_none());
     }
@@ -1188,8 +1284,29 @@ mod tests {
         let pool = WarmPool::default();
         pool.put(target(), IsolationToken::new());
         let first = pool.to_heat(&target());
-        pool.heated(first[0].0, None);
+        pool.heated(first[0].0, None, Duration::ZERO);
         assert_eq!(pool.to_heat(&target()).len(), 1);
+    }
+
+    /// Медленная цепочка (больше двух медиан) в запас не берётся, пока
+    /// замеров мало — берётся любая; запрос берёт самую быструю.
+    #[test]
+    fn slow_circuits_are_dropped_and_fast_ones_taken_first() {
+        let pool = WarmPool::default();
+        let ms = Duration::from_millis;
+        assert!(pool.offer(target(), IsolationToken::new(), Some(ms(5_000))), "замеров мало");
+        assert!(pool.offer(target(), IsolationToken::new(), Some(ms(400))));
+        let fast = IsolationToken::new();
+        assert!(pool.offer(target(), fast, Some(ms(300))));
+        // Медиана из 300, 400, 5000 — 400: 900 — медленно, 700 — нет.
+        assert!(!pool.offer(target(), IsolationToken::new(), Some(ms(900))));
+        assert!(pool.offer(target(), IsolationToken::new(), Some(ms(700))));
+        assert!(pool.offer(target(), IsolationToken::new(), None), "без замера — берётся");
+
+        let Some(Taken::Token(token)) = pool.take(&target()) else {
+            panic!("ожидалась изоляция");
+        };
+        assert_eq!(token, fast, "первой — самая быстрая");
     }
 
     /// 🔐 Мост без назначений не запускается: он никого бы не пустил,
