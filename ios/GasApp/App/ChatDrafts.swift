@@ -19,14 +19,28 @@ enum ChatDrafts {
     }
 
     /// Запоминает черновик; пустой (или из пробелов) — стирает.
+    ///
+    /// 🔐 Запертому — ничего: экран чата исчезает уже после запирания, и
+    /// его `onDisappear` вернул бы недописанное в память запертого
+    /// приложения. Проверка — и после записи: `CoreStore.close` сначала
+    /// забывает мессенджер, потом стирает черновики, так что запирание,
+    /// проскочившее между ними, сотрёт и этот.
     static func put(_ key: String, _ text: String) {
         guard !key.isEmpty else { return }
-        lock.lock(); defer { lock.unlock() }
-        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            texts[key] = nil
-        } else {
-            texts[key] = text
+        let blank = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard !blank, CoreStore.shared.isUnlocked else {
+            remove(key)
+            return
         }
+        lock.lock()
+        texts[key] = text
+        lock.unlock()
+        if !CoreStore.shared.isUnlocked { remove(key) }
+    }
+
+    private static func remove(_ key: String) {
+        lock.lock(); defer { lock.unlock() }
+        texts[key] = nil
     }
 
     /// Стирает все черновики: хранилище заперто.

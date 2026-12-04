@@ -2348,7 +2348,7 @@ async fn send_sealed_message(
     )
     .await?;
 
-    wake_recipient(&state, request.destination_device_id).await;
+    wake_recipient(&state, request.destination_device_id);
 
     Ok(Json(envelope_id))
 }
@@ -2436,7 +2436,7 @@ async fn send_sealed_batch(
     )
     .await?;
 
-    wake_recipient(&state, destination).await;
+    wake_recipient(&state, destination);
 
     Ok(Json(SealedBatchResponse {
         ids,
@@ -2445,12 +2445,20 @@ async fn send_sealed_batch(
 }
 
 /// Новое в очереди: сокет получателя и push — один раз на постановку.
-async fn wake_recipient(state: &AppState, device_id: Uuid) {
-    if let Err(error) = crate::hub::broadcast(&state.pool, device_id).await {
-        tracing::warn!(%error, "не удалось разослать уведомление");
-    }
+///
+/// Не задерживает ответ отправителю: конверт уже в очереди, а уведомление
+/// и запрос push-токена — ещё два обращения к базе. 🔐 Заодно время ответа
+/// анонимной отправке больше не зависит от того, есть ли у получателя
+/// push-токен: прежде по нему отправитель мог это различить.
+fn wake_recipient(state: &Arc<AppState>, device_id: Uuid) {
+    let state = Arc::clone(state);
+    tokio::spawn(async move {
+        if let Err(error) = crate::hub::broadcast(&state.pool, device_id).await {
+            tracing::warn!(%error, "не удалось разослать уведомление");
+        }
 
-    crate::push::wake_device(&state.pool, state.push.as_ref(), device_id).await;
+        crate::push::wake_device(&state.pool, state.push.as_ref(), device_id).await;
+    });
 }
 
 /// Право на анонимную отправку одного конверта: ключ доступа получателя

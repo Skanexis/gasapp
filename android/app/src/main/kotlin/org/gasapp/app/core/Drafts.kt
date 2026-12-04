@@ -17,10 +17,19 @@ object Drafts {
     /** Черновик чата; пусто — нет. */
     fun get(key: String): String = texts[key].orEmpty()
 
-    /** Запоминает черновик; пустой (или из пробелов) — стирает. */
+    /**
+     * Запоминает черновик; пустой (или из пробелов) — стирает.
+     *
+     * 🔐 Запертому — ничего: экран чата закрывается уже после запирания
+     * ([AutoLock.lockNow] — сначала [Core.close], потом экраны), и его
+     * `onStop` вернул бы недописанное в память запертого приложения. Под
+     * замком [Core]: запирание не проскочит между проверкой и записью.
+     */
     fun put(key: String, text: String) {
         if (key.isEmpty()) return
-        if (text.isBlank()) texts.remove(key) else texts[key] = text
+        synchronized(Core) {
+            if (text.isBlank() || !Core.isUnlocked) texts.remove(key) else texts[key] = text
+        }
     }
 
     /** Стирает все черновики: хранилище заперто. */
