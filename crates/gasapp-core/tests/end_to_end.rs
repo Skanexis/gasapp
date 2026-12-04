@@ -7516,20 +7516,29 @@ fn queued_messages_are_in_the_chat_at_once_and_go_out_in_order() {
     );
     assert!(alice.outbox_pending().expect("очередь"));
 
-    let report = alice.flush_outbox(now(), &mut OsRng, &|| true).expect("доставка");
+    let report = alice
+        .flush_outbox(now(), &mut OsRng, &|| true)
+        .expect("доставка");
     assert_eq!((report.sent, report.failed, report.remaining), (3, 0, 0));
     assert!(!report.offline);
     assert!(!alice.outbox_pending().expect("очередь"));
-    assert!(queued_texts(&alice).iter().all(|(_, status)| *status == MessageStatus::Sent));
+    assert!(queued_texts(&alice)
+        .iter()
+        .all(|(_, status)| *status == MessageStatus::Sent));
     alice.run_post_send(now(), &mut OsRng).expect("следом");
 
     let bob_device = bob.own_device_id().expect("устройство").expect("есть");
     bob.receive_messages(&bob_device, now()).expect("приём");
-    let received: Vec<String> = queued_texts(&bob).into_iter().map(|(text, _)| text).collect();
+    let received: Vec<String> = queued_texts(&bob)
+        .into_iter()
+        .map(|(text, _)| text)
+        .collect();
     assert_eq!(received, vec!["one", "two", "three"]);
 
     // Пустая очередь — ничего не делает.
-    let report = alice.flush_outbox(now(), &mut OsRng, &|| true).expect("пусто");
+    let report = alice
+        .flush_outbox(now(), &mut OsRng, &|| true)
+        .expect("пусто");
     assert_eq!(report.sent, 0);
 }
 
@@ -7547,7 +7556,9 @@ fn outbox_rounds_send_one_per_chat_with_fresh_discovery_each() {
         .expect("сессия");
 
     for text in ["one", "two", "three"] {
-        alice.queue_message("bob", text, None, later(1)).expect("в очереди");
+        alice
+            .queue_message("bob", text, None, later(1))
+            .expect("в очереди");
     }
     let mut order = Vec::new();
     for round in 0..3_i64 {
@@ -7582,7 +7593,10 @@ fn outbox_rounds_send_one_per_chat_with_fresh_discovery_each() {
     alice.run_post_send(later(10), &mut OsRng).expect("следом");
     let bob_device = bob.own_device_id().expect("устройство").expect("есть");
     bob.receive_messages(&bob_device, later(11)).expect("приём");
-    let received: Vec<String> = queued_texts(&bob).into_iter().map(|(text, _)| text).collect();
+    let received: Vec<String> = queued_texts(&bob)
+        .into_iter()
+        .map(|(text, _)| text)
+        .collect();
     assert_eq!(received, vec!["warm-up", "one", "two", "three", "after"]);
 }
 
@@ -7599,7 +7613,9 @@ fn prefetched_discoveries_serve_one_message_each() {
         .send_message("bob", "warm-up", now(), &mut OsRng)
         .expect("сессия");
     for text in ["one", "two", "three"] {
-        alice.queue_message("bob", text, None, later(1)).expect("в очереди");
+        alice
+            .queue_message("bob", text, None, later(1))
+            .expect("в очереди");
     }
     assert_eq!(alice.outbox_count_for("bob").expect("очередь"), 3);
 
@@ -7665,7 +7681,9 @@ fn outbox_peer_delivers_in_order_with_fresh_discovery_each() {
         .expect("сессия");
 
     for text in ["one", "two"] {
-        alice.queue_message("bob", text, None, later(1)).expect("в очереди");
+        alice
+            .queue_message("bob", text, None, later(1))
+            .expect("в очереди");
     }
 
     server.state.borrow_mut().sends_refused = true;
@@ -7682,21 +7700,30 @@ fn outbox_peer_delivers_in_order_with_fresh_discovery_each() {
             .flush_outbox_peer("bob", later(round), &mut OsRng)
             .expect("доставка");
         assert_eq!((report.sent, report.remaining), (1, left));
-        assert_eq!(server.discovery_count(), before + 1, "свой discovery у сообщения");
+        assert_eq!(
+            server.discovery_count(),
+            before + 1,
+            "свой discovery у сообщения"
+        );
     }
     let report = alice
         .flush_outbox_peer("bob", later(5), &mut OsRng)
         .expect("пусто");
     assert_eq!((report.sent, report.remaining), (0, 0));
     assert_eq!(
-        alice.flush_outbox_peer("nobody_here", later(5), &mut OsRng).expect("незнакомый"),
+        alice
+            .flush_outbox_peer("nobody_here", later(5), &mut OsRng)
+            .expect("незнакомый"),
         gasapp_core::client::OutboxReport::default()
     );
 
     alice.run_post_send(later(6), &mut OsRng).expect("следом");
     let bob_device = bob.own_device_id().expect("устройство").expect("есть");
     bob.receive_messages(&bob_device, later(7)).expect("приём");
-    let received: Vec<String> = queued_texts(&bob).into_iter().map(|(text, _)| text).collect();
+    let received: Vec<String> = queued_texts(&bob)
+        .into_iter()
+        .map(|(text, _)| text)
+        .collect();
     assert_eq!(received, vec!["warm-up", "one", "two"]);
 }
 
@@ -7713,15 +7740,25 @@ fn queued_message_waits_for_the_network_and_then_goes_out() {
     alice
         .queue_message("bob", "later", None, now())
         .expect("в очереди");
-    let report = alice.flush_outbox(now(), &mut OsRng, &|| true).expect("проход");
+    let report = alice
+        .flush_outbox(now(), &mut OsRng, &|| true)
+        .expect("проход");
     assert!(report.offline);
     assert_eq!((report.sent, report.remaining), (0, 1));
-    assert_eq!(queued_texts(&alice), vec![("later".to_owned(), MessageStatus::Pending)]);
+    assert_eq!(
+        queued_texts(&alice),
+        vec![("later".to_owned(), MessageStatus::Pending)]
+    );
 
     server.state.borrow_mut().sends_refused = false;
-    let report = alice.flush_outbox(now(), &mut OsRng, &|| true).expect("доставка");
+    let report = alice
+        .flush_outbox(now(), &mut OsRng, &|| true)
+        .expect("доставка");
     assert_eq!(report.sent, 1);
-    assert_eq!(queued_texts(&alice), vec![("later".to_owned(), MessageStatus::Sent)]);
+    assert_eq!(
+        queued_texts(&alice),
+        vec![("later".to_owned(), MessageStatus::Sent)]
+    );
 
     let bob_device = bob.own_device_id().expect("устройство").expect("есть");
     bob.receive_messages(&bob_device, now()).expect("приём");
@@ -7743,18 +7780,31 @@ fn stale_queued_message_fails_and_retry_sends_the_same_message() {
         .expect("в очереди")
         .expect("чат известен");
 
-    let report = alice.flush_outbox(now(), &mut OsRng, &|| true).expect("проход");
+    let report = alice
+        .flush_outbox(now(), &mut OsRng, &|| true)
+        .expect("проход");
     assert_eq!(report.sent, 0, "старше пяти минут — не уходит само");
-    assert_eq!(queued_texts(&alice), vec![("slow".to_owned(), MessageStatus::Failed)]);
+    assert_eq!(
+        queued_texts(&alice),
+        vec![("slow".to_owned(), MessageStatus::Failed)]
+    );
 
     assert!(alice.retry_message(&id, now()).expect("повтор"));
-    assert_eq!(queued_texts(&alice), vec![("slow".to_owned(), MessageStatus::Pending)]);
+    assert_eq!(
+        queued_texts(&alice),
+        vec![("slow".to_owned(), MessageStatus::Pending)]
+    );
     // Ушедшее и стоящее в очереди повторять нечего.
     assert!(!alice.retry_message(&id, now()).expect("уже в очереди"));
 
-    let report = alice.flush_outbox(now(), &mut OsRng, &|| true).expect("доставка");
+    let report = alice
+        .flush_outbox(now(), &mut OsRng, &|| true)
+        .expect("доставка");
     assert_eq!(report.sent, 1);
-    assert_eq!(queued_texts(&alice), vec![("slow".to_owned(), MessageStatus::Sent)]);
+    assert_eq!(
+        queued_texts(&alice),
+        vec![("slow".to_owned(), MessageStatus::Sent)]
+    );
 
     let bob_device = bob.own_device_id().expect("устройство").expect("есть");
     bob.receive_messages(&bob_device, now()).expect("приём");

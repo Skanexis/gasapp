@@ -824,11 +824,24 @@ mod tests {
             .with_tls_front("api.gasapp.invalid", 80, "GasApp.Example.org", 443)
             .expect("фронт");
 
-        let front = list.route(&target("API.gasapp.invalid", 80)).expect("фронт разрешён");
-        assert_eq!((front.host.as_str(), front.port, front.tls), (ONION, 443, true));
-        let direct = list.route(&target("gasapp.example.org", 443)).expect("сервер");
-        assert_eq!((direct.host.as_str(), direct.port, direct.tls), (ONION, 443, false));
-        assert!(list.route(&target("api.gasapp.invalid", 443)).is_none(), "другой порт");
+        let front = list
+            .route(&target("API.gasapp.invalid", 80))
+            .expect("фронт разрешён");
+        assert_eq!(
+            (front.host.as_str(), front.port, front.tls),
+            (ONION, 443, true)
+        );
+        let direct = list
+            .route(&target("gasapp.example.org", 443))
+            .expect("сервер");
+        assert_eq!(
+            (direct.host.as_str(), direct.port, direct.tls),
+            (ONION, 443, false)
+        );
+        assert!(
+            list.route(&target("api.gasapp.invalid", 443)).is_none(),
+            "другой порт"
+        );
         assert!(list.route(&target("other.gasapp.invalid", 80)).is_none());
 
         assert!(Allowlist::new([("gasapp.example.org", 443)])

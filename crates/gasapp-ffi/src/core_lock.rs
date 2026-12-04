@@ -168,7 +168,10 @@ mod tests {
         assert_eq!(result, 7);
         assert!(lock.held_by_current_thread(), "замок снова у держателя");
         let waited = other.join().expect("поток");
-        assert!(waited < Duration::from_millis(250), "ждал весь запрос: {waited:?}");
+        assert!(
+            waited < Duration::from_millis(250),
+            "ждал весь запрос: {waited:?}"
+        );
         drop(guard);
         assert!(!lock.held_by_current_thread());
     }

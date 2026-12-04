@@ -35,7 +35,9 @@ use std::sync::Arc;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::WebPkiServerVerifier;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::{CertificateError, ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
+use rustls::{
+    CertificateError, ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme,
+};
 use sha2::{Digest, Sha256};
 
 use crate::TorError;
@@ -87,19 +89,25 @@ impl TlsFront {
         if settings.pins.len() < 2 {
             return Err(TorError::Config);
         }
-        let server_name = ServerName::try_from(settings.server_name.clone())
-            .map_err(|_| TorError::Config)?;
+        let server_name =
+            ServerName::try_from(settings.server_name.clone()).map_err(|_| TorError::Config)?;
 
         let mut roots = RootCertStore::empty();
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         let roots = Arc::new(roots);
         let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let inner = WebPkiServerVerifier::builder_with_provider(Arc::clone(&roots), Arc::clone(&provider))
-            .build()
-            .map_err(|_| TorError::Config)?;
+        let inner =
+            WebPkiServerVerifier::builder_with_provider(Arc::clone(&roots), Arc::clone(&provider))
+                .build()
+                .map_err(|_| TorError::Config)?;
         let anchors = webpki_roots::TLS_SERVER_ROOTS
             .iter()
-            .map(|anchor| (anchor.subject.to_vec(), pin_of(&der_sequence(&anchor.subject_public_key_info))))
+            .map(|anchor| {
+                (
+                    anchor.subject.to_vec(),
+                    pin_of(&der_sequence(&anchor.subject_public_key_info)),
+                )
+            })
             .collect();
         let verifier = PinnedVerifier {
             inner,
@@ -175,9 +183,13 @@ impl ServerCertVerifier for PinnedVerifier {
         ocsp_response: &[u8],
         now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        let verified =
-            self.inner
-                .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)?;
+        let verified = self.inner.verify_server_cert(
+            end_entity,
+            intermediates,
+            server_name,
+            ocsp_response,
+            now,
+        )?;
         // После срока набора — только обычная проверка, как на платформах:
         // пиннинг «протухает», а не обрывает связь навсегда.
         if !self.pins_active(now) {
@@ -322,7 +334,10 @@ mod tests {
             anchors: webpki_roots::TLS_SERVER_ROOTS
                 .iter()
                 .map(|anchor| {
-                    (anchor.subject.to_vec(), pin_of(&der_sequence(&anchor.subject_public_key_info)))
+                    (
+                        anchor.subject.to_vec(),
+                        pin_of(&der_sequence(&anchor.subject_public_key_info)),
+                    )
                 })
                 .collect(),
         }
@@ -398,7 +413,15 @@ mod tests {
             pins_expire: settings.pins_expire,
             anchors: Vec::new(),
         };
-        assert!(verifier.pins_active(UnixTime::since_unix_epoch(std::time::Duration::from_secs(999))));
-        assert!(!verifier.pins_active(UnixTime::since_unix_epoch(std::time::Duration::from_secs(1_000))));
+        assert!(
+            verifier.pins_active(UnixTime::since_unix_epoch(std::time::Duration::from_secs(
+                999
+            )))
+        );
+        assert!(
+            !verifier.pins_active(UnixTime::since_unix_epoch(std::time::Duration::from_secs(
+                1_000
+            )))
+        );
     }
 }

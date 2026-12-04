@@ -27,7 +27,9 @@ use std::collections::{HashMap, HashSet};
 
 use gasapp_net::client::Transport;
 use gasapp_storage::MessageStatus;
-use gasapp_types::{canonical_username, ChatId, GasAppError, MessageId, PublicKeyBytes, Result, Timestamp};
+use gasapp_types::{
+    canonical_username, ChatId, GasAppError, MessageId, PublicKeyBytes, Result, Timestamp,
+};
 use rand_core::{CryptoRng, RngCore};
 
 use super::{derive_chat_id, ChatRequest, Client};
@@ -85,7 +87,14 @@ impl<T: Transport> Client<T> {
             self.storage
                 .set_chat_request_state(&chat_id, ChatRequest::Outgoing)?;
         }
-        self.store_message(&chat_id, message_id, text, now, true, MessageStatus::Pending)?;
+        self.store_message(
+            &chat_id,
+            message_id,
+            text,
+            now,
+            true,
+            MessageStatus::Pending,
+        )?;
         if let Some(target) = &reply_to {
             self.storage.set_reply(&message_id, target)?;
         }
@@ -200,7 +209,9 @@ impl<T: Transport> Client<T> {
                         stopped.insert(message.chat_id);
                     }
                 }
-                Err(GasAppError::Network) if self.outbox_attempt(&message.id) < OUTBOX_NETWORK_ATTEMPTS => {
+                Err(GasAppError::Network)
+                    if self.outbox_attempt(&message.id) < OUTBOX_NETWORK_ATTEMPTS =>
+                {
                     // Сети нет — снова в очередь (доставка пометила его
                     // «не отправлено»): уйдёт, когда сеть появится.
                     self.storage
@@ -294,7 +305,9 @@ impl<T: Transport> Client<T> {
                 report.sent = 1;
                 report.remaining = waiting;
             }
-            Err(GasAppError::Network) if self.outbox_attempt(&message.id) < OUTBOX_NETWORK_ATTEMPTS => {
+            Err(GasAppError::Network)
+                if self.outbox_attempt(&message.id) < OUTBOX_NETWORK_ATTEMPTS =>
+            {
                 self.storage
                     .set_message_status(&message.id, MessageStatus::Pending, now)?;
                 report.offline = true;

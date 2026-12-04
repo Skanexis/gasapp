@@ -71,9 +71,7 @@ impl Drop for YieldAllowed {
 /// сетевого запроса. Зовёт транспорт платформы.
 #[must_use]
 pub fn network_may_yield() -> bool {
-    ALLOWED.with(Cell::get)
-        && DELIVERING.with(Cell::get)
-        && FORBIDDEN.with(Cell::get) == 0
+    ALLOWED.with(Cell::get) && DELIVERING.with(Cell::get) && FORBIDDEN.with(Cell::get) == 0
 }
 
 /// Идёт доставка конверта, состояние которого уже сохранено.
