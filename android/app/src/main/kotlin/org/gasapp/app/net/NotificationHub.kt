@@ -163,15 +163,40 @@ object NotificationHub {
             if (pushed.envelopes > 0u || pushed.more) dispatch(fresh = !pushed.more)
         }
 
-        if (pushed.envelopes > 0u) {
-            background.execute {
-                val messenger = runCatching { Core.messenger() }.getOrNull() ?: return@execute
-                val now = System.currentTimeMillis()
-                // Подтверждение — чтобы сервер не прислал эти же снова.
-                runCatching { messenger.flushAcknowledgements(device, now) }
-                // Две галочки собеседнику — за принятое.
-                runCatching { messenger.sendDeliveryReceipts(now) }
-                runCatching { messenger.afterReceive(now) }
+        if (pushed.envelopes > 0u) afterReceiving(device)
+    }
+
+    /** Идёт сетевое «после приёма» ([afterReceiving]). */
+    private val postReceiveRunning = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** Пока шло — пришло ещё: пройти снова сразу после. */
+    private val postReceiveAgain = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /**
+     * Подтверждение серверу, две галочки собеседнику и доделки — по одному
+     * проходу за раз. Прежде каждое входящее ставило своё задание, и серия
+     * из сотен сообщений — сотни запросов через Tor, которые толкались с
+     * отправкой самого человека за ядро и цепочки. Подтверждения и
+     * квитанции копятся в ядре: следующий проход уносит всё накопленное.
+     */
+    private fun afterReceiving(device: String) {
+        postReceiveAgain.set(true)
+        if (!postReceiveRunning.compareAndSet(false, true)) return
+        background.execute {
+            try {
+                while (postReceiveAgain.getAndSet(false)) {
+                    val messenger = runCatching { Core.messenger() }.getOrNull() ?: break
+                    val now = System.currentTimeMillis()
+                    // Подтверждение — чтобы сервер не прислал эти же снова.
+                    runCatching { messenger.flushAcknowledgements(device, now) }
+                    // Две галочки собеседнику — за принятое.
+                    runCatching { messenger.sendDeliveryReceipts(now) }
+                    runCatching { messenger.afterReceive(now) }
+                }
+            } finally {
+                postReceiveRunning.set(false)
+                // Пришло между последней проверкой и снятием отметки.
+                if (postReceiveAgain.get()) afterReceiving(device)
             }
         }
     }

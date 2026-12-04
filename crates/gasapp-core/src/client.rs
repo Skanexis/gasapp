@@ -310,6 +310,16 @@ pub struct PreKeyMaintenance {
 /// ([`Client::prefetch_discovery`]).
 const PREFETCH_TTL_MILLIS: i64 = 20_000;
 
+/// Сколько заранее запрошенных ответов держать на собеседника: серия
+/// сообщений берёт их по одному, следующий запрашивается, пока предыдущее
+/// сообщение в пути.
+const PREFETCH_QUEUE: usize = 3;
+
+/// Годен ли заранее запрошенный ответ ([`PREFETCH_TTL_MILLIS`]).
+fn prefetch_fresh(at: Timestamp, now: Timestamp) -> bool {
+    (0..=PREFETCH_TTL_MILLIS).contains(&now.as_millis().saturating_sub(at.as_millis()))
+}
+
 /// Сколько ответ discovery годен для квитанций и «печатает» тому же
 /// собеседнику без нового запроса ([`Client::discover_for_receipt`]):
 /// квитанции на серию сообщений — один запрос, а не по одному на каждое.
@@ -337,10 +347,10 @@ pub struct Client<T: Transport> {
     /// как в свежем, и подписаны владельцем. Иначе посторонний отрезал
     /// бы человека от собеседников, выбирая бюджет его имени.
     discovered: Mutex<HashMap<String, (DiscoveryResponse, Timestamp)>>,
-    /// Discovery, запрошенный заранее для следующей отправки
-    /// ([`Client::prefetch_discovery`]): берётся один раз и не старше
-    /// [`PREFETCH_TTL_MILLIS`].
-    prefetched: Mutex<HashMap<String, (DiscoveryResponse, Timestamp)>>,
+    /// Discovery, запрошенные заранее для следующих отправок
+    /// ([`Client::prefetch_discovery`]): каждый берётся одним сообщением,
+    /// по порядку, и не старше [`PREFETCH_TTL_MILLIS`].
+    prefetched: Mutex<HashMap<String, std::collections::VecDeque<(DiscoveryResponse, Timestamp)>>>,
     /// Подтверждения приёма, отложенные до показа сообщений
     /// ([`Client::receive_messages_deferred`]).
     deferred_acks: Mutex<Vec<String>>,
@@ -427,16 +437,25 @@ impl<T: Transport> Client<T> {
     /// ровно так же, как свежий. Квитанции, «печатает» и прочее служебное
     /// его не берут: он для сообщения, ради которого его и спросили.
     fn discover_for_message(&self, name: &str, now: Timestamp) -> Result<DiscoveryResponse> {
-        let prefetched = self
-            .prefetched
-            .lock()
-            .ok()
-            .and_then(|mut cache| cache.remove(name));
-        if let Some((found, at)) = prefetched {
-            let age = now.as_millis().saturating_sub(at.as_millis());
-            if (0..=PREFETCH_TTL_MILLIS).contains(&age) {
-                return Ok(found);
+        // Самый старый из ещё свежих: каждый ответ — одному сообщению, и
+        // следующий в очереди достаётся следующему (`flush_outbox` просит
+        // его, пока это сообщение в пути).
+        let prefetched = self.prefetched.lock().ok().and_then(|mut cache| {
+            let queue = cache.get_mut(name)?;
+            let mut found = None;
+            while let Some((response, at)) = queue.pop_front() {
+                if prefetch_fresh(at, now) {
+                    found = Some(response);
+                    break;
+                }
             }
+            if queue.is_empty() {
+                cache.remove(name);
+            }
+            found
+        });
+        if let Some(found) = prefetched {
+            return Ok(found);
         }
         self.discover_for_send(name, now)
     }
@@ -500,13 +519,21 @@ impl<T: Transport> Client<T> {
         let Ok(name) = canonical_username(peer_username) else {
             return false;
         };
-        self.prefetched
-            .lock()
-            .ok()
-            .and_then(|cache| cache.get(&name).map(|(_, at)| *at))
-            .is_some_and(|at| {
-                (0..=PREFETCH_TTL_MILLIS).contains(&now.as_millis().saturating_sub(at.as_millis()))
-            })
+        self.prefetched_count(&name, now) > 0
+    }
+
+    /// Сколько свежих заранее запрошенных ответов ждёт отправок этому
+    /// собеседнику.
+    #[must_use]
+    pub fn prefetched_count(&self, peer_username: &str, now: Timestamp) -> usize {
+        let Ok(name) = canonical_username(peer_username) else {
+            return 0;
+        };
+        self.prefetched.lock().ok().map_or(0, |cache| {
+            cache
+                .get(&name)
+                .map_or(0, |queue| queue.iter().filter(|(_, at)| prefetch_fresh(*at, now)).count())
+        })
     }
 
     /// Ответ discovery не старше [`RECENT_DISCOVERY_MILLIS`].
@@ -538,7 +565,12 @@ impl<T: Transport> Client<T> {
             cache.insert(name.clone(), (found.clone(), now));
         }
         if let Ok(mut cache) = self.prefetched.lock() {
-            cache.insert(name, (found, now));
+            let queue = cache.entry(name).or_default();
+            queue.retain(|(_, at)| prefetch_fresh(*at, now));
+            while queue.len() >= PREFETCH_QUEUE {
+                queue.pop_front();
+            }
+            queue.push_back((found, now));
         }
         Ok(())
     }

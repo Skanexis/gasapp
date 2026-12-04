@@ -101,6 +101,9 @@ struct ChatScreen: View {
     @State private var composer = ComposerDraft()
     /// Перечитывания по сигналам входящих — по одному за раз.
     @State private var refreshes = Coalescer()
+    /// Квитанция «прочитано» в пути и следующая, ждущая её (`sendReadReceipt`).
+    @State private var receiptInFlight = false
+    @State private var receiptPending: String?
     /// На что отвечаем (свайп вправо или «Ответить»).
     @State private var replying: MessageRow?
     @State private var mode: SendMode = .open
@@ -292,9 +295,10 @@ struct ChatScreen: View {
                          onSend: { send() }, onPhoto: { sendPhoto($0) },
                          onVoice: { sendVoice($0, duration: $1, waveform: $2) },
                          onFile: { pickingFile = true },
-                         // Начали печатать — discovery собеседника заранее:
-                         // отправка будет одним запросом вместо двух.
-                         onStartTyping: { prefetch(force: false) })
+                         // Печатают — discovery собеседника заранее (и потоки
+                         // Tor открыты): отправка будет одним запросом вместо
+                         // двух. Не чаще раза в 12 секунд (`prefetch`).
+                         onTyping: { prefetch(force: false) })
                 .fileImporter(isPresented: $pickingFile, allowedContentTypes: [.item]) { result in
                     if case let .success(url) = result { pickFile(url) }
                 }
@@ -686,7 +690,9 @@ struct ChatScreen: View {
     /// свежий. Не чаще раза в 15 секунд.
     private func prefetch(force: Bool) {
         guard !peerUsername.isEmpty, mode == .open,
-              force || Date().timeIntervalSince(lastPrefetch) > 15,
+              // Заранее запрошенный живёт 20 секунд (ядро): обновлять
+              // раньше, чем истечёт, пока человек печатает.
+              force || Date().timeIntervalSince(lastPrefetch) > 12,
               let messenger = try? CoreStore.shared.current() else { return }
         lastPrefetch = Date()
         let peer = peerUsername
@@ -1051,16 +1057,35 @@ struct ChatScreen: View {
             }
         }
         if mode == .open, let id = snap.lastIncoming, id != receiptSentFor {
-            // В фоне, без ожидания: обновление экрана (и отправка, которая
-            // его ждёт) не стоит за квитанцией — через Tor это секунды.
-            receiptSentFor = id
-            Task {
+            sendReadReceipt(messenger: messenger, peer: peer, until: id)
+        }
+    }
+
+    /// «Прочитано» до `until` — в фоне, без ожидания: обновление экрана (и
+    /// отправка, которая его ждёт) не стоит за квитанцией.
+    ///
+    /// Одна квитанция за раз, и следующая — сразу до самого нового: серия
+    /// из сотен входящих прежде давала квитанцию на каждое обновление, то
+    /// есть сотни запросов через Tor; квитанция «до» накрывает все прежние.
+    private func sendReadReceipt(messenger: Messenger, peer: String, until id: String) {
+        receiptSentFor = id
+        if receiptInFlight {
+            receiptPending = id
+            return
+        }
+        receiptInFlight = true
+        Task {
+            var next: String? = id
+            while let current = next {
                 let sent = (try? await Background.run {
-                    try messenger.sendReadReceipt(peerUsername: peer, untilMessageId: id, nowMillis: CoreStore.nowMillis)
+                    try messenger.sendReadReceipt(peerUsername: peer, untilMessageId: current, nowMillis: CoreStore.nowMillis)
                 }) != nil
                 // Не ушла — следующее обновление попробует снова.
-                if !sent, receiptSentFor == id { receiptSentFor = nil }
+                if !sent, receiptSentFor == current { receiptSentFor = nil }
+                next = receiptPending
+                receiptPending = nil
             }
+            receiptInFlight = false
         }
     }
 
@@ -1849,8 +1874,8 @@ struct ChatComposer: View {
     var onVoice: (Data, UInt32, [UInt8]) -> Void = { _, _, _ in }
     /// Выбрать файл.
     var onFile: () -> Void = {}
-    /// Поле было пустым и в нём появился текст.
-    var onStartTyping: () -> Void = {}
+    /// В поле набирают текст (каждое изменение непустого поля).
+    var onTyping: () -> Void = {}
     @State private var pickingPhoto = false
 
     @State private var recorder = VoiceRecorder.shared
@@ -1879,8 +1904,8 @@ struct ChatComposer: View {
         }
         .padding(.horizontal, 10).padding(.vertical, 8)
         .background(GasAppColor.bgRaised)
-        .onChange(of: draft) { old, new in
-            if old.isEmpty && !new.isEmpty { onStartTyping() }
+        .onChange(of: draft) { _, new in
+            if !new.isEmpty { onTyping() }
         }
         .overlay(alignment: .top) { Rectangle().fill(GasAppColor.line).frame(height: 1) }
         .disabled(!enabled)

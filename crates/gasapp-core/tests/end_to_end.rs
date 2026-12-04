@@ -7586,6 +7586,71 @@ fn outbox_rounds_send_one_per_chat_with_fresh_discovery_each() {
     assert_eq!(received, vec!["warm-up", "one", "two", "three", "after"]);
 }
 
+/// 🔐 Заранее запрошенные discovery — очередь: серия берёт их по одному,
+/// каждый — одно сообщение; кончились — отправка спрашивает сервер сама.
+/// Старше 20 секунд не берётся ни один.
+#[test]
+fn prefetched_discoveries_serve_one_message_each() {
+    let server = FakeServer::new();
+    let dir = tempfile::tempdir().expect("временный каталог");
+    let (alice, bob) = unconfirmed_pair(&server, &dir);
+    confirm_pair(&alice, "alice", &bob, "bob");
+    alice
+        .send_message("bob", "warm-up", now(), &mut OsRng)
+        .expect("сессия");
+    for text in ["one", "two", "three"] {
+        alice.queue_message("bob", text, None, later(1)).expect("в очереди");
+    }
+    assert_eq!(alice.outbox_count_for("bob").expect("очередь"), 3);
+
+    alice.prefetch_discovery("bob", later(2)).expect("заранее");
+    alice.prefetch_discovery("bob", later(3)).expect("заранее");
+    assert_eq!(alice.prefetched_count("bob", later(3)), 2);
+
+    for (round, network) in [(4_i64, 0), (5, 0), (6, 1)] {
+        let before = server.discovery_count();
+        let report = alice
+            .flush_outbox_peer("bob", later(round), &mut OsRng)
+            .expect("доставка");
+        assert_eq!(report.sent, 1);
+        assert_eq!(server.discovery_count(), before + network, "круг {round}");
+    }
+
+    // Устаревший заранее запрошенный не берётся.
+    alice.prefetch_discovery("bob", later(10)).expect("заранее");
+    assert_eq!(alice.prefetched_count("bob", later(31)), 0);
+    let before = server.discovery_count();
+    alice
+        .send_message("bob", "late", later(31), &mut OsRng)
+        .expect("отправлено");
+    assert_eq!(server.discovery_count(), before + 1, "свежий discovery");
+}
+
+/// Сертификат отправителя обновляется в обслуживании, заранее: нет его
+/// или истекает скоро — запрос; свежий — сети нет.
+#[test]
+fn sender_certificate_is_refreshed_ahead_of_sending() {
+    let server = FakeServer::new();
+    let dir = tempfile::tempdir().expect("временный каталог");
+    let (alice, _bob) = unconfirmed_pair(&server, &dir);
+    let fetched = |server: &FakeServer| {
+        server
+            .state
+            .borrow()
+            .requests
+            .iter()
+            .filter(|(path, _)| path.starts_with("/v1/sealed/certificate/"))
+            .count()
+    };
+
+    let before = fetched(&server);
+    assert!(alice.refresh_certificate_early(now()).expect("обновлён"));
+    assert_eq!(fetched(&server), before + 1);
+    // Сертификат поддельного сервера живёт долго — второй раз сети нет.
+    assert!(!alice.refresh_certificate_early(later(60)).expect("свежий"));
+    assert_eq!(fetched(&server), before + 1);
+}
+
 /// Доставка по одной переписке (`flush_outbox_peer`): по одному сообщению
 /// за вызов и по порядку написания, у каждого — свой discovery; нет сети —
 /// «отправляется» и `offline`, без потери и без «не отправлено».

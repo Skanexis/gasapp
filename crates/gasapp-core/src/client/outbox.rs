@@ -362,6 +362,27 @@ impl<T: Transport> Client<T> {
         Ok(peers)
     }
 
+    /// Сколько ждёт доставки в переписку с этим собеседником.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::InvalidArgument`] — имя не разобрано;
+    /// [`GasAppError::Storage`] — чтение не удалось.
+    pub fn outbox_count_for(&self, peer_username: &str) -> Result<u32> {
+        let peer_username = canonical_username(peer_username)?;
+        let (identity, _) = self.load_identity()?;
+        let Some(chat_id) = self.known_chat_of(&peer_username, &identity)? else {
+            return Ok(0);
+        };
+        let count = self
+            .storage
+            .queued_outgoing(OUTBOX_BATCH)?
+            .iter()
+            .filter(|message| message.chat_id == chat_id)
+            .count();
+        Ok(u32::try_from(count).unwrap_or(u32::MAX))
+    }
+
     /// Есть ли что доставлять.
     ///
     /// # Errors

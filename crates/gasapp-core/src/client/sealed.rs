@@ -88,7 +88,35 @@ const DAY_MILLIS: i64 = 24 * 60 * 60 * 1000;
 /// в пути, и получатель с отстающими часами отверг бы сообщение.
 const CERTIFICATE_REFRESH_MARGIN_MILLIS: i64 = 60 * 60 * 1000;
 
+/// За сколько до истечения сертификат обновляется заранее, в обслуживании
+/// ([`Client::refresh_certificate_early`]), а не посреди отправки.
+const CERTIFICATE_EARLY_MILLIS: i64 = 6 * 60 * 60 * 1000;
+
 impl<T: Transport> Client<T> {
+    /// Обновить сертификат отправителя заранее — если ему осталось меньше
+    /// шести часов. Прежде он обновлялся только при отправке, за час до
+    /// истечения: раз в сутки сообщение ждало лишний запрос к серверу
+    /// (через Tor — секунды). Возвращает, обновлён ли.
+    ///
+    /// 🔐 Тот же запрос и та же проверка, что при отправке
+    /// (`ensure_certificate`); меняется только момент.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Network`] — сервер недоступен (отправка обновит сама).
+    pub fn refresh_certificate_early(&self, now: Timestamp) -> Result<bool> {
+        let due = self.storage.sender_certificate()?.is_none_or(|current| {
+            current.expires_at.as_millis()
+                <= now.as_millis().saturating_add(CERTIFICATE_EARLY_MILLIS)
+        });
+        if !due || self.own_device_id()?.is_none() {
+            return Ok(false);
+        }
+        let (identity, _) = self.load_identity()?;
+        self.ensure_certificate(&identity, now, true)?;
+        Ok(true)
+    }
+
     /// Включён ли sealed sender: ключ доступа опубликован на сервере.
     ///
     /// Нужен центру безопасности: «сообщения скрывают отправителя» —

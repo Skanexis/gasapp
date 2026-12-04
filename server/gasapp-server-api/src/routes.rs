@@ -240,7 +240,7 @@ impl AppState {
                 nodes,
             ))),
             sealed_limiter: Mutex::new(RateLimiter::new(rate_limit::per_node(
-                rate_limit::MESSAGES_PER_MINUTE,
+                rate_limit::KEYED_MESSAGES_PER_MINUTE,
                 nodes,
             ))),
             sealed_rejected_limiter: Mutex::new(RateLimiter::new(rate_limit::per_node(

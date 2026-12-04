@@ -1033,11 +1033,12 @@ class ChatActivity : AppCompatActivity() {
 
     /// Discovery собеседника заранее (`prefetchDiscovery`): ядро возьмёт его
     /// для следующей отправки один раз и не старше 20 секунд, проверив как
-    /// свежий. Не чаще раза в 15 секунд.
+    /// свежий. Не чаще раза в 12 секунд: обновляется раньше, чем истечёт,
+    /// пока человек печатает (заодно держит открытыми потоки Tor).
     private fun prefetchDiscovery() {
         val peer = peerUsername
         val now = System.currentTimeMillis()
-        if (peer.isEmpty() || now - lastPrefetch < 15_000) return
+        if (peer.isEmpty() || now - lastPrefetch < 12_000) return
         lastPrefetch = now
         lifecycleScope.launch(Dispatchers.IO) {
             runCatching { Core.messenger().prefetchDiscovery(peer, System.currentTimeMillis()) }
@@ -1595,21 +1596,46 @@ class ChatActivity : AppCompatActivity() {
 
         receiptedId = lastMessageId
 
-        lifecycleScope.launch {
-            val sent = withContext(Dispatchers.IO) {
-                runCatching {
-                    Core.messenger().sendReadReceipt(
-                        peerUsername,
-                        lastMessageId,
-                        System.currentTimeMillis(),
-                    )
-                }.isSuccess
-            }
+        // Одна квитанция за раз, следующая — сразу до самого нового: серия
+        // из сотен входящих давала квитанцию на каждое перечитывание, то
+        // есть сотни запросов через Tor; квитанция «до» накрывает прежние.
+        if (receiptInFlight) {
+            receiptPending = lastMessageId
+            return
+        }
+        receiptInFlight = true
 
-            // Не ушла — следующее перечитывание попробует снова.
-            if (!sent && receiptedId == lastMessageId) receiptedId = null
+        lifecycleScope.launch {
+            try {
+                var next: String? = lastMessageId
+                while (next != null) {
+                    val current: String = next
+                    val sent = withContext(Dispatchers.IO) {
+                        runCatching {
+                            Core.messenger().sendReadReceipt(
+                                peerUsername,
+                                current,
+                                System.currentTimeMillis(),
+                            )
+                        }.isSuccess
+                    }
+
+                    // Не ушла — следующее перечитывание попробует снова.
+                    if (!sent && receiptedId == current) receiptedId = null
+                    next = receiptPending
+                    receiptPending = null
+                }
+            } finally {
+                receiptInFlight = false
+            }
         }
     }
+
+    /** Квитанция «прочитано» в пути ([sendReadReceipt]). */
+    private var receiptInFlight = false
+
+    /** Следующая квитанция, ждущая той, что в пути. */
+    private var receiptPending: String? = null
 
     /**
      * Меню чата: сверка, таймер исчезновения, присутствие, жалоба и

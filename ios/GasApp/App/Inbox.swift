@@ -149,6 +149,10 @@ final class Inbox {
 
     /// Когда последний раз перечитывали фото собеседников.
     @ObservationIgnored private var photosCheckedAt = Date.distantPast
+    /// Идёт сетевое «после приёма» (`afterReceiving`).
+    @ObservationIgnored private var postReceiveRunning = false
+    /// Пока шло — пришло ещё: пройти снова сразу после.
+    @ObservationIgnored private var postReceiveAgain = false
 
     /// Звали ли приём, пока он шёл.
     @ObservationIgnored private var again = false
@@ -178,12 +182,9 @@ final class Inbox {
             Outbox.shared.kick()
             // Сеть есть — дошёл ли токен уведомлений до сервера.
             Push.shared.retryPending()
-            // Новое уже сохранено и сейчас покажется; подтверждение сервера —
-            // следом, в фоне (ядро отложило его, чтобы показ не ждал).
-            Background.detach { _ = try? messenger.flushAcknowledgements(deviceId: device, nowMillis: CoreStore.nowMillis) }
-            // Две галочки собеседнику — за принятое (ядро шлёт, только если
-            // есть что; не в непринятые запросы).
-            Background.detach { _ = try? messenger.sendDeliveryReceipts(nowMillis: CoreStore.nowMillis) }
+            // Новое уже сохранено и сейчас покажется; подтверждение сервера и
+            // две галочки собеседнику — следом, в фоне (`afterReceiving`).
+            afterReceiving(messenger: messenger, device: device)
             // Фото собеседников: пришло новое — с сообщением, а то и одно.
             if received > 0 || Date().timeIntervalSince(photosCheckedAt) > 30 {
                 photosCheckedAt = Date()
@@ -227,6 +228,34 @@ final class Inbox {
         }
     }
 
+    /// Сетевое после приёма: подтверждение серверу (чтобы не прислал эти же
+    /// снова), две галочки собеседнику, доделки (`afterReceive`: каждый шаг
+    /// идёт в сеть, только если ему есть что делать).
+    ///
+    /// По одному проходу за раз. Прежде каждое входящее запускало своё:
+    /// серия из сотен сообщений — сотни запросов через Tor (подтверждение,
+    /// квитанция и доделки на каждое), и они толкались с отправкой самого
+    /// человека за ядро и цепочки. Подтверждения и квитанции копятся в ядре:
+    /// следующий проход уносит всё, что пришло, пока шёл этот.
+    private func afterReceiving(messenger: Messenger, device: String) {
+        if postReceiveRunning {
+            postReceiveAgain = true
+            return
+        }
+        postReceiveRunning = true
+        Task {
+            repeat {
+                postReceiveAgain = false
+                _ = try? await Background.run {
+                    _ = try? messenger.flushAcknowledgements(deviceId: device, nowMillis: CoreStore.nowMillis)
+                    _ = try? messenger.sendDeliveryReceipts(nowMillis: CoreStore.nowMillis)
+                    _ = try? messenger.afterReceive(nowMillis: CoreStore.nowMillis)
+                }
+            } while postReceiveAgain
+            postReceiveRunning = false
+        }
+    }
+
     /// ⚡ Конверты, присланные прямо по сокету (сервер с 1.3): расшифровка
     /// и сохранение без запроса за очередью — через Tor это минус круг
     /// запроса на каждое входящее. Подтверждение серверу и квитанции
@@ -246,14 +275,10 @@ final class Inbox {
         }
         serverReachable()
         if pushed.envelopes > 0 {
-            Background.detach {
-                // Подтверждение — чтобы сервер не прислал эти же снова.
-                _ = try? messenger.flushAcknowledgements(deviceId: device, nowMillis: CoreStore.nowMillis)
-                // Две галочки собеседнику — за принятое.
-                _ = try? messenger.sendDeliveryReceipts(nowMillis: CoreStore.nowMillis)
-                _ = try? messenger.afterReceive(nowMillis: CoreStore.nowMillis)
-            }
-            if pushed.accepted > 0 {
+            afterReceiving(messenger: messenger, device: device)
+            // Фото собеседников — не на каждое сообщение пачки: не чаще раза
+            // в 3 секунды (новый собеседник увидит фото почти сразу).
+            if pushed.accepted > 0, Date().timeIntervalSince(photosCheckedAt) > 3 {
                 photosCheckedAt = Date()
                 Task { await PhotoStore.shared.reloadChats() }
             }
