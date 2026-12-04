@@ -1190,8 +1190,9 @@ class ChatActivity : AppCompatActivity() {
                     // загружаемая переписка, уже под прокрутку вверх.
                     var messages = emptyList<MessageItem>()
                     var complete = false
+                    val initial = adapter.size == 0
 
-                    if (adapter.size == 0) {
+                    if (initial) {
                         messages = withContext(Dispatchers.IO) { readMessages(FIRST_PAGE) }
                         complete = messages.size < FIRST_PAGE.toInt()
 
@@ -1199,7 +1200,18 @@ class ChatActivity : AppCompatActivity() {
                     }
 
                     if (!complete) {
-                        messages = withContext(Dispatchers.IO) { readMessages(MESSAGE_LIMIT) }
+                        // Экран уже показан — только хвост, склеенный с
+                        // показанным: с несколькими живыми чатами это чтение
+                        // на каждое новое сообщение, и 200 сообщений с
+                        // вложениями каждый раз стояли перед показом нового.
+                        val shown = shownMessages
+                        messages = withContext(Dispatchers.IO) {
+                            if (initial) {
+                                readMessages(MESSAGE_LIMIT)
+                            } else {
+                                mergeTail(readMessages(TAIL_PAGE), shown) ?: readMessages(MESSAGE_LIMIT)
+                            }
+                        }
                     }
 
                     if (!(messages.isEmpty() && keepOnEmpty)) {
@@ -1236,6 +1248,18 @@ class ChatActivity : AppCompatActivity() {
                     }.start()
                 }
         }, 350)
+    }
+
+    /**
+     * Хвост переписки — к тому, что старее его, из уже показанного.
+     * `null` — не сошлось (пока читали, пришло больше хвоста): читать целиком.
+     */
+    private fun mergeTail(tail: List<MessageItem>, shown: List<MessageItem>): List<MessageItem>? {
+        if (tail.size < TAIL_PAGE.toInt()) return tail
+        val first = tail.first()
+        val start = shown.indexOfFirst { it.messageId == first.messageId }
+        if (start < 0) return null
+        return shown.subList(0, start).filterNot { it.messageId.startsWith(MessageAdapter.LOCAL_ID_PREFIX) } + tail
     }
 
     /** Виден ли экран: только тогда на нём место расшифрованному. */
@@ -2158,6 +2182,9 @@ class ChatActivity : AppCompatActivity() {
 
         /** Сколько последних сообщений показывается сразу при открытии. */
         private const val FIRST_PAGE = 30u
+
+        /** Сколько последних сообщений перечитывается при новом. */
+        private const val TAIL_PAGE = 60u
 
         /** Сверен ли safety number. */
         const val EXTRA_VERIFIED = "chat_verified"

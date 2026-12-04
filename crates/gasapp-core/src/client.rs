@@ -74,6 +74,7 @@ mod sealed;
 mod signup;
 mod timers;
 mod web_app;
+mod yielding;
 
 pub use blocks::ReportOutcome;
 pub use bots::{bot_username, BotInfo, BOT_SUFFIX, BOT_TOKEN_PREFIX};
@@ -95,6 +96,7 @@ pub use linking::{LinkOffer, OwnDevice};
 pub use network::{SecurityReport, BACKUP_MAX_AGE_MILLIS, PROXY_SETTING};
 pub use notify::{new_notify_token, PushProvider, NOTIFY_TOKEN_LEN};
 pub use outbox::OutboxReport;
+pub use yielding::{allow_network_yield, network_may_yield, YieldAllowed};
 use rand_core::{CryptoRng, RngCore};
 pub use signup::PendingRegistration;
 pub use timers::ChatTimer;
@@ -350,6 +352,14 @@ pub struct Client<T: Transport> {
     pending_deliveries: Mutex<HashMap<ChatId, MessageId>>,
     /// Неудачные попытки доставки из очереди отправки (`client::outbox`).
     outbox_attempts: Mutex<HashMap<MessageId, u32>>,
+    /// Идёт отправка истории своему новому устройству
+    /// ([`Client::send_pending_history`]): пока её доставки уступают замок
+    /// ядра (`client::yielding`), вторая такая же не начинается.
+    history_running: std::sync::atomic::AtomicBool,
+    /// Идёт проход очереди отправки ([`Client::flush_outbox_round`]): два
+    /// прохода сразу (доставка уступает замок ядра) отправили бы одно
+    /// сообщение дважды.
+    outbox_running: std::sync::atomic::AtomicBool,
     /// Открытый ключ улик к жалобам, вшитый сборкой
     /// ([`Client::pin_report_evidence_key`]); `None` — сборка его не знает.
     evidence_pin: Mutex<Option<[u8; 32]>>,
@@ -397,6 +407,8 @@ impl<T: Transport> Client<T> {
             post_send: Mutex::new(Vec::new()),
             pending_deliveries: Mutex::new(HashMap::new()),
             outbox_attempts: Mutex::new(HashMap::new()),
+            history_running: std::sync::atomic::AtomicBool::new(false),
+            outbox_running: std::sync::atomic::AtomicBool::new(false),
             evidence_pin: Mutex::new(None),
             linking: linking::LinkState::default(),
         }

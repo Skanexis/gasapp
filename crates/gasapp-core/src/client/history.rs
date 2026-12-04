@@ -90,6 +90,14 @@ impl<T: Transport> Client<T> {
         now: Timestamp,
         rng: &mut R,
     ) -> Result<usize> {
+        // Одна за раз: вторая разослала бы ту же историю ещё раз.
+        if self
+            .history_running
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            return Ok(0);
+        }
+        let _running = HistoryRunning(&self.history_running);
         // Свои устройства — заодно с приёмом (а не с отправкой: см.
         // `Client::own_targets`).
         if self.setting_bool(super::devices::MULTI_DEVICE_SETTING, false)? {
@@ -365,4 +373,13 @@ fn history_item(
         sent_at_millis: message.timestamp.as_millis(),
         body,
     })
+}
+
+/// Снимает отметку «история идёт» — и при ошибке тоже.
+struct HistoryRunning<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl Drop for HistoryRunning<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::Release);
+    }
 }

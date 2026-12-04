@@ -348,12 +348,18 @@ impl<T: Transport> Client<T> {
             ),
         };
 
-        let outcome = self.api.send_sealed(&SealedSendRequest {
-            destination_device_id: peer_device.to_owned(),
-            sealed: hex(&sealed),
-            access_key: access_key.map(|key| hex(&key)),
-            pow_nonce,
-        });
+        // Состояние сессии к этому моменту сохранено: на время запроса
+        // платформа может уступить замок ядра (`client::yielding`) — приём
+        // не ждёт, пока конверт идёт через Tor.
+        let outcome = {
+            let _delivering = super::yielding::Delivering::start();
+            self.api.send_sealed(&SealedSendRequest {
+                destination_device_id: peer_device.to_owned(),
+                sealed: hex(&sealed),
+                access_key: access_key.map(|key| hex(&key)),
+                pow_nonce,
+            })
+        };
 
         match outcome {
             Ok(_) => Ok(()),
@@ -451,9 +457,15 @@ impl<T: Transport> Client<T> {
             // нет: он не прочёл бы ни одного, и переписка ломалась
             // навсегда. Повтор здесь безопасен: он начнёт новую сессию
             // с новыми ключами — ни один ключ не используется дважды.
-            self.deliver(identity, account, target, &outgoing.envelope, now, rng)?;
-            self.storage
-                .save_session(session_id, &outgoing.session, now)?;
+            //
+            // До сохранения новая сессия живёт только в памяти — замок ядра
+            // на время этой доставки не уступается (`client::yielding`).
+            {
+                let _forbid = super::yielding::Forbid::start();
+                self.deliver(identity, account, target, &outgoing.envelope, now, rng)?;
+                self.storage
+                    .save_session(session_id, &outgoing.session, now)?;
+            }
         } else {
             // Сессия сохраняется до отправки — тот же порядок, что у любого
             // сообщения: потерянное состояние храповика хуже повторной попытки.

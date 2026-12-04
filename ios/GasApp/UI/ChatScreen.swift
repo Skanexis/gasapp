@@ -488,7 +488,11 @@ struct ChatScreen: View {
             await inbox.receiveOnce()
             await refresh()
         }
-        .onChange(of: inbox.revision) { _, _ in Task { await refresh() } }
+        // Новое где угодно (в этом чате или в другом) — перечитать только
+        // хвост переписки: с тремя-четырьмя живыми чатами это зов на каждое
+        // сообщение, и 500 сообщений с вложениями каждый раз стояли перед
+        // показом нового — и перед списком чатов (база одна).
+        .onChange(of: inbox.revision) { _, _ in Task { await refresh(tail: true) } }
         // Начали печатать — discovery собеседника заранее: отправка будет
         // одним запросом вместо двух.
         .onChange(of: draft) { old, new in
@@ -910,8 +914,16 @@ struct ChatScreen: View {
 
     // MARK: - Ядро
 
-    private func refresh(limit: UInt32 = 500) async {
+    /// Сколько последних сообщений перечитывается при новом (`tail`).
+    private static let tailSize: UInt32 = 80
+
+    /// Перечитать переписку. `tail` — только последние
+    /// [`tailSize`](tailSize) сообщений, склеенные с тем, что уже на экране
+    /// (правки, реакции и галочки старее хвоста подхватит полное
+    /// перечитывание при следующем открытии).
+    private func refresh(limit: UInt32 = 500, tail: Bool = false) async {
         guard let messenger = try? CoreStore.shared.current() else { return }
+        let count = tail && !messages.isEmpty ? Self.tailSize : limit
         let peer = peerUsername
         let known = resolvedChatId
 
@@ -935,7 +947,7 @@ struct ChatScreen: View {
             // Переписка одним вызовом — с вложениями и кнопками (`chatPage`).
             // Прежде здесь было по два обращения к базе на сообщение, и
             // открытие длинного чата ждало сотни их.
-            let page = chat.isEmpty ? [] : try messenger.chatPage(chatId: chat, limit: limit)
+            let page = chat.isEmpty ? [] : try messenger.chatPage(chatId: chat, limit: count)
             let request = chat.isEmpty ? FfiChatRequest.settled : (try? messenger.chatRequest(chatId: chat)) ?? .settled
             let blocked = chat.isEmpty ? false : (try? messenger.isChatBlocked(chatId: chat)) ?? false
             let pinned = chat.isEmpty ? nil : (try? messenger.pinnedMessage(chatId: chat)) ?? nil
@@ -970,6 +982,21 @@ struct ChatScreen: View {
         if blocked != snap.blocked { blocked = snap.blocked }
         // Отправляемые, которых в базе ещё нет, остаются на экране.
         var rows = snap.rows
+        // Хвост — к тому, что старее его, из уже показанного. Не сошлось
+        // (пока читали, ушло больше хвоста) — перечитать целиком.
+        if count == Self.tailSize, tail, rows.count >= Int(count), let first = rows.first {
+            guard let start = messages.firstIndex(where: { $0.id == first.id }) else {
+                await refresh()
+                return
+            }
+            if start > 0 {
+                let previous = messages[start - 1]
+                rows[0].startsDay = !Calendar.current.isDate(
+                    Date(timeIntervalSince1970: TimeInterval(rows[0].timestamp) / 1000),
+                    inSameDayAs: Date(timeIntervalSince1970: TimeInterval(previous.timestamp) / 1000))
+                rows = Array(messages[..<start]).filter { !$0.id.hasPrefix("local-") } + rows
+            }
+        }
         for local in inFlight where !rows.contains(where: {
             $0.outgoing && $0.text == local.text && $0.timestamp >= local.timestamp - 5_000
         }) {

@@ -209,7 +209,30 @@ class NotificationSocket(
 
         handshake(output, input, uri.host, port)
         connectedSince = android.os.SystemClock.elapsedRealtime()
-        readFrames(input, output)
+
+        // ⚡ Свой ping каждые 20 с: ответ сервера — кадр, и живое
+        // соединение не молчит дольше таймаута чтения. Мёртвое (оборванная
+        // цепочка Tor, сменилась сеть) замечается за полминуты, а не за
+        // минуту с лишним, — новые сообщения не ждут столько.
+        val pinger = Thread {
+            try {
+                while (!Thread.currentThread().isInterrupted) {
+                    Thread.sleep(CLIENT_PING_MS)
+                    sendControl(output, OPCODE_PING, ByteArray(0))
+                }
+            } catch (_: InterruptedException) {
+            } catch (_: IOException) {
+                runCatching { connection.close() }
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+        try {
+            readFrames(input, output)
+        } finally {
+            pinger.interrupt()
+        }
     }
 
     /**
@@ -398,10 +421,18 @@ class NotificationSocket(
 
     /** Отвечает на ping, чтобы сервер не считал соединение мёртвым. */
     private fun sendPong(output: OutputStream, payload: ByteArray) {
+        sendControl(output, OPCODE_PONG, payload)
+    }
+
+    /**
+     * Управляющий кадр (ping, pong). Под замком потока вывода: ping пишет
+     * свой поток, pong — поток чтения, и кадры не должны перемешаться.
+     */
+    private fun sendControl(output: OutputStream, opcode: Int, payload: ByteArray) = synchronized(output) {
         val mask = ByteArray(MASK_BYTES).also { SecureRandom().nextBytes(it) }
         val frame = ByteArray(2 + MASK_BYTES + payload.size)
 
-        frame[0] = (FIN_BIT or OPCODE_PONG).toByte()
+        frame[0] = (FIN_BIT or opcode).toByte()
         frame[1] = (MASK_BIT or payload.size).toByte()
         mask.copyInto(frame, 2)
 
@@ -433,12 +464,14 @@ class NotificationSocket(
         /**
          * Таймаут чтения.
          *
-         * Больше двух интервалов ping сервера (25 с): срабатывание
-         * таймаута при живом соединении вызывало бы переподключения на
-         * пустом месте, а мёртвое соединение (оборванная цепочка Tor)
-         * замечается за минуту, а не за полторы.
+         * Больше интервала своего ping ([CLIENT_PING_MS]) с запасом на
+         * ответ через Tor: живое соединение не молчит так долго, а
+         * мёртвое (оборванная цепочка Tor) замечается за полминуты.
          */
-        const val READ_TIMEOUT_MS = 65_000
+        const val READ_TIMEOUT_MS = 35_000
+
+        /** Свой ping серверу: ответ на него держит соединение не молчащим. */
+        const val CLIENT_PING_MS = 20_000L
 
         /** Длина ключа рукопожатия. */
         const val WS_KEY_BYTES = 16

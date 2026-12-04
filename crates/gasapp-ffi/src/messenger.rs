@@ -18,6 +18,7 @@
 //! они рождаются в ядре, живут в зашифрованном хранилище и там же
 //! используются.
 
+use crate::core_lock::{CoreGuard, CoreLock};
 use std::sync::Mutex;
 
 use gasapp_core::client::{ChatRequest, Client};
@@ -159,10 +160,22 @@ pub struct FfiHttpResponse {
 /// Мост между колбэком платформы и внутренним трейтом транспорта.
 pub(crate) struct ForeignTransport {
     inner: std::sync::Arc<dyn HttpTransport>,
+    /// Замок ядра: на время доставки уже сохранённого конверта он
+    /// уступается (`crate::core_lock`), и приём не ждёт сеть отправки.
+    lock: std::sync::Arc<CoreLock>,
 }
 
 impl Transport for ForeignTransport {
     fn execute(&self, request: &HttpRequest) -> gasapp_types::Result<HttpResponse> {
+        if gasapp_core::client::network_may_yield() {
+            return self.lock.yield_during(|| self.execute_now(request));
+        }
+        self.execute_now(request)
+    }
+}
+
+impl ForeignTransport {
+    fn execute_now(&self, request: &HttpRequest) -> gasapp_types::Result<HttpResponse> {
         let response = self
             .inner
             .execute(
@@ -393,11 +406,18 @@ pub struct Messenger {
     /// сессий не касается: сетевые шаги (очередь сервера, discovery) и
     /// хранилище файлов (у него свой замок внутри клиента).
     pub(crate) client: Client<ForeignTransport>,
-    /// Замок ядра. Mutex, а не RwLock: операции клиента изменяют
-    /// состояние сессий, и параллельная отправка двух сообщений в один
-    /// чат провернула бы храповик дважды из одного состояния, потеряв
-    /// одно из них.
-    core: Mutex<()>,
+    /// Замок ядра. Исключающий, а не на чтение и запись: операции клиента
+    /// изменяют состояние сессий, и параллельная отправка двух сообщений
+    /// в один чат провернула бы храповик дважды из одного состояния,
+    /// потеряв одно из них. На время доставки сохранённого конверта его
+    /// уступает транспорт (`crate::core_lock`).
+    core: std::sync::Arc<CoreLock>,
+    /// Замок операций каналов ([`Messenger::channel_client`]). Каналы
+    /// не касаются сессий переписки — у них свои ключи и свои таблицы, —
+    /// и синхронизация ленты или загрузка картинки через Tor (секунды)
+    /// больше не держит приём и отправку сообщений. Между собой операции
+    /// каналов по-прежнему идут по одной.
+    channels: Mutex<()>,
 
     /// Клиент для локальных чтений — своё соединение с той же базой.
     ///
@@ -418,20 +438,6 @@ pub struct Messenger {
     /// Когда своё имя последний раз сверялось с журналом ключей
     /// (`maintain_prekeys`), мс.
     kt_self_checked_at: Mutex<Option<i64>>,
-    /// Сколько отправок ждут замок ядра. Фоновая работа (квитанции,
-    /// копии своим устройствам, история) уступает им: сообщение человека
-    /// не стоит в очереди за служебными запросами через Tor.
-    sends_waiting: std::sync::atomic::AtomicUsize,
-}
-
-/// Отправка, ждущая замок ([`Messenger::client_for_send`]): счётчик
-/// уменьшается и при ошибке, и при панике.
-struct SendWaiting<'a>(&'a std::sync::atomic::AtomicUsize);
-
-impl Drop for SendWaiting<'_> {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
-    }
 }
 
 /// Сколько фоновая работа ждёт, пока отправки возьмут замок: дольше —
@@ -471,9 +477,23 @@ pub struct FfiPushed {
     pub more: bool,
 }
 
+/// Клиент под замком каналов ([`Messenger::channel_client`]).
+pub(crate) struct ChannelLocked<'a> {
+    _guard: std::sync::MutexGuard<'a, ()>,
+    client: &'a Client<ForeignTransport>,
+}
+
+impl std::ops::Deref for ChannelLocked<'_> {
+    type Target = Client<ForeignTransport>;
+
+    fn deref(&self) -> &Self::Target {
+        self.client
+    }
+}
+
 /// Клиент под замком ядра ([`Messenger::client`]).
 pub(crate) struct Locked<'a> {
-    _guard: std::sync::MutexGuard<'a, ()>,
+    _guard: CoreGuard<'a>,
     client: &'a Client<ForeignTransport>,
 }
 
@@ -503,25 +523,32 @@ impl Messenger {
     /// написать иначе и получить панику через границу FFI.
     pub(crate) fn client(&self) -> Result<Locked<'_>, FfiError> {
         Ok(Locked {
-            _guard: self.core.lock().map_err(|_| FfiError::Panic)?,
+            _guard: self.core.lock(),
             client: &self.client,
         })
     }
 
-    /// Замок для отправки человека: фоновая работа его уступает
-    /// ([`Messenger::client_background`]).
-    pub(crate) fn client_for_send(&self) -> Result<Locked<'_>, FfiError> {
-        self.sends_waiting
-            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-        let _waiting = SendWaiting(&self.sends_waiting);
-        self.client()
+    /// Клиент для операций каналов — под своим замком, не под замком ядра.
+    pub(crate) fn channel_client(&self) -> Result<ChannelLocked<'_>, FfiError> {
+        Ok(ChannelLocked {
+            _guard: self.channels.lock().map_err(|_| FfiError::Panic)?,
+            client: &self.client,
+        })
     }
 
-    /// Замок для фоновой работы: сначала пропускает ждущие отправки.
+    /// Замок раньше фоновой работы ([`Messenger::client_background`]):
+    /// отправка человека и обработка входящего — то, что видно на экране.
+    pub(crate) fn client_for_send(&self) -> Result<Locked<'_>, FfiError> {
+        Ok(Locked {
+            _guard: self.core.lock_priority(),
+            client: &self.client,
+        })
+    }
+
+    /// Замок для фоновой работы: сначала пропускает ждущие отправки и приём.
     pub(crate) fn client_background(&self) -> Result<Locked<'_>, FfiError> {
         let started = std::time::Instant::now();
-        while self.sends_waiting.load(std::sync::atomic::Ordering::Acquire) > 0
-            && started.elapsed() < YIELD_TO_SENDS
+        while self.core.priority_waiting() && started.elapsed() < YIELD_TO_SENDS
         {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
@@ -588,14 +615,21 @@ impl Messenger {
         let reading = guard(|| Storage::new(&database_path, &key))?;
         let writing = guard(|| Storage::new(&database_path, &key))?;
 
+        let core = std::sync::Arc::new(CoreLock::default());
         Ok(Self {
-            client: Client::new(ForeignTransport { inner: transport }, storage),
-            core: Mutex::new(()),
+            client: Client::new(
+                ForeignTransport {
+                    inner: transport,
+                    lock: std::sync::Arc::clone(&core),
+                },
+                storage,
+            ),
+            core,
+            channels: Mutex::new(()),
             reader: Mutex::new(Client::new(Offline, reading)),
             writer: Mutex::new(Client::new(Offline, writing)),
             database_path,
             kt_self_checked_at: Mutex::new(None),
-            sends_waiting: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
@@ -677,6 +711,7 @@ impl Messenger {
             let _ = guard(|| self.client.prefetch_discovery(&peer_username, now));
         }
         let client = self.client_for_send()?;
+        let _yield = gasapp_core::client::YieldAllowed::start();
         let message_id = guard(|| {
             client.send_reply_deferred(&peer_username, &text, &target, now, &mut rand_core::OsRng)
         })?;
@@ -703,6 +738,7 @@ impl Messenger {
             let _ = guard(|| self.client.prefetch_discovery(&peer_username, now));
         }
         let client = self.client_for_send()?;
+        let _yield = gasapp_core::client::YieldAllowed::start();
 
         // Копии своим устройствам и сверка журнала — после ответа
         // (`run_post_send`): часики у сообщения их не ждут.
@@ -724,6 +760,7 @@ impl Messenger {
         // следующая отправка человека проходит между ними.
         loop {
             let client = self.client_background()?;
+            let _yield = gasapp_core::client::YieldAllowed::start();
             let more = guard(|| {
                 client.run_post_send_next(Timestamp::from_millis(now_millis), &mut rand_core::OsRng)
             })?;
@@ -800,6 +837,7 @@ impl Messenger {
             });
             let report = {
                 let client = self.client_for_send()?;
+                let _yield = gasapp_core::client::YieldAllowed::start();
                 guard(|| client.flush_outbox_round(now, &mut rand_core::OsRng, &|| true, true))?
             };
             total.sent = total.sent.saturating_add(report.sent);
@@ -840,8 +878,10 @@ impl Messenger {
         let envelopes = guard(|| self.client.fetch_incoming(&device_id, now))?;
         // Сообщения — сразу, подтверждение сервера — следом
         // (`flush_acknowledgements`): показ не ждёт сетевого запроса.
+        // Обработка входящего — миллисекунды, без сети: раньше фоновой
+        // работы, как отправка человека. Пришедшее — сразу на экране.
         let count = {
-            let client = self.client_background()?;
+            let client = self.client_for_send()?;
             guard(|| client.process_incoming(&device_id, envelopes, now))?
         };
         // Дальше — сетевое и служебное, каждое под замком отдельно: ждущая
@@ -850,6 +890,7 @@ impl Messenger {
         // Основное устройство: история новому своему устройству, если оно
         // уже вошло (этап 4б). Сбой не мешает приёму — повтор в следующий раз.
         if let Ok(client) = self.client_background() {
+            let _yield = gasapp_core::client::YieldAllowed::start();
             let _ = guard(|| {
                 client.send_pending_history(Timestamp::from_millis(now_millis), &mut rand_core::OsRng)
             });
@@ -1813,7 +1854,8 @@ impl Messenger {
         json: String,
         now_millis: i64,
     ) -> Result<FfiPushed, FfiError> {
-        let client = self.client_background()?;
+        // Как обработка очереди (`receive_messages`): раньше фоновой работы.
+        let client = self.client_for_send()?;
         let pushed =
             guard(|| client.process_pushed(&device_id, &json, Timestamp::from_millis(now_millis)))?;
         Ok(FfiPushed {
@@ -1835,6 +1877,7 @@ impl Messenger {
     pub fn after_receive(&self, now_millis: i64) -> Result<(), FfiError> {
         let now = Timestamp::from_millis(now_millis);
         let client = self.client_background()?;
+        let _yield = gasapp_core::client::YieldAllowed::start();
         let _ = guard(|| client.send_pending_history(now, &mut rand_core::OsRng));
         let _ = guard(|| client.apply_admin_grants(now));
         let _ = guard(|| client.run_post_send(now, &mut rand_core::OsRng));
@@ -1924,6 +1967,7 @@ impl Messenger {
         now_millis: i64,
     ) -> Result<(), FfiError> {
         let client = self.client_background()?;
+        let _yield = gasapp_core::client::YieldAllowed::start();
         guard(|| {
             client.share_profile_photo_with(
                 &peer_username,
@@ -1949,6 +1993,7 @@ impl Messenger {
             }
         }
         let client = self.client_background()?;
+        let _yield = gasapp_core::client::YieldAllowed::start();
         guard(|| {
             client.send_delivery_receipts(Timestamp::from_millis(now_millis), &mut rand_core::OsRng)
         })
@@ -2078,6 +2123,7 @@ impl Messenger {
         let target = parse_message_id(&target_message_id)?;
         self.prefetch_unlocked(&peer_username, Timestamp::from_millis(now_millis));
         let client = self.client()?;
+        let _yield = gasapp_core::client::YieldAllowed::start();
 
         guard(|| {
             client.send_reaction(
@@ -2111,6 +2157,7 @@ impl Messenger {
         let target = parse_message_id(&target_message_id)?;
         self.prefetch_unlocked(&peer_username, Timestamp::from_millis(now_millis));
         let client = self.client()?;
+        let _yield = gasapp_core::client::YieldAllowed::start();
 
         guard(|| {
             client.edit_message(
@@ -2171,6 +2218,7 @@ impl Messenger {
         now_millis: i64,
     ) -> Result<(), FfiError> {
         let client = self.client_background()?;
+        let _yield = gasapp_core::client::YieldAllowed::start();
 
         guard(|| {
             client.send_typing(
@@ -2207,6 +2255,7 @@ impl Messenger {
                 .warm_receipt_discovery(&peer_username, Timestamp::from_millis(now_millis))
         });
         let client = self.client_background()?;
+        let _yield = gasapp_core::client::YieldAllowed::start();
 
         guard(|| {
             client.send_read_receipt(

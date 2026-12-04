@@ -134,6 +134,18 @@ impl<T: Transport> Client<T> {
         keep_going: &dyn Fn() -> bool,
         one_per_chat: bool,
     ) -> Result<OutboxReport> {
+        // Проход уже идёт (его доставка уступила замок): этот — пустой,
+        // «осталось» — платформа повторит чуть позже.
+        if self
+            .outbox_running
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            return Ok(OutboxReport {
+                remaining: 1,
+                ..OutboxReport::default()
+            });
+        }
+        let _running = OutboxRunning(&self.outbox_running);
         // Не ушедшее за пять минут — «не отправлено», с повтором по
         // нажатию: в очереди оно больше не стоит.
         let stale = self.fail_stale_sends(now)?;
@@ -287,5 +299,14 @@ impl<T: Transport> Client<T> {
         if let Ok(mut attempts) = self.outbox_attempts.lock() {
             attempts.remove(id);
         }
+    }
+}
+
+/// Снимает отметку «проход идёт» — и при ошибке тоже.
+struct OutboxRunning<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl Drop for OutboxRunning<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::Release);
     }
 }

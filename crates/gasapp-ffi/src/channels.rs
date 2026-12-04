@@ -570,7 +570,7 @@ impl Messenger {
         description: String,
         now_millis: i64,
     ) -> Result<FfiChannel, FfiError> {
-        let client = self.client()?;
+        let client = self.channel_client()?;
 
         guard(|| {
             client.create_channel(
@@ -598,7 +598,7 @@ impl Messenger {
             return Err(FfiError::InvalidArgument);
         }
 
-        let client = self.client()?;
+        let client = self.channel_client()?;
 
         guard(|| client.join_channel(&link, Timestamp::from_millis(now_millis)))
             .map(FfiChannel::from)
@@ -661,7 +661,7 @@ impl Messenger {
     ///
     /// [`FfiError::Core`] — сервер недоступен либо канал удалён.
     pub fn sync_channel(&self, channel_id: String, now_millis: i64) -> Result<u32, FfiError> {
-        let client = self.client()?;
+        let client = self.channel_client()?;
 
         let now = Timestamp::from_millis(now_millis);
 
@@ -681,7 +681,7 @@ impl Messenger {
     ///
     /// [`FfiError::Core`] — чтение хранилища не удалось.
     pub fn sync_channels(&self, now_millis: i64) -> Result<u32, FfiError> {
-        let client = self.client()?;
+        let client = self.channel_client()?;
 
         let now = Timestamp::from_millis(now_millis);
 
@@ -704,7 +704,7 @@ impl Messenger {
         channel_id: String,
         now_millis: i64,
     ) -> Result<u32, FfiError> {
-        let client = self.client()?;
+        let client = self.channel_client()?;
 
         guard(|| client.load_older_channel_posts(&channel_id, Timestamp::from_millis(now_millis)))
     }
@@ -784,7 +784,7 @@ impl Messenger {
     ///
     /// [`FfiError::Core`] — сервер недоступен.
     pub fn report_channel_seen(&self, channel_id: String, now_millis: i64) -> Result<(), FfiError> {
-        let client = self.client()?;
+        let client = self.channel_client()?;
 
         guard(|| client.report_channel_seen(&channel_id, Timestamp::from_millis(now_millis)))
     }
@@ -805,7 +805,7 @@ impl Messenger {
         files: Vec<FfiAttachmentFile>,
         now_millis: i64,
     ) -> Result<FfiChannelPost, FfiError> {
-        let client = self.client()?;
+        let client = self.channel_client()?;
         let files: Vec<AttachmentFile> = files.into_iter().map(AttachmentFile::from).collect();
 
         guard(|| {
@@ -836,7 +836,7 @@ impl Messenger {
         text: String,
         now_millis: i64,
     ) -> Result<FfiChannelPost, FfiError> {
-        let client = self.client()?;
+        let client = self.channel_client()?;
 
         guard(|| {
             client.edit_channel_post(
@@ -863,7 +863,7 @@ impl Messenger {
         seq: u64,
         now_millis: i64,
     ) -> Result<(), FfiError> {
-        let client = self.client()?;
+        let client = self.channel_client()?;
 
         guard(|| {
             client.delete_channel_post(
@@ -888,7 +888,7 @@ impl Messenger {
         seq: u64,
         now_millis: i64,
     ) -> Result<FfiChannel, FfiError> {
-        let client = self.client()?;
+        let client = self.channel_client()?;
 
         guard(|| {
             client.pin_channel_post(
@@ -914,7 +914,7 @@ impl Messenger {
         description: String,
         now_millis: i64,
     ) -> Result<FfiChannel, FfiError> {
-        let client = self.client()?;
+        let client = self.channel_client()?;
 
         guard(|| {
             client.update_channel(
@@ -942,7 +942,7 @@ impl Messenger {
         image: Option<Vec<u8>>,
         now_millis: i64,
     ) -> Result<FfiChannel, FfiError> {
-        let client = self.client()?;
+        let client = self.channel_client()?;
 
         guard(|| {
             client.set_channel_avatar(
@@ -974,7 +974,7 @@ impl Messenger {
         handle: Option<String>,
         now_millis: i64,
     ) -> Result<FfiChannel, FfiError> {
-        let client = self.client()?;
+        let client = self.channel_client()?;
 
         guard(|| {
             client.set_channel_handle(
@@ -1018,7 +1018,7 @@ impl Messenger {
         emoji: Option<String>,
         now_millis: i64,
     ) -> Result<FfiChannelPost, FfiError> {
-        let client = self.client()?;
+        let client = self.channel_client()?;
 
         guard(|| {
             client.react_to_channel_post(
@@ -1078,7 +1078,7 @@ impl Messenger {
         descriptor: Vec<u8>,
         now_millis: i64,
     ) -> Result<Vec<u8>, FfiError> {
-        let client = self.client()?;
+        let client = self.channel_client()?;
 
         guard(|| {
             client.fetch_channel_media(&channel_id, &descriptor, Timestamp::from_millis(now_millis))
@@ -1175,7 +1175,7 @@ impl Messenger {
         share_key: bool,
         now_millis: i64,
     ) -> Result<(), FfiError> {
-        let client = self.client()?;
+        let client = self.channel_client()?;
 
         guard(|| {
             client.report_channel(
@@ -1206,7 +1206,7 @@ impl Messenger {
         closed: bool,
         now_millis: i64,
     ) -> Result<FfiChannel, FfiError> {
-        let client = self.client()?;
+        let client = self.channel_client()?;
 
         let now = Timestamp::from_millis(now_millis);
 
@@ -1233,7 +1233,7 @@ impl Messenger {
         channel_id: String,
         now_millis: i64,
     ) -> Result<String, FfiError> {
-        let client = self.client()?;
+        let client = self.channel_client()?;
 
         guard(|| {
             client.create_channel_invite(
@@ -1268,7 +1268,7 @@ impl Messenger {
         link: String,
         now_millis: i64,
     ) -> Result<(), FfiError> {
-        let client = self.client()?;
+        let client = self.channel_client()?;
 
         guard(|| {
             client.revoke_channel_invite(&channel_id, &link, Timestamp::from_millis(now_millis))
@@ -1292,7 +1292,7 @@ impl Messenger {
             return Err(FfiError::InvalidArgument);
         }
 
-        let client = self.client()?;
+        let client = self.channel_client()?;
 
         guard(|| {
             client.request_channel_join(
@@ -1323,7 +1323,7 @@ impl Messenger {
     pub fn forget_channel_join(&self, channel_id: String) -> Result<(), FfiError> {
         // Под замком ядра: проверка заявок (`check_channel_joins`) идёт под
         // ним же, и забытая заявка не превратится в канал на её середине.
-        let client = self.client()?;
+        let client = self.channel_client()?;
 
         guard(|| client.forget_channel_join(&channel_id)).map_err(malformed_is_invalid)
     }
@@ -1335,7 +1335,7 @@ impl Messenger {
     ///
     /// [`FfiError::Core`] — чтение хранилища не удалось.
     pub fn check_channel_joins(&self, now_millis: i64) -> Result<Vec<FfiChannel>, FfiError> {
-        let client = self.client()?;
+        let client = self.channel_client()?;
 
         guard(|| client.check_channel_joins(Timestamp::from_millis(now_millis)))
             .map(|channels| channels.into_iter().map(FfiChannel::from).collect())
@@ -1352,7 +1352,7 @@ impl Messenger {
         channel_id: String,
         now_millis: i64,
     ) -> Result<Vec<FfiChannelJoinRequest>, FfiError> {
-        let client = self.client()?;
+        let client = self.channel_client()?;
 
         guard(|| client.channel_join_requests(&channel_id, Timestamp::from_millis(now_millis))).map(
             |requests| {
@@ -1379,7 +1379,7 @@ impl Messenger {
         approve: bool,
         now_millis: i64,
     ) -> Result<(), FfiError> {
-        let client = self.client()?;
+        let client = self.channel_client()?;
 
         guard(|| {
             client.answer_channel_join(
@@ -1406,7 +1406,7 @@ impl Messenger {
         after: Option<String>,
         now_millis: i64,
     ) -> Result<Vec<FfiChannelMember>, FfiError> {
-        let client = self.client()?;
+        let client = self.channel_client()?;
 
         guard(|| {
             client.channel_subscribers(
@@ -1431,7 +1431,7 @@ impl Messenger {
         channel_id: String,
         now_millis: i64,
     ) -> Result<Vec<FfiChannelMember>, FfiError> {
-        let client = self.client()?;
+        let client = self.channel_client()?;
 
         guard(|| client.channel_banned(&channel_id, Timestamp::from_millis(now_millis)))
             .map(|members| members.into_iter().map(FfiChannelMember::from).collect())
@@ -1457,7 +1457,7 @@ impl Messenger {
         restore: bool,
         now_millis: i64,
     ) -> Result<(), FfiError> {
-        let client = self.client()?;
+        let client = self.channel_client()?;
 
         guard(|| {
             client.remove_channel_subscriber(
@@ -1482,7 +1482,7 @@ impl Messenger {
             return Err(FfiError::InvalidArgument);
         }
 
-        let client = self.client()?;
+        let client = self.channel_client()?;
 
         guard(|| client.find_public_channel(&handle)).map(FfiChannelPreview::from)
     }
@@ -1496,7 +1496,7 @@ impl Messenger {
         &self,
         query: String,
     ) -> Result<Vec<FfiChannelPreview>, FfiError> {
-        let client = self.client()?;
+        let client = self.channel_client()?;
 
         Ok(guard(|| client.search_public_channels(&query))?
             .into_iter()
@@ -1628,7 +1628,7 @@ impl Messenger {
     /// [`FfiError::Core`] — свой канал не удалось удалить с сервера;
     /// на устройстве он при этом остаётся.
     pub fn leave_channel(&self, channel_id: String, now_millis: i64) -> Result<(), FfiError> {
-        let client = self.client()?;
+        let client = self.channel_client()?;
 
         guard(|| client.leave_channel(&channel_id, Timestamp::from_millis(now_millis)))
     }

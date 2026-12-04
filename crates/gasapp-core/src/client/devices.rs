@@ -251,15 +251,22 @@ impl<T: Transport> Client<T> {
                 let existing = self.storage.load_session(&session_id)?;
                 let state = match existing {
                     Some(state) if shared => state,
-                    other => self.send_own_access_key(
-                        identity,
-                        account,
-                        &session_id,
-                        other,
-                        target,
-                        now,
-                        rng,
-                    )?,
+                    other => {
+                        let state = self.send_own_access_key(
+                            identity,
+                            account,
+                            &session_id,
+                            other,
+                            target,
+                            now,
+                            rng,
+                        )?;
+                        // Пока ключ доступа шёл, замок ядра мог быть уступлен
+                        // приёму (`client::yielding`), и входящее от этого
+                        // устройства продвинуло сессию: продолжать —
+                        // сохранённую, а не копию в памяти.
+                        self.storage.load_session(&session_id)?.unwrap_or(state)
+                    }
                 };
                 let outgoing = session::continue_session(&state, plaintext)?;
                 // Сессия сохраняется до отправки: см. порядок операций.
