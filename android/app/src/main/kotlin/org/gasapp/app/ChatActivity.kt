@@ -17,6 +17,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -2139,6 +2140,12 @@ class ChatActivity : AppCompatActivity() {
      * разговор изменённым.
      */
     private fun runAction(action: () -> Unit) {
+        // Правку и удаление ядро записывает у себя до сети: перечитать
+        // переписку, не дожидаясь круга через Tor, — на экране сразу.
+        lifecycleScope.launch {
+            delay(LOCAL_ACTION_RELOAD_MS)
+            reload()
+        }
         lifecycleScope.launch {
             val done = withContext(Dispatchers.IO) { runCatching { action() }.isSuccess }
 
@@ -2310,6 +2317,12 @@ class ChatActivity : AppCompatActivity() {
 
 
     companion object {
+        /**
+         * Через сколько перечитать переписку после правки или удаления:
+         * ядро уже записало их у себя, сеть ещё идёт.
+         */
+        private const val LOCAL_ACTION_RELOAD_MS = 150L
+
         /** Быстрые реакции в меню сообщения — как на iOS. */
         private val QUICK_REACTIONS = listOf("👍", "❤️", "😂", "😮", "😢", "🔥")
 

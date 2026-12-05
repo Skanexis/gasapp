@@ -588,6 +588,14 @@ pub(crate) fn random_token() -> String {
         })
 }
 
+/// Квантиль времени постройки цепочки, дольше которого она бросается
+/// (`cbtquantile`; в сети Tor — 80). См. [`client_config`].
+const CIRCUIT_BUILD_QUANTILE: i32 = 70;
+
+/// Со скольких построенных цепочек Arti считает порог (`cbtmincircs`;
+/// в сети Tor — 100).
+const CIRCUIT_BUILD_MIN_SAMPLES: i32 = 30;
+
 /// Собирает настройки Arti.
 fn client_config(settings: &TorSettings) -> Result<TorClientConfig, TorError> {
     let mut builder =
@@ -601,6 +609,28 @@ fn client_config(settings: &TorSettings) -> Result<TorClientConfig, TorError> {
             predicted.push(port);
         }
     }
+
+    // Скорость круга: Arti замеряет, сколько строятся его цепочки, и
+    // бросает те, что строятся дольше квантиля. По умолчанию (сеть Tor)
+    // — 80%: в ход идут и самые медленные из оставшихся. 70% — только
+    // быстрые 70%: время постройки цепочки — те же круги через те же
+    // узлы, и медленная постройка значит медленный каждый запрос.
+    //
+    // 🔐 Узлы по-прежнему выбираются случайно, тем же весом сети Tor:
+    // отбрасывается не узел и не место, а цепочка, построенная медленно
+    // здесь и сейчас. Порог считается от своих же замеров, и в сети, где
+    // Tor идёт мостами (медленнее), он сдвигается сам. Плата — ещё одна
+    // постройка из десяти.
+    //
+    // Учиться — с 30 цепочек, а не со 100: телефон строит их немного,
+    // и до сотни порог держался бы начальной минутой. Замеры Arti
+    // хранит в каталоге состояния, и между запусками они не теряются.
+    builder
+        .override_net_params()
+        .insert("cbtquantile".to_owned(), CIRCUIT_BUILD_QUANTILE);
+    builder
+        .override_net_params()
+        .insert("cbtmincircs".to_owned(), CIRCUIT_BUILD_MIN_SAMPLES);
 
     if let Some(prefix) = &settings.trusted_prefix {
         builder

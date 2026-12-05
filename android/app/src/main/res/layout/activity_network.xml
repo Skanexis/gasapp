@@ -222,6 +222,46 @@
                     android:text="@string/network_limits" />
             </LinearLayout>
 
+            <!--
+              Скорость: где уходит время между «отправить» и «доставлено».
+              🔐 Только длительности этапов, без текста и имён; в памяти,
+              никуда не отправляется (`gasapp-ffi/src/perf.rs`).
+            -->
+            <TextView
+                style="@style/GasAppSectionLabel"
+                android:layout_marginTop="@dimen/space_l"
+                android:text="@string/perf_section" />
+
+            <TextView
+                style="@style/GasAppText.Caption.Muted"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_xs"
+                android:text="@string/perf_help" />
+
+            <LinearLayout
+                style="@style/GasAppPanel.Deep"
+                android:layout_marginTop="@dimen/space_s">
+
+                <TextView
+                    android:id="@+id/network_perf"
+                    style="@style/GasAppText.Caption"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="monospace"
+                    android:textIsSelectable="true"
+                    android:textSize="11sp"
+                    tools:text="420 · 980 · 1730  ×12  net POST /v1/sealed/messages/batch" />
+            </LinearLayout>
+
+            <org.gasapp.app.components.GasAppButton
+                android:id="@+id/network_perf_reset"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_s"
+                android:text="@string/perf_reset"
+                app:buttonVariant="secondary" />
+
         </LinearLayout>
     </ScrollView>
 

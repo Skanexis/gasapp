@@ -531,6 +531,10 @@ No GasApp yet? The link shows where to get it.</string>
     <string name="network_saved">Saved. New connections use the method you chose.</string>
     <string name="network_invalid">The address or port is not valid. Enter a hostname or IP address without a scheme or path; usernames and passwords are not supported.</string>
     <string name="network_save_failed">Could not save the setting</string>
+    <string name="perf_section">Speed</string>
+    <string name="perf_help">Where time goes between “send” and “delivered”: median · 90% · max in milliseconds, then how many times. Only durations, no text or names; kept in memory, never sent anywhere. Send a few messages, then look here.</string>
+    <string name="perf_empty">No measurements yet — send a few messages.</string>
+    <string name="perf_reset">Start over</string>
     <string name="network_limits">A proxy can see that you use GasApp, and when. Tor hides your address from the server, but not from the Tor entry node. Over Tor the connection is less stable, and notifications may arrive late.</string>
     <string name="network_unavailable">The network setting is corrupted — connections are blocked until you choose a connection method again.</string>
     <string name="privacy_section_network">Network</string>

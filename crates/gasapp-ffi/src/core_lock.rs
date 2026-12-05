@@ -78,11 +78,13 @@ impl CoreLock {
                 .unwrap_or_else(PoisonError::into_inner);
         }
         *owner = Some(me);
+        crate::perf::lock_taken();
     }
 
     fn release(&self) {
         let mut owner = self.owner.lock().unwrap_or_else(PoisonError::into_inner);
         if *owner == Some(thread::current().id()) {
+            crate::perf::lock_released();
             *owner = None;
             drop(owner);
             self.released.notify_all();

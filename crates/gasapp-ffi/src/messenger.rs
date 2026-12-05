@@ -205,6 +205,20 @@ impl Transport for ForeignTransport {
 
 impl ForeignTransport {
     fn execute_now(&self, request: &HttpRequest) -> gasapp_types::Result<HttpResponse> {
+        let started = std::time::Instant::now();
+        let result = self.execute_platform(request);
+        crate::perf::record(
+            &format!(
+                "net {}{}",
+                crate::perf::path_template(request.method.as_str(), &request.path),
+                if result.is_err() { " (failed)" } else { "" }
+            ),
+            started.elapsed(),
+        );
+        result
+    }
+
+    fn execute_platform(&self, request: &HttpRequest) -> gasapp_types::Result<HttpResponse> {
         let response = self
             .inner
             .execute(
@@ -561,6 +575,9 @@ impl std::ops::Deref for ChannelLocked<'_> {
 pub(crate) struct Locked<'a> {
     _guard: CoreGuard<'a>,
     client: &'a Client<ForeignTransport>,
+    /// После `_guard`: поля сбрасываются по порядку, и удержание
+    /// записывается, когда замок уже отпущен.
+    _timer: crate::perf::LockTimer,
 }
 
 impl std::ops::Deref for Locked<'_> {
@@ -587,10 +604,15 @@ impl Messenger {
     /// обращается к клиенту так же часто, как этот: повторять
     /// `lock().map_err(...)` в каждой точке входа значит однажды
     /// написать иначе и получить панику через границу FFI.
+    #[track_caller]
     pub(crate) fn client(&self) -> Result<Locked<'_>, FfiError> {
+        let at = std::panic::Location::caller();
+        let asked = crate::perf::LockTimer::before();
+        let lock = self.core.lock();
         Ok(Locked {
-            _guard: self.core.lock(),
+            _guard: lock,
             client: &self.client,
+            _timer: crate::perf::LockTimer::taken(at, "plain", asked),
         })
     }
 
@@ -606,6 +628,7 @@ impl Messenger {
     /// [`OUTBOX_ROUNDS`] кругов): каждый круг — серия всего накопленного
     /// одним запросом на устройство собеседника.
     fn flush_peer(&self, peer: &str, now_millis: i64) -> FfiOutboxReport {
+        crate::perf::flush_began(peer);
         let mut total = FfiOutboxReport::default();
         // Сколько ждёт, включая отправляемое сейчас.
         let mut waiting = self
@@ -620,7 +643,10 @@ impl Messenger {
             // в пути, написанное следом копится и уходит следующим кругом.
             // Запрошенный заранее ещё в пути (начали печатать, отправили
             // раньше ответа) — дождаться его, а не спрашивать с нуля.
-            let _ = guard(|| self.client.ensure_discovery(peer, now));
+            crate::perf::time("send discovery", || {
+                guard(|| self.client.ensure_discovery(peer, now))
+            })
+            .ok();
             // Очередь длиннее серии: discovery следующей — пока эта в пути,
             // а не после неё. 🔐 Каждый ответ — одной серии (`prefetched`).
             let next_needs_discovery = usize::try_from(waiting)
@@ -635,13 +661,18 @@ impl Messenger {
                 }
                 let client = self.client_for_send().ok()?;
                 let _yield = gasapp_core::client::YieldAllowed::start();
-                guard(|| client.flush_outbox_peer(peer, now, &mut rand_core::OsRng)).ok()
+                crate::perf::time("send series", || {
+                    guard(|| client.flush_outbox_peer(peer, now, &mut rand_core::OsRng)).ok()
+                })
             });
             let Some(report) = report else {
                 total.remaining = total.remaining.max(1);
                 break;
             };
             waiting = report.remaining;
+            if report.sent > 0 {
+                crate::perf::sent(peer);
+            }
             total.sent = total.sent.saturating_add(report.sent);
             total.failed = total.failed.saturating_add(report.failed);
             total.remaining = report.remaining;
@@ -656,20 +687,32 @@ impl Messenger {
 
     /// Замок раньше фоновой работы ([`Messenger::client_background`]):
     /// отправка человека и обработка входящего — то, что видно на экране.
+    #[track_caller]
     pub(crate) fn client_for_send(&self) -> Result<Locked<'_>, FfiError> {
+        let at = std::panic::Location::caller();
+        let asked = crate::perf::LockTimer::before();
+        let lock = self.core.lock_priority();
         Ok(Locked {
-            _guard: self.core.lock_priority(),
+            _guard: lock,
             client: &self.client,
+            _timer: crate::perf::LockTimer::taken(at, "send", asked),
         })
     }
 
     /// Замок для фоновой работы: сначала пропускает ждущие отправки и приём.
+    #[track_caller]
     pub(crate) fn client_background(&self) -> Result<Locked<'_>, FfiError> {
-        let started = std::time::Instant::now();
-        while self.core.priority_waiting() && started.elapsed() < YIELD_TO_SENDS {
+        let at = std::panic::Location::caller();
+        let asked = crate::perf::LockTimer::before();
+        while self.core.priority_waiting() && asked.elapsed() < YIELD_TO_SENDS {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        self.client()
+        let lock = self.core.lock();
+        Ok(Locked {
+            _guard: lock,
+            client: &self.client,
+            _timer: crate::perf::LockTimer::taken(at, "background", asked),
+        })
     }
 
     /// Блокировка — своим устройствам (`docs/protocol/MULTI-DEVICE.md`):
@@ -925,6 +968,7 @@ impl Messenger {
                 Timestamp::from_millis(now_millis),
             )
         })?;
+        crate::perf::queued(&peer_username);
         self.outbox_version
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         Ok(queued.map(|id| id.to_string()))
@@ -1041,14 +1085,18 @@ impl Messenger {
         crate::tor::prepare_send();
         // Очередь сервера — вне замка ядра: через Tor это секунды, и
         // отправка всё это время ждала бы за приёмом.
-        let envelopes = guard(|| self.client.fetch_incoming(&device_id, now))?;
+        let envelopes = crate::perf::time("receive fetch", || {
+            guard(|| self.client.fetch_incoming(&device_id, now))
+        })?;
         // Сообщения — сразу, подтверждение сервера — следом
         // (`flush_acknowledgements`): показ не ждёт сетевого запроса.
         // Обработка входящего — миллисекунды, без сети: раньше фоновой
         // работы, как отправка человека. Пришедшее — сразу на экране.
         let count = {
             let client = self.client_for_send()?;
-            guard(|| client.process_incoming(&device_id, envelopes, now))?
+            crate::perf::time("receive process", || {
+                guard(|| client.process_incoming(&device_id, envelopes, now))
+            })?
         };
         // Дальше — сетевое и служебное, каждое под замком отдельно: ждущая
         // отправка человека проходит между ними, а не после всех.

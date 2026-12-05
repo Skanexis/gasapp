@@ -9,7 +9,8 @@ import UniformTypeIdentifiers
 /// Сообщение на экране: из ядра или только что набранное (ещё не ушло).
 struct MessageRow: Identifiable, Equatable {
     let id: String
-    let text: String
+    /// Меняется до ответа сети — правка видна сразу (`saveEdit`).
+    var text: String
     let timestamp: Int64
     let outgoing: Bool
     var status: FfiDeliveryStatus
@@ -792,6 +793,11 @@ struct ChatScreen: View {
         let text = editText.trimmingCharacters(in: .whitespacesAndNewlines)
         editing = nil
         guard !text.isEmpty, text != target.text else { return }
+        // На экране — сразу, собеседнику — следом: круг через Tor не
+        // ждёт человек. Не ушла — обновление вернёт как было.
+        if let index = messages.firstIndex(where: { $0.id == target.id }) {
+            messages[index].text = text
+        }
         let peer = peerUsername
         Task {
             if (try? await Background.run {
@@ -807,6 +813,10 @@ struct ChatScreen: View {
     private func deleteForEveryone(_ message: MessageRow) {
         guard let messenger = try? CoreStore.shared.current() else { return }
         let peer = peerUsername
+        // Убрать с экрана сразу; не ушло — обновление вернёт сообщение.
+        withAnimation(.snappy(duration: 0.2)) {
+            messages.removeAll { $0.id == message.id }
+        }
         Task {
             if (try? await Background.run {
                 try messenger.deleteForEveryone(peerUsername: peer, targetMessageId: message.id,

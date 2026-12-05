@@ -30,6 +30,8 @@ struct NetworkScreen: View {
     @State private var confirmDirect = false
     @State private var tor = NetworkController.shared.torStatus
     @State private var searching = false
+    @State private var perf: [FfiPerfStage] = []
+    @State private var perfCopied = false
     private let ticker = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var body: some View {
@@ -84,6 +86,8 @@ struct NetworkScreen: View {
             }
             .listRowBackground(Color.clear)
             .listRowInsets(EdgeInsets())
+
+            perfSection
         }
         .scrollContentBackground(.hidden)
         .background(GasAppColor.bgBase.ignoresSafeArea())
@@ -184,6 +188,72 @@ struct NetworkScreen: View {
         .padding(.vertical, 6)
         .accessibilityElement(children: .combine)
         .animation(.easeInOut(duration: 0.25), value: state)
+    }
+
+    // MARK: - Скорость
+
+    /// Куда уходит время между «отправить» и «доставлено».
+    ///
+    /// 🔐 Только длительности этапов, без текста и имён; в памяти, никуда
+    /// не отправляется (`gasapp-ffi/src/perf.rs`). Снимок экрана здесь
+    /// закрыт — поэтому «Скопировать»: текст можно вставить в сообщение.
+    private var perfSection: some View {
+        Section {
+            if perf.isEmpty {
+                Text(L10n.t("Замеров пока нет — отправьте несколько сообщений.",
+                            "No measurements yet — send a few messages.",
+                            "Ancora nessuna misura: invia qualche messaggio."))
+                    .font(GasFont.text(14)).foregroundStyle(GasAppColor.textTertiary)
+            } else {
+                ForEach(perf.prefix(Self.perfRows), id: \.name) { stage in
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(stage.name)
+                            .font(.system(size: 12, weight: .medium, design: .monospaced))
+                            .foregroundStyle(GasAppColor.textPrimary)
+                            .lineLimit(2)
+                        Text("\(stage.medianMs) · \(stage.p90Ms) · \(stage.maxMs) ms   ×\(stage.count)")
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(stage.p90Ms >= 1000 ? GasAppColor.warn : GasAppColor.textSecondary)
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+            HStack {
+                Button(perfCopied ? L10n.t("Скопировано", "Copied", "Copiato")
+                                  : L10n.t("Скопировать", "Copy", "Copia")) {
+                    UIPasteboard.general.string = perfText
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    withAnimation { perfCopied = true }
+                }
+                .disabled(perf.isEmpty)
+                Spacer()
+                Button(L10n.t("Начать заново", "Start over", "Ricomincia")) {
+                    perfReset()
+                    perf = []
+                    perfCopied = false
+                }
+            }
+            .buttonStyle(.borderless)
+            .tint(GasAppColor.accent)
+            .font(GasFont.text(15, .semibold))
+        } header: {
+            Text(L10n.t("Скорость", "Speed", "Velocità")).gasLabel()
+        } footer: {
+            Text(L10n.t("Медиана · 90% · максимум в миллисекундах, затем сколько раз. Только длительности, без текста и имён; хранится в памяти и никуда не отправляется.",
+                        "Median · 90% · max in milliseconds, then how many times. Only durations, no text or names; kept in memory, never sent anywhere.",
+                        "Mediana · 90% · massimo in millisecondi, poi quante volte. Solo durate, niente testo né nomi; resta in memoria e non viene inviato."))
+                .font(GasFont.caption).foregroundStyle(GasAppColor.textTertiary)
+        }
+        .listRowBackground(GasAppColor.bgCard)
+    }
+
+    private static let perfRows = 40
+
+    /// Замер одной строкой на этап — для вставки в сообщение.
+    private var perfText: String {
+        perf.prefix(Self.perfRows)
+            .map { "\($0.medianMs) · \($0.p90Ms) · \($0.maxMs) ms ×\($0.count)  \($0.name)" }
+            .joined(separator: "\n")
     }
 
     // MARK: - Режим
@@ -306,6 +376,7 @@ struct NetworkScreen: View {
         let network = NetworkController.shared
         tor = network.torStatus
         searching = network.isSearchingBridges
+        perf = perfReport()
     }
 }
 

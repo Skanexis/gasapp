@@ -1202,6 +1202,10 @@ internal open class UniffiVTableCallbackInterfaceHttpTransport(
 
 
 
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -1286,6 +1290,10 @@ fun uniffi_gasapp_checksum_func_open_tor_web_port(
 fun uniffi_gasapp_checksum_func_parse_attachment_descriptor(
 ): Short
 fun uniffi_gasapp_checksum_func_parse_contact_link(
+): Short
+fun uniffi_gasapp_checksum_func_perf_report(
+): Short
+fun uniffi_gasapp_checksum_func_perf_reset(
 ): Short
 fun uniffi_gasapp_checksum_func_protocol_version(
 ): Short
@@ -2181,6 +2189,10 @@ fun uniffi_gasapp_fn_func_parse_attachment_descriptor(`descriptor`: RustBuffer.B
 ): RustBuffer.ByValue
 fun uniffi_gasapp_fn_func_parse_contact_link(`uri`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_gasapp_fn_func_perf_report(uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_gasapp_fn_func_perf_reset(uniffi_out_err: UniffiRustCallStatus, 
+): Unit
 fun uniffi_gasapp_fn_func_protocol_version(uniffi_out_err: UniffiRustCallStatus, 
 ): Byte
 fun uniffi_gasapp_fn_func_safety_number_qr(`digits`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2434,6 +2446,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_func_parse_contact_link() != 26208.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_gasapp_checksum_func_perf_report() != 37494.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_gasapp_checksum_func_perf_reset() != 17935.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_func_protocol_version() != 3686.toShort()) {
@@ -12395,6 +12413,68 @@ public object FfiConverterTypeFfiPendingRegistration: FfiConverterRustBuffer<Ffi
 
 
 /**
+ * Сводка этапа для экрана «Скорость».
+ */
+data class FfiPerfStage (
+    /**
+     * Этап: `net POST /v1/sealed/messages/batch`, `lock wait (send)`…
+     */
+    var `name`: kotlin.String, 
+    /**
+     * Замеров за жизнь процесса.
+     */
+    var `count`: kotlin.ULong, 
+    /**
+     * Медиана последних замеров, мс.
+     */
+    var `medianMs`: kotlin.UInt, 
+    /**
+     * 90-й перцентиль последних замеров, мс.
+     */
+    var `p90Ms`: kotlin.UInt, 
+    /**
+     * Максимум последних замеров, мс.
+     */
+    var `maxMs`: kotlin.UInt
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiPerfStage: FfiConverterRustBuffer<FfiPerfStage> {
+    override fun read(buf: ByteBuffer): FfiPerfStage {
+        return FfiPerfStage(
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiPerfStage) = (
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterULong.allocationSize(value.`count`) +
+            FfiConverterUInt.allocationSize(value.`medianMs`) +
+            FfiConverterUInt.allocationSize(value.`p90Ms`) +
+            FfiConverterUInt.allocationSize(value.`maxMs`)
+    )
+
+    override fun write(value: FfiPerfStage, buf: ByteBuffer) {
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterULong.write(value.`count`, buf)
+            FfiConverterUInt.write(value.`medianMs`, buf)
+            FfiConverterUInt.write(value.`p90Ms`, buf)
+            FfiConverterUInt.write(value.`maxMs`, buf)
+    }
+}
+
+
+
+/**
  * Что сделало обслуживание предключей.
  */
 data class FfiPreKeyMaintenance (
@@ -15229,6 +15309,34 @@ public object FfiConverterSequenceTypeFfiPendingChannelJoin: FfiConverterRustBuf
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeFfiPerfStage: FfiConverterRustBuffer<List<FfiPerfStage>> {
+    override fun read(buf: ByteBuffer): List<FfiPerfStage> {
+        val len = buf.getInt()
+        return List<FfiPerfStage>(len) {
+            FfiConverterTypeFfiPerfStage.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<FfiPerfStage>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeFfiPerfStage.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<FfiPerfStage>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeFfiPerfStage.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeFfiReaction: FfiConverterRustBuffer<List<FfiReaction>> {
     override fun read(buf: ByteBuffer): List<FfiReaction> {
         val len = buf.getInt()
@@ -16076,6 +16184,29 @@ public object FfiConverterSequenceSequenceTypeFfiMessageButton: FfiConverterRust
 }
     )
     }
+    
+
+        /**
+         * Сводка по всем этапам, самые долгие (по 90-му перцентилю) — первыми.
+         */ fun `perfReport`(): List<FfiPerfStage> {
+            return FfiConverterSequenceTypeFfiPerfStage.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_func_perf_report(
+        _status)
+}
+    )
+    }
+    
+
+        /**
+         * Начать замер с чистого листа.
+         */ fun `perfReset`()
+        = 
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_func_perf_reset(
+        _status)
+}
+    
     
 
         /**
