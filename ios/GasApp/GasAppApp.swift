@@ -24,9 +24,20 @@ struct GasAppApp: App {
                 .preferredColorScheme(.dark)
                 .tint(GasAppColor.accent)
             #else
+            // 🔐 Весь интерфейс — в защищённом холсте (`ScreenshotGuard`):
+            // снимки и запись экрана его не видят. Окружение — внутри.
             RootView()
                 .environment(model)
+                .screenshotProtected()
+                .preferredColorScheme(.dark)
                 .onChange(of: scenePhase) { _, phase in model.scenePhaseChanged(phase) }
+                // Ссылки — на уровне сцены, снаружи вложенного контроллера.
+                // Ссылки на контакт: Universal Link https://gasapp.eu/add/#… и
+                // схема gasapp://contact/… (кнопка на странице сайта).
+                .onOpenURL { model.openURL($0) }
+                .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
+                    if let url = activity.webpageURL { model.openURL(url) }
+                }
             #endif
         }
     }
@@ -65,22 +76,12 @@ struct RootView: View {
         // Текст без своего шрифта (строки списков и форм, кнопки,
         // переключатели) — Inter, как на Android.
         .font(GasFont.text(17))
-        // Ссылки на контакт: Universal Link https://gasapp.eu/add/#… и
-        // схема gasapp://contact/… (кнопка на странице сайта).
-        .onOpenURL { model.openURL($0) }
         .onAppear {
             // ⚡ Tor — сразу при открытии, до PIN (если выбран в прошлый раз).
             NetworkController.shared.prewarmIfChosen()
             PrivacyShield.shared.start()
-            // До входа — тоже: экран PIN и регистрация не снимаются.
-            ScreenshotGuard.shared.refresh()
         }
         .onChange(of: isCaptured) { _, _ in PrivacyShield.shared.refresh() }
-        // Новые окна (шторка, системные) — под защиту.
-        .onChange(of: model.phase) { _, _ in ScreenshotGuard.shared.refresh() }
-        .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
-            if let url = activity.webpageURL { model.openURL(url) }
-        }
     }
 }
 

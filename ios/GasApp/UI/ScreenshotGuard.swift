@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+import SwiftUI
 import UIKit
 
 /// 🔐 Переписка не попадает в скриншоты, запись и трансляцию экрана —
@@ -8,38 +9,37 @@ import UIKit
 /// # Как
 ///
 /// В iOS нет флага «не снимать окно». Но поле пароля
-/// (`isSecureTextEntry`) рисует ввод на особом слое, который система
+/// (`isSecureTextEntry`) рисует ввод на особом холсте, который система
 /// вырезает из скриншота, записи экрана, AirPlay и снимков «спросить
-/// ассистента об экране». Слой окна приложения переносится внутрь этого
-/// слоя: человек видит всё как прежде, на снимке — пустой экран.
-/// Касания и жесты не затрагиваются: меняется только дерево слоёв, вьюхи
-/// остаются в окне.
+/// ассистента об экране». Этот холст вынимается из поля и служит
+/// контейнером ([`SecureCanvasView`]): содержимое приложения лежит в нём
+/// обычным дочерним контроллером. Человек видит всё как прежде, на
+/// снимке — пустое место. Включение и выключение — тот же
+/// `isSecureTextEntry` у того же поля.
 ///
-/// Это тот же приём, что у мессенджеров с «секретными чатами» и у
-/// банковских приложений. Он опирается на устройство системного слоя, а
-/// не на открытое API: если в новой iOS слоя нет, защита молча не
-/// ставится, а приложение работает. Запись и трансляцию дополнительно
-/// закрывает шторка (`PrivacyShield`, `UIScreen.isCaptured`).
+/// # Что здесь было
+///
+/// 🔴 Слой **окна** переносился внутрь слоя поля, а само поле было
+/// подвью того же окна: дерево вью и дерево слоёв расходились в цикл.
+/// Любое изменение подвью окна (лист, алерт, клавиатура, меню, переход)
+/// UIKit сверял заново, слой окна на кадр отрывался, и весь интерфейс
+/// пропадал и появлялся — «при каждом действии» (2026-12-05).
 ///
 /// # Чего это не даёт
 ///
 /// Сфотографировать экран другим телефоном можно, и собеседник видел
-/// сообщение у себя. Настройка — та же, что на Android
-/// (`block_screenshots`, по умолчанию включена).
+/// сообщение у себя. Если в новой iOS холста нет, защита молча не
+/// ставится, а приложение работает. Запись и трансляцию дополнительно
+/// закрывает шторка (`PrivacyShield`, `UIScreen.isCaptured`). Настройка —
+/// та же, что на Android (`block_screenshots`, по умолчанию включена).
 @MainActor
+@Observable
 final class ScreenshotGuard {
     static let shared = ScreenshotGuard()
 
     /// Ключ настройки в базе — общий с Android.
     nonisolated static let settingKey = "block_screenshots"
 
-    private struct Shield {
-        weak var window: UIWindow?
-        let field: UITextField
-        weak var originalSuperlayer: CALayer?
-    }
-
-    private var shields: [ObjectIdentifier: Shield] = [:]
     private(set) var enabled = true
 
     private init() {}
@@ -52,52 +52,123 @@ final class ScreenshotGuard {
 
     /// Включить или выключить; сохраняется в базе вызывающим.
     func setEnabled(_ value: Bool) {
-        enabled = value
-        refresh()
+        if enabled != value { enabled = value }
     }
+}
 
-    /// Пройти по окнам приложения: защитить новые, снять — если выключено.
-    func refresh() {
-        let windows = UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .flatMap(\.windows)
-        for window in windows {
-            if enabled { protect(window) } else { unprotect(window) }
+/// Холст защищённого поля ввода как обычный контейнер. Холста нет (иная
+/// версия iOS) — содержимое кладётся в сам вид, без защиты.
+final class SecureCanvasView: UIView {
+    private let field = UITextField()
+    /// Куда класть содержимое.
+    private(set) var contentView: UIView = UIView()
+
+    var isSecure: Bool {
+        get { field.isSecureTextEntry }
+        set {
+            if field.isSecureTextEntry != newValue { field.isSecureTextEntry = newValue }
         }
-        // Окна, которых больше нет, — забыть.
-        shields = shields.filter { $0.value.window != nil }
     }
 
-    private func protect(_ window: UIWindow) {
-        let key = ObjectIdentifier(window)
-        guard shields[key] == nil, let superlayer = window.layer.superlayer else { return }
-
-        let field = UITextField()
+    override init(frame: CGRect) {
+        super.init(frame: frame)
         field.isSecureTextEntry = true
-        field.isUserInteractionEnabled = false
-        field.isAccessibilityElement = false
-        window.addSubview(field)
-        field.frame = .zero
-
-        superlayer.addSublayer(field.layer)
-        // Слой «защищённого холста» — последний у поля (iOS 17+).
-        guard let canvas = field.layer.sublayers?.last else {
-            field.layer.removeFromSuperlayer()
-            field.removeFromSuperview()
-            superlayer.addSublayer(window.layer)
-            return
+        let canvas = field.subviews.first { String(describing: type(of: $0)).contains("CanvasView") }
+        if let canvas {
+            canvas.subviews.forEach { $0.removeFromSuperview() }
+            canvas.isUserInteractionEnabled = true
+            contentView = canvas
         }
-        canvas.addSublayer(window.layer)
-        shields[key] = Shield(window: window, field: field, originalSuperlayer: superlayer)
+        contentView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(contentView)
+        NSLayoutConstraint.activate([
+            contentView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            contentView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            contentView.topAnchor.constraint(equalTo: topAnchor),
+            contentView.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
     }
 
-    private func unprotect(_ window: UIWindow) {
-        let key = ObjectIdentifier(window)
-        guard let shield = shields.removeValue(forKey: key) else { return }
-        if let superlayer = shield.originalSuperlayer {
-            superlayer.addSublayer(window.layer)
-        }
-        shield.field.layer.removeFromSuperlayer()
-        shield.field.removeFromSuperview()
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("не из раскладки")
+    }
+}
+
+/// Контроллер с защищённым холстом: SwiftUI — дочерним контроллером
+/// внутри холста, чтобы безопасные зоны, клавиатура и строка состояния
+/// работали как обычно.
+final class SecureHostController<Content: View>: UIViewController {
+    let host: UIHostingController<Content>
+    private let canvas = SecureCanvasView()
+
+    var isSecure: Bool {
+        get { canvas.isSecure }
+        set { canvas.isSecure = newValue }
+    }
+
+    init(rootView: Content) {
+        host = UIHostingController(rootView: rootView)
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("не из раскладки")
+    }
+
+    override func loadView() {
+        view = canvas
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .clear
+        addChild(host)
+        host.view.backgroundColor = .clear
+        host.view.translatesAutoresizingMaskIntoConstraints = false
+        canvas.contentView.addSubview(host.view)
+        NSLayoutConstraint.activate([
+            host.view.leadingAnchor.constraint(equalTo: canvas.contentView.leadingAnchor),
+            host.view.trailingAnchor.constraint(equalTo: canvas.contentView.trailingAnchor),
+            host.view.topAnchor.constraint(equalTo: canvas.contentView.topAnchor),
+            host.view.bottomAnchor.constraint(equalTo: canvas.contentView.bottomAnchor),
+        ])
+        host.didMove(toParent: self)
+    }
+
+    override var childForStatusBarStyle: UIViewController? { host }
+    override var childForStatusBarHidden: UIViewController? { host }
+    override var childForHomeIndicatorAutoHidden: UIViewController? { host }
+}
+
+/// SwiftUI-обёртка: содержимое — в защищённом холсте.
+///
+/// ⚠️ Окружение SwiftUI через границу контроллера не проходит: всё, что
+/// нужно содержимому (`AppModel` и прочее), передаётся внутри `content`.
+struct ScreenshotProtected<Content: View>: UIViewControllerRepresentable {
+    let enabled: Bool
+    let content: Content
+
+    func makeUIViewController(context: Context) -> SecureHostController<Content> {
+        let controller = SecureHostController(rootView: content)
+        controller.isSecure = enabled
+        return controller
+    }
+
+    func updateUIViewController(_ controller: SecureHostController<Content>, context: Context) {
+        controller.host.rootView = content
+        controller.isSecure = enabled
+    }
+}
+
+extension View {
+    /// Содержимое не попадает в снимки экрана, пока настройка включена.
+    /// Только для того, чему не нужно окружение снаружи (см.
+    /// [`ScreenshotProtected`]).
+    @MainActor
+    func screenshotProtected() -> some View {
+        ScreenshotProtected(enabled: ScreenshotGuard.shared.enabled, content: self)
+            .ignoresSafeArea()
     }
 }

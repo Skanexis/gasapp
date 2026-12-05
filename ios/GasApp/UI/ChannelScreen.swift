@@ -943,6 +943,8 @@ struct ChannelMediaView: View {
                 .accessibilityLabel(L10n.t("Закрыть", "Close", "Chiudi"))
             }
             .onTapGesture { fullScreen = false }
+            // 🔐 Фото во весь экран — тоже вне снимков экрана.
+            .screenshotProtected()
         }
         .task {
             guard attachment.kind == .image else { return }
