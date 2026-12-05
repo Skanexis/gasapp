@@ -207,6 +207,10 @@ final class AppModel {
         phase = .onboarding
     }
 
+    /// Сколько в фоне, чтобы заготовленные цепочки Tor и соединения моста
+    /// считать мёртвыми (`scenePhaseChanged`).
+    private static let staleNetworkAfter: TimeInterval = 120
+
     func scenePhaseChanged(_ scene: ScenePhase) {
         switch scene {
         case .active:
@@ -217,6 +221,17 @@ final class AppModel {
             // с onion-сервисом, секунды ожидания на ровном месте.
             if let since = backgroundSince, Date().timeIntervalSince(since) > 20 {
                 PlatformTransport.resetConnections()
+            }
+            // Встроенному Tor — «снова на экране»: запас прогретых цепочек
+            // добирается сразу (на iOS этого не было вовсе — только Android).
+            torAppForeground(foreground: true)
+            // ⚡ После долгого фона заготовленные цепочки Tor и открытые
+            // соединения моста мертвы: iOS усыпляет приложение, его сокеты
+            // и NAT оператора забывают за минуты. Прежде первые отправки
+            // после входа брали мёртвые и ждали по 4–7 с (замеры «Скорости»
+            // 2026-12-05) — теперь запас сбрасывается и строится сразу.
+            if let since = backgroundSince, Date().timeIntervalSince(since) > Self.staleNetworkAfter {
+                torNetworkChanged()
             }
             if let since = backgroundSince, Date().timeIntervalSince(since) > autoLockAfter, phase == .unlocked {
                 lock()
@@ -244,6 +259,9 @@ final class AppModel {
             setCover(true)
             // 🔋 В фоне полосе подключения обновляться незачем.
             ConnectionStatus.shared.stop()
+            // 🔋 Свёрнутому Tor — малый запас цепочек и ни одного открытого
+            // потока (как на Android, `AppVisibility`).
+            torAppForeground(foreground: false)
             backgroundSince = backgroundSince ?? Date()
             // 🔐 Хранилище файлов закрывается сразу при уходе в фон, не
             // дожидаясь таймаута (`onBackground`, как на Android).
