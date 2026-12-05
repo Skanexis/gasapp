@@ -287,7 +287,6 @@ struct ChannelsScreen: View {
                     message = L10n.t("Это не ссылка на канал", "That isn’t a channel link", "Questo non è un link di un canale")
                     return
                 }
-                await sync()
             } catch {
                 message = L10n.t("Не удалось вступить", "Could not join", "Impossibile entrare")
             }

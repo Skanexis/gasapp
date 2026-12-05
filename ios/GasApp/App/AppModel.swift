@@ -101,8 +101,8 @@ final class AppModel {
     }
 
     /// Ключи настроек запирания по событиям телефона — общие с Android.
-    static let lockOnScreenOffKey = "lock_on_screen_off"
-    static let lockOnUsbKey = "lock_on_usb"
+    nonisolated static let lockOnScreenOffKey = "lock_on_screen_off"
+    nonisolated static let lockOnUsbKey = "lock_on_usb"
 
     private var deviceObservers: [NSObjectProtocol] = []
 

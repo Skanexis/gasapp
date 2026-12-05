@@ -31,7 +31,7 @@ final class ScreenshotGuard {
     static let shared = ScreenshotGuard()
 
     /// Ключ настройки в базе — общий с Android.
-    static let settingKey = "block_screenshots"
+    nonisolated static let settingKey = "block_screenshots"
 
     private struct Shield {
         weak var window: UIWindow?

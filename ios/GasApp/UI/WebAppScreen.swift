@@ -145,7 +145,7 @@ struct WebAppScreen: View {
                                  "Tor si sta ancora connettendo. La mini app si apre tramite Tor appena è pronto.")
                 return
             }
-            var configuration = ProxyConfiguration(socksv5Proxy: .hostPort(host: "127.0.0.1", port: nwPort))
+            let configuration = ProxyConfiguration(socksv5Proxy: .hostPort(host: "127.0.0.1", port: nwPort))
             if let user = web.username, let pass = web.password {
                 configuration.applyCredential(username: user, password: pass)
             }
