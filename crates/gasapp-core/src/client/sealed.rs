@@ -439,6 +439,8 @@ impl<T: Transport> Client<T> {
             discovery: access_key.as_ref().and(target.digest.clone()),
             access_key: access_key.map(|key| hex(&key)),
             pow_nonce,
+            // Служебное помечает отправка (`seal_to_devices`).
+            quiet: false,
         })
     }
 

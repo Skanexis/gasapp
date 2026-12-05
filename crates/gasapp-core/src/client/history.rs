@@ -147,6 +147,7 @@ impl<T: Transport> Client<T> {
                     &own,
                     std::slice::from_ref(&target),
                     &plaintext,
+                    true,
                     now,
                     rng,
                 )?;
@@ -162,6 +163,7 @@ impl<T: Transport> Client<T> {
                     &own,
                     std::slice::from_ref(&target),
                     &Plaintext::new(copy.to_bytes()?),
+                    true,
                     now,
                     rng,
                 )?;

@@ -346,6 +346,12 @@ pub struct SealedSendRequest {
     /// `409`. Только с ключом доступа.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discovery: Option<String>,
+    /// Служебный конверт (квитанция, «печатает», правка…): узел будит
+    /// получателя сокетом, но не пушем «Новое сообщение»
+    /// (`gasapp_protocol::content::Content::is_quiet`). Не сериализуется,
+    /// если `false`: прежний узел поле просто не знает.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
 }
 
 /// Серия запечатанных конвертов одному устройству

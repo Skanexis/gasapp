@@ -513,6 +513,29 @@ pub async fn broadcast(pool: &sqlx::PgPool, device_id: Uuid) -> Result<(), sqlx:
         .map(|_| ())
 }
 
+/// Канал служебных конвертов (квитанции, «печатает»): узлы будят сокеты
+/// получателей так же, а отправщик пушей его **не** слушает — служебное не
+/// показывает на телефоне «Новое сообщение», которого нет.
+///
+/// Отдельным каналом, а не пометкой в нагрузке: прежние узлы и отправщик
+/// разбирают нагрузку как идентификатор устройства, и пометка сломала бы
+/// им разбор, пока обновляются узлы по одному.
+pub const QUIET_CHANNEL: &str = "gasapp_envelope_quiet";
+
+/// [`broadcast`] для служебного конверта: сокеты — да, пуш — нет.
+///
+/// # Errors
+///
+/// Как у [`broadcast`]: отправку не отменяет.
+pub async fn broadcast_quiet(pool: &sqlx::PgPool, device_id: Uuid) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_notify($1, $2)")
+        .bind(QUIET_CHANNEL)
+        .bind(device_id.to_string())
+        .execute(pool)
+        .await
+        .map(|_| ())
+}
+
 /// Слушает канал и раздаёт уведомления локальным соединениям.
 ///
 /// Запускается один раз при старте узла и работает до остановки
@@ -548,7 +571,9 @@ async fn run_listener(
     health: &crate::health::HealthState,
 ) -> Result<(), sqlx::Error> {
     let mut listener = sqlx::postgres::PgListener::connect_with(pool).await?;
-    listener.listen_all([NOTIFY_CHANNEL, EVICT_CHANNEL]).await?;
+    listener
+        .listen_all([NOTIFY_CHANNEL, QUIET_CHANNEL, EVICT_CHANNEL])
+        .await?;
 
     health.listener_connected();
     tracing::info!(channel = NOTIFY_CHANNEL, "слушатель уведомлений запущен");

@@ -2236,6 +2236,12 @@ pub struct SealedSendRequest {
     /// discovery сам и сверять ему нечего.
     #[serde(default)]
     pub discovery: Option<String>,
+    /// Служебный конверт (квитанция, «печатает», правка): получатель
+    /// будится сокетом, но не пушем «Новое сообщение» — иначе телефон
+    /// показывал уведомление, а нового сообщения не было. Так же у Signal
+    /// (`urgent: false`). Прежние клиенты поля не шлют — пуш, как раньше.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
 }
 
 /// Жалоба на спам, отправленный через sealed sender.
@@ -2378,7 +2384,7 @@ async fn send_sealed_message(
     )
     .await?;
 
-    wake_recipient(&state, request.destination_device_id);
+    wake_recipient(&state, request.destination_device_id, request.quiet);
 
     Ok(Json(envelope_id))
 }
@@ -2468,7 +2474,13 @@ async fn send_sealed_batch(
     )
     .await?;
 
-    wake_recipient(&state, destination);
+    // Пуш — если в серии есть хоть одно не служебное (среди принятых).
+    let quiet = batch
+        .messages
+        .iter()
+        .take(ids.len())
+        .all(|request| request.quiet);
+    wake_recipient(&state, destination, quiet);
 
     Ok(Json(SealedBatchResponse {
         ids,
@@ -2477,19 +2489,28 @@ async fn send_sealed_batch(
 }
 
 /// Новое в очереди: сокет получателя и push — один раз на постановку.
+/// `quiet` — только сокет: служебное не будит телефон пушем
+/// ([`SealedSendRequest::quiet`]).
 ///
 /// Не задерживает ответ отправителю: конверт уже в очереди, а уведомление
 /// и запрос push-токена — ещё два обращения к базе. 🔐 Заодно время ответа
 /// анонимной отправке больше не зависит от того, есть ли у получателя
 /// push-токен: прежде по нему отправитель мог это различить.
-fn wake_recipient(state: &Arc<AppState>, device_id: Uuid) {
+fn wake_recipient(state: &Arc<AppState>, device_id: Uuid, quiet: bool) {
     let state = Arc::clone(state);
     tokio::spawn(async move {
-        if let Err(error) = crate::hub::broadcast(&state.pool, device_id).await {
+        let broadcast = if quiet {
+            crate::hub::broadcast_quiet(&state.pool, device_id).await
+        } else {
+            crate::hub::broadcast(&state.pool, device_id).await
+        };
+        if let Err(error) = broadcast {
             tracing::warn!(%error, "не удалось разослать уведомление");
         }
 
-        crate::push::wake_device(&state.pool, state.push.as_ref(), device_id).await;
+        if !quiet {
+            crate::push::wake_device(&state.pool, state.push.as_ref(), device_id).await;
+        }
     });
 }
 

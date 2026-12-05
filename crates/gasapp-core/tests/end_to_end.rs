@@ -112,6 +112,8 @@ struct ServerState {
     sealed_accepted: usize,
     /// Сколько серий конвертов пришло (`/v1/sealed/messages/batch`).
     series_received: usize,
+    /// Флаг `quiet` каждого пришедшего запечатанного конверта, по порядку.
+    quiet_flags: Vec<bool>,
     /// Сколько принято обычных конвертов.
     plain_accepted: usize,
     /// Сколько раз устройство публиковало предключи.
@@ -328,6 +330,11 @@ impl FakeServer {
     /// Сколько принято запечатанных конвертов.
     fn sealed_accepted(&self) -> usize {
         self.state.borrow().sealed_accepted
+    }
+
+    /// Флаг `quiet` последнего пришедшего запечатанного конверта.
+    fn last_quiet(&self) -> Option<bool> {
+        self.state.borrow().quiet_flags.last().copied()
     }
 
     /// Сколько принято обычных конвертов.
@@ -2406,6 +2413,7 @@ impl Transport for FakeServer {
                     serde_json::from_str(request.body.as_deref().unwrap_or_default())
                         .map_err(|_| gasapp_types::GasAppError::Malformed)?;
 
+                state.quiet_flags.push(parsed.quiet);
                 if stale_discovery(&state, &parsed) {
                     (409, String::new())
                 } else {
@@ -2430,6 +2438,7 @@ impl Transport for FakeServer {
                 let mut ids = Vec::new();
                 let mut refused = None;
                 for entry in parsed.messages {
+                    state.quiet_flags.push(entry.quiet);
                     if stale_discovery(&state, &entry) {
                         refused = Some(409);
                         break;
@@ -11868,4 +11877,39 @@ fn a_known_peer_is_sent_to_from_memory_until_the_server_says_stale() {
         texts_of(&phone).contains(&"обоим".to_owned()),
         "новое устройство не получило сообщение после 409"
     );
+}
+
+/// Квитанции и «печатает» уходят служебными (`quiet`): узел будит ими
+/// сокет, но не пуш «Новое сообщение» — иначе телефон показывал
+/// уведомление, а нового в переписке не было. Сообщение — не служебное.
+#[test]
+fn receipts_and_typing_go_quiet_and_messages_do_not() {
+    let server = FakeServer::new();
+    let dir = tempfile::tempdir().expect("временный каталог");
+    let (alice, bob, _alice_device, bob_device) = handshake(&server, &dir);
+    alice.set_presence_sharing(true).expect("настройка");
+    bob.set_presence_sharing(true).expect("настройка");
+
+    let sent = alice
+        .send_message("bob", "новое", now(), &mut OsRng)
+        .expect("отправка");
+    assert_eq!(server.last_quiet(), Some(false), "сообщение ушло служебным");
+    assert!(bob.receive_messages(&bob_device, now()).expect("приём") >= 1);
+
+    let before = server.state.borrow().quiet_flags.len();
+    bob.send_read_receipt("alice", &sent, now(), &mut OsRng)
+        .expect("квитанция");
+    assert!(
+        server.state.borrow().quiet_flags.len() > before,
+        "квитанция не ушла"
+    );
+    assert_eq!(server.last_quiet(), Some(true), "квитанция будит пушем");
+
+    bob.send_typing("alice", true, now(), &mut OsRng)
+        .expect("печатает");
+    assert_eq!(server.last_quiet(), Some(true), "«печатает» будит пушем");
+
+    bob.send_message("alice", "ответ", now(), &mut OsRng)
+        .expect("ответ");
+    assert_eq!(server.last_quiet(), Some(false), "ответ ушёл служебным");
 }

@@ -743,6 +743,102 @@ async fn sealed_batch_lands_in_order() {
     assert_eq!(queued_ciphertexts(&state, device, &private).await, texts);
 }
 
+/// Канал следующего уведомления этому устройству; чужие (параллельные
+/// тесты) — мимо.
+async fn next_channel(listener: &mut sqlx::postgres::PgListener, device: Uuid) -> String {
+    loop {
+        let notification = tokio::time::timeout(std::time::Duration::from_secs(5), listener.recv())
+            .await
+            .expect("уведомление не пришло")
+            .expect("слушатель");
+        if notification.payload() == device.to_string() {
+            return notification.channel().to_owned();
+        }
+    }
+}
+
+/// Служебный конверт (квитанция, «печатает») будит сокеты узлов, но не
+/// отправщик пушей: тот слушает только основной канал, и телефон не
+/// показывает «Новое сообщение», которого нет. Обычный — оба, как прежде;
+/// серия — пуш, если в ней есть не служебное.
+#[tokio::test]
+async fn a_quiet_envelope_wakes_sockets_but_not_push() {
+    use gasapp_server_api::hub::{NOTIFY_CHANNEL, QUIET_CHANNEL};
+
+    let state = require_state!();
+    let (device, _private, access_key) = keyed_recipient(&state, "quiet", 0x6a).await;
+    let mut listener = sqlx::postgres::PgListener::connect_with(&state.pool)
+        .await
+        .expect("слушатель");
+    listener
+        .listen_all([NOTIFY_CHANNEL, QUIET_CHANNEL])
+        .await
+        .expect("LISTEN");
+    let one = |sealed: &str, quiet: bool| {
+        serde_json::json!({
+            "destination_device_id": device,
+            "sealed": hex::encode(sealed),
+            "access_key": hex::encode(access_key),
+            "quiet": quiet,
+        })
+    };
+    let (status, _) = call(
+        &state,
+        "POST",
+        "/v1/sealed/messages",
+        Some(one("receipt", true)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        next_channel(&mut listener, device).await,
+        QUIET_CHANNEL,
+        "служебное ушло в канал пушей"
+    );
+
+    let (status, _) = call(
+        &state,
+        "POST",
+        "/v1/sealed/messages",
+        Some(one("text", false)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        next_channel(&mut listener, device).await,
+        NOTIFY_CHANNEL,
+        "сообщение не будит пушем"
+    );
+
+    let (status, _) = call(
+        &state,
+        "POST",
+        "/v1/sealed/messages/batch",
+        Some(serde_json::json!({ "messages": [one("typing", true), one("text-2", false)] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        next_channel(&mut listener, device).await,
+        NOTIFY_CHANNEL,
+        "серия с сообщением — без пуша"
+    );
+
+    let (status, _) = call(
+        &state,
+        "POST",
+        "/v1/sealed/messages/batch",
+        Some(serde_json::json!({ "messages": [one("r1", true), one("r2", true)] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        next_channel(&mut listener, device).await,
+        QUIET_CHANNEL,
+        "служебная серия будит пушем"
+    );
+}
+
 /// ⚡🔐 Отправка по запомненному ответу discovery: совпал отпечаток —
 /// принята; не совпал (устройства или ключи получателя изменились) — `409`,
 /// и в серии тоже; конверт при этом не ставится.

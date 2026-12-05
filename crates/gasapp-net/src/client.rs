@@ -2659,6 +2659,7 @@ mod tests {
                 access_key: Some("00".to_owned()),
                 pow_nonce: None,
                 discovery: None,
+                quiet: false,
             })
             .collect()
     }

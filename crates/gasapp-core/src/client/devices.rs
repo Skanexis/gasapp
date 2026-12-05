@@ -239,6 +239,10 @@ impl<T: Transport> Client<T> {
     /// # Errors
     ///
     /// Первая ошибка, если не доставлено ни одному.
+    ///
+    /// `quiet` — служебное содержимое ([`Content::is_quiet`]): получателя
+    /// будит сокет, но не пуш.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn send_to_devices<R: RngCore + CryptoRng>(
         &self,
         identity: &IdentityKeyPair,
@@ -246,11 +250,13 @@ impl<T: Transport> Client<T> {
         account: &PublicKeyBytes,
         targets: &[Target],
         plaintext: &Plaintext,
+        quiet: bool,
         now: Timestamp,
         rng: &mut R,
     ) -> Result<()> {
-        let (sealed, mut first_error) =
-            self.seal_to_devices(identity, chat_id, account, targets, plaintext, now, rng)?;
+        let (sealed, mut first_error) = self.seal_to_devices(
+            identity, chat_id, account, targets, plaintext, quiet, now, rng,
+        )?;
         let ready: Vec<SealedSendRequest> =
             sealed.into_iter().map(|(_, request)| request).collect();
 
@@ -298,6 +304,7 @@ impl<T: Transport> Client<T> {
         account: &PublicKeyBytes,
         targets: &[Target],
         plaintext: &Plaintext,
+        quiet: bool,
         now: Timestamp,
         rng: &mut R,
     ) -> Result<(Vec<(usize, SealedSendRequest)>, Option<GasAppError>)> {
@@ -339,7 +346,10 @@ impl<T: Transport> Client<T> {
                 self.seal_for(identity, account, target, &outgoing.envelope, now, rng)
             })();
             match sealed {
-                Ok(request) => ready.push((index, request)),
+                Ok(mut request) => {
+                    request.quiet = quiet;
+                    ready.push((index, request));
+                }
                 Err(error) => {
                     first_error.get_or_insert(error);
                 }
@@ -378,8 +388,9 @@ impl<T: Transport> Client<T> {
             targets.iter().map(|_| Vec::new()).collect();
         let mut results: Vec<Option<Result<()>>> = plaintexts.iter().map(|_| None).collect();
         for (position, plaintext) in plaintexts.iter().enumerate() {
-            let (sealed, error) =
-                self.seal_to_devices(identity, chat_id, account, targets, plaintext, now, rng)?;
+            let (sealed, error) = self.seal_to_devices(
+                identity, chat_id, account, targets, plaintext, false, now, rng,
+            )?;
             if sealed.is_empty() {
                 if let Some(slot) = results.get_mut(position) {
                     *slot = Some(Err(error.unwrap_or(GasAppError::SessionNotFound)));
@@ -485,7 +496,11 @@ impl<T: Transport> Client<T> {
             .to_bytes()?,
         );
         let self_chat = derive_chat_id(&own, &own);
-        self.send_to_devices(identity, &self_chat, &own, &targets, &plaintext, now, rng)
+        // Копия своего же — без пуша: на другом своём устройстве это не
+        // новое входящее.
+        self.send_to_devices(
+            identity, &self_chat, &own, &targets, &plaintext, true, now, rng,
+        )
     }
 
     /// Копии серии отправленного одному собеседнику — своим устройствам
