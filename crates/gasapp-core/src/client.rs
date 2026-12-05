@@ -1508,6 +1508,7 @@ impl<T: Transport> Client<T> {
                     &peer_identity,
                     &targets,
                     &plaintext,
+                    false,
                     now,
                     rng,
                 )
@@ -1827,6 +1828,7 @@ impl<T: Transport> Client<T> {
             &peer_identity,
             &targets,
             &plaintext,
+            content.is_quiet(),
             now,
             rng,
         )?;
@@ -4198,12 +4200,16 @@ impl<T: Transport> Client<T> {
         // Ровно так оно и было: `needs_refill` существовала, была
         // покрыта тестами и не вызывалась ниоткуда, а даже вызванная
         // ничего бы не исправила.
+        //
+        // ⚠️ Остаток не узнан — обслуживание не идёт, а не считает его нулём.
+        // Прежде сбой запроса (сеть при входе ещё не готова) давал «на
+        // сервере 0»: под замком ядра выпускался весь пул заново и уходил
+        // на сервер — секунды, которые ждало первое сообщение после входа.
         let on_server = match on_server {
             Some(count) => count,
             None => self
                 .api
-                .count_one_time_prekeys(&device_id, &DeviceSigner::new(&identity, now))
-                .unwrap_or(0),
+                .count_one_time_prekeys(&device_id, &DeviceSigner::new(&identity, now))?,
         }
         .max(0);
 

@@ -520,6 +520,16 @@ const OUTBOX_ROUNDS: usize = 32;
 /// первое сообщение после входа ждало её через Tor.
 const KT_SELF_CHECK_INTERVAL_MILLIS: i64 = 30 * 60 * 1000;
 
+/// Паузы перед повторными запросами остатка предключей
+/// ([`Messenger::maintain_prekeys`]): при входе сеть часто ещё не готова, а
+/// вызов и так идёт в фоновом потоке. Всего до ~14 с, дальше — в следующий
+/// раз.
+const PREKEY_COUNT_RETRIES: [std::time::Duration; 3] = [
+    std::time::Duration::from_secs(2),
+    std::time::Duration::from_secs(4),
+    std::time::Duration::from_secs(8),
+];
+
 /// Итог прохода по очереди отправки ([`Messenger::flush_outbox`]).
 #[derive(Debug, Clone, Default, uniffi::Record)]
 pub struct FfiOutboxReport {
@@ -1997,15 +2007,40 @@ impl Messenger {
     /// не сохраняются: иначе клиент считал бы опубликованным то,
     /// чего сервер не видел.
     pub fn maintain_prekeys(&self, now_millis: i64) -> Result<FfiPreKeyMaintenance, FfiError> {
-        let now = gasapp_types::Timestamp::from_millis(now_millis);
         // Остаток на сервере — вне замка ядра: только чтение, а через Tor
         // это секунды, которые иначе ждало бы первое сообщение после входа.
-        let on_server = guard(|| self.client.one_time_prekeys_on_server(now)).ok();
+        //
+        // При входе сеть часто ещё не готова (Tor строит цепочки, первое
+        // соединение после фона): тогда — подождать и спросить снова, тоже
+        // вне замка. Прежде сбой передавался ядру как «не знаю», и ядро
+        // спрашивало само — уже под замком, а с ответом «0» выпускало весь
+        // пул заново: замок держался по 4 с, и отправки после входа ждали.
+        let started = std::time::Instant::now();
+        let mut attempt = 0_usize;
+        let (now, on_server) = loop {
+            let elapsed = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
+            let now = gasapp_types::Timestamp::from_millis(now_millis.saturating_add(elapsed));
+            match guard(|| self.client.one_time_prekeys_on_server(now)) {
+                Ok(count) => break (now, count),
+                Err(FfiError::Core(gasapp_types::GasAppError::Network))
+                    if attempt < PREKEY_COUNT_RETRIES.len() =>
+                {
+                    if let Some(pause) = PREKEY_COUNT_RETRIES.get(attempt) {
+                        std::thread::sleep(*pause);
+                    }
+                    attempt = attempt.saturating_add(1);
+                }
+                // Сети так и нет — обслуживание в следующий раз, а не под
+                // замком вслепую.
+                Err(error) => return Err(error),
+            }
+        };
         let client = self.client_background()?;
 
         // Публикация предключей — без уступки замка: её секреты пишутся
         // только после ответа сервера и до него живут в памяти.
-        let report = guard(|| client.maintain_prekeys_with(now, on_server, &mut rand_core::OsRng))?;
+        let report =
+            guard(|| client.maintain_prekeys_with(now, Some(on_server), &mut rand_core::OsRng))?;
         // Дальше — запросы в окне обслуживания (сертификат, журнал ключей):
         // на их круг через Tor замок ядра отпускается, и сообщение,
         // написанное в эти секунды, уходит сразу, а не ждёт их.
