@@ -34,6 +34,7 @@ use std::sync::Arc;
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::WebPkiServerVerifier;
+use rustls::crypto::WebPkiSupportedAlgorithms;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{
     CertificateError, ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme,
@@ -100,20 +101,11 @@ impl TlsFront {
             WebPkiServerVerifier::builder_with_provider(Arc::clone(&roots), Arc::clone(&provider))
                 .build()
                 .map_err(|_| TorError::Config)?;
-        let anchors = webpki_roots::TLS_SERVER_ROOTS
-            .iter()
-            .map(|anchor| {
-                (
-                    anchor.subject.to_vec(),
-                    pin_of(&der_sequence(&anchor.subject_public_key_info)),
-                )
-            })
-            .collect();
         let verifier = PinnedVerifier {
             inner,
             pins: settings.pins.clone(),
             pins_expire: settings.pins_expire,
-            anchors,
+            algorithms: provider.signature_verification_algorithms,
         };
 
         let mut config = ClientConfig::builder_with_provider(provider)
@@ -140,9 +132,9 @@ struct PinnedVerifier {
     inner: Arc<WebPkiServerVerifier>,
     pins: Vec<[u8; PIN_LEN]>,
     pins_expire: Option<u64>,
-    /// Корни: имя (без внешней `SEQUENCE`) и пин их SPKI — если пин
-    /// набора указывает на корень цепочки.
-    anchors: Vec<(Vec<u8>, [u8; PIN_LEN])>,
+    /// Алгоритмы подписи — те же, что у `inner`: путь до корня для пинов
+    /// строится заново ([`PinnedVerifier::pinned_path`]).
+    algorithms: WebPkiSupportedAlgorithms,
 }
 
 impl PinnedVerifier {
@@ -150,27 +142,54 @@ impl PinnedVerifier {
         self.pins_expire.is_none_or(|expire| now.as_secs() < expire)
     }
 
-    /// Пины всех сертификатов цепочки и корня, которым она заверена.
-    fn chain_pins(
+    /// Есть ли путь до корня Mozilla, на котором стоит пиннованный ключ.
+    ///
+    /// 🔐 Пины сверяются только с сертификатами **проверенного** пути: лист,
+    /// промежуточные, которыми он действительно заверен, и корень. Прежде —
+    /// со всем, что прислал сервер: центр, выпустивший поддельный
+    /// сертификат на наше имя, дописывал в конец цепочки открытый настоящий
+    /// сертификат сервера, его пин совпадал, и подделка проходила. webpki
+    /// перебирает пути и берёт первый, на котором пин есть; лишний
+    /// сертификат ни в какой путь не входит.
+    fn pinned_path(
         &self,
         end_entity: &CertificateDer<'_>,
         intermediates: &[CertificateDer<'_>],
-    ) -> Result<Vec<[u8; PIN_LEN]>, rustls::Error> {
-        let mut pins = Vec::new();
-        let mut top_issuer = Vec::new();
-        for der in std::iter::once(end_entity).chain(intermediates) {
-            let cert = webpki::EndEntityCert::try_from(der)
-                .map_err(|_| rustls::Error::InvalidCertificate(CertificateError::BadEncoding))?;
-            pins.push(pin_of(cert.subject_public_key_info().as_ref()));
-            top_issuer = cert.issuer().to_vec();
-        }
-        pins.extend(
-            self.anchors
-                .iter()
-                .filter(|(subject, _)| *subject == top_issuer)
-                .map(|(_, pin)| *pin),
-        );
-        Ok(pins)
+        now: UnixTime,
+    ) -> Result<(), rustls::Error> {
+        let cert = webpki::EndEntityCert::try_from(end_entity)
+            .map_err(|_| rustls::Error::InvalidCertificate(CertificateError::BadEncoding))?;
+        let on_path = |path: &webpki::VerifiedPath<'_>| -> Result<(), webpki::Error> {
+            let anchor = pin_of(&der_sequence(&path.anchor().subject_public_key_info));
+            let pinned =
+                std::iter::once(pin_of(path.end_entity().subject_public_key_info().as_ref()))
+                    .chain(
+                        path.intermediate_certificates()
+                            .map(|cert| pin_of(cert.subject_public_key_info().as_ref())),
+                    )
+                    .chain(std::iter::once(anchor))
+                    .any(|pin| self.pins.contains(&pin));
+            if pinned {
+                Ok(())
+            } else {
+                // Не этот путь — webpki попробует следующий.
+                Err(webpki::Error::UnknownIssuer)
+            }
+        };
+        cert.verify_for_usage(
+            self.algorithms.all,
+            webpki_roots::TLS_SERVER_ROOTS,
+            intermediates,
+            now,
+            webpki::KeyUsage::server_auth(),
+            None,
+            Some(&on_path),
+        )
+        .map(|_| ())
+        .map_err(|_| {
+            tracing::warn!("tor front: server key does not match the pins");
+            rustls::Error::InvalidCertificate(CertificateError::ApplicationVerificationFailure)
+        })
     }
 }
 
@@ -195,15 +214,8 @@ impl ServerCertVerifier for PinnedVerifier {
         if !self.pins_active(now) {
             return Ok(verified);
         }
-        let chain = self.chain_pins(end_entity, intermediates)?;
-        if chain.iter().any(|pin| self.pins.contains(pin)) {
-            Ok(verified)
-        } else {
-            tracing::warn!("tor front: server key does not match the pins");
-            Err(rustls::Error::InvalidCertificate(
-                CertificateError::ApplicationVerificationFailure,
-            ))
-        }
+        self.pinned_path(end_entity, intermediates, now)?;
+        Ok(verified)
     }
 
     fn verify_tls12_signature(
@@ -331,15 +343,7 @@ mod tests {
             .expect("проверка"),
             pins,
             pins_expire,
-            anchors: webpki_roots::TLS_SERVER_ROOTS
-                .iter()
-                .map(|anchor| {
-                    (
-                        anchor.subject.to_vec(),
-                        pin_of(&der_sequence(&anchor.subject_public_key_info)),
-                    )
-                })
-                .collect(),
+            algorithms: rustls::crypto::ring::default_provider().signature_verification_algorithms,
         }
     }
 
@@ -369,6 +373,38 @@ mod tests {
     fn a_valid_chain_with_foreign_pins_is_refused() {
         let verifier = verifier(vec![[1; PIN_LEN], [2; PIN_LEN]], None);
         assert!(check(&verifier, "api.gasapp.eu").is_err());
+    }
+
+    /// 🔐 Пин сертификата, который сервер прислал, но которым цепочка не
+    /// заверена, не считается. Прежде считался: центр, выпустивший подделку
+    /// на наше имя, дописывал к ней открытый пиннованный сертификат — и
+    /// подделка проходила. Здесь дописан посторонний самоподписанный
+    /// (`testdata/unrelated-self-signed.der`, отладочный CA из Android), и
+    /// пин стоит только на нём.
+    #[test]
+    fn a_pinned_certificate_appended_off_the_path_does_not_count() {
+        let appended =
+            CertificateDer::from(include_bytes!("testdata/unrelated-self-signed.der").to_vec());
+        let appended_pin = pin_of(
+            webpki::EndEntityCert::try_from(&appended)
+                .expect("разбор")
+                .subject_public_key_info()
+                .as_ref(),
+        );
+        let verifier = verifier(vec![appended_pin, [9; PIN_LEN]], None);
+
+        let mut chain = chain();
+        chain.push(appended);
+        let (leaf, rest) = chain.split_first().expect("цепочка");
+        let name = ServerName::try_from("api.gasapp.eu".to_owned()).expect("имя");
+        #[allow(clippy::duration_suboptimal_units)]
+        let now = UnixTime::since_unix_epoch(std::time::Duration::from_secs(1_796_342_400));
+        assert!(
+            verifier
+                .verify_server_cert(leaf, rest, &name, &[], now)
+                .is_err(),
+            "пин постороннего сертификата открыл цепочку"
+        );
     }
 
     /// 🔐 Пины не отменяют проверку имени: верный ключ под чужим именем —
@@ -411,7 +447,7 @@ mod tests {
             .expect("проверка"),
             pins: settings.pins.clone(),
             pins_expire: settings.pins_expire,
-            anchors: Vec::new(),
+            algorithms: rustls::crypto::ring::default_provider().signature_verification_algorithms,
         };
         assert!(
             verifier.pins_active(UnixTime::since_unix_epoch(std::time::Duration::from_secs(
