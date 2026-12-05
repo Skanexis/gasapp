@@ -7,7 +7,7 @@ import Foundation
 /// Сообщение записывается в базу сразу, «отправляется», без сети
 /// (`ChatScreen.send`). Отсюда очередь уходит по порядку: сразу после
 /// записи, после каждого удачного приёма, при появлении сети. Нет сети —
-/// повтор сам: 3 секунды, затем всё реже, до минуты (🔋 радио без сети
+/// повтор сам: секунда, затем всё реже, до минуты (🔋 радио без сети
 /// не будится каждые три секунды бесконечно). Любой зов извне — новое
 /// сообщение, приём, вернувшаяся сеть — снова сразу и часто. Не ушло за
 /// пять минут — ядро ставит «не отправлено», и человек повторяет нажатием.
@@ -21,8 +21,17 @@ final class Outbox {
     private var again = false
     private var retry: Task<Void, Never>?
 
-    /// Первая пауза перед повтором, пока сети нет или очередь не опустела.
-    private static let retrySeconds: Double = 3
+    /// Первая пауза перед повтором после сбоя сети.
+    private static let retrySeconds: Double = 1
+    /// Пауза, когда сети ничего не мешало, а очередь не опустела (в
+    /// переписку доставлял другой проход, серия упёрлась в предел): сразу
+    /// следом, без роста паузы. Прежде и это ждало 3 с, 6, 12… до минуты —
+    /// сообщения, написанные подряд, «висели».
+    private static let followUpSeconds: Double = 0.3
+    /// Сколько быстрых повторов подряд без доставленного: дальше — обычная
+    /// растущая пауза (очередь не двигается — крутить её впустую незачем).
+    private static let maxFollowUps = 5
+    private var followUps = 0
     /// Потолок паузы между повторами.
     private static let maxRetrySeconds: Double = 60
     /// Пауза до следующего повтора; растёт, пока очередь не уходит.
@@ -32,6 +41,7 @@ final class Outbox {
     func kick() {
         // Зов извне — сеть вернулась, новое сообщение: повторы снова частые.
         retryDelay = Self.retrySeconds
+        followUps = 0
         start()
     }
 
@@ -49,6 +59,7 @@ final class Outbox {
     private func drain() async {
         defer { running = false }
         var needRetry = false
+        var followUp = false
         repeat {
             again = false
             guard let messenger = try? CoreStore.shared.current() else { return }
@@ -58,6 +69,7 @@ final class Outbox {
                 }
                 if report.sent > 0 {
                     retryDelay = Self.retrySeconds
+                    followUps = 0
                     // Сервер ответил — «Нет связи» больше не правда.
                     Inbox.shared.serverReachable()
                 }
@@ -71,19 +83,27 @@ final class Outbox {
                     Background.detach { _ = try? messenger.runPostSend(nowMillis: CoreStore.nowMillis) }
                 }
                 needRetry = report.offline || report.remaining > 0
+                followUp = !report.offline && report.remaining > 0
             } catch {
                 needRetry = true
+                followUp = false
             }
         } while again
         // 🔋 Сети нет вовсе — повторять незачем: вернувшаяся сеть зовёт
         // `kick()` сама (`NetworkController`).
-        if needRetry && Inbox.shared.deviceOnline { scheduleRetry() }
+        if needRetry && Inbox.shared.deviceOnline { scheduleRetry(followUp: followUp) }
     }
 
-    private func scheduleRetry() {
+    private func scheduleRetry(followUp: Bool) {
         retry?.cancel()
-        let wait = retryDelay
-        retryDelay = min(Self.maxRetrySeconds, retryDelay * 2)
+        let wait: Double
+        if followUp && followUps < Self.maxFollowUps {
+            followUps += 1
+            wait = Self.followUpSeconds
+        } else {
+            wait = retryDelay
+            retryDelay = min(Self.maxRetrySeconds, retryDelay * 2)
+        }
         retry = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
             guard !Task.isCancelled else { return }

@@ -434,6 +434,9 @@ impl<T: Transport> Client<T> {
         Ok(SealedSendRequest {
             destination_device_id: peer_device.to_owned(),
             sealed: hex(&sealed),
+            // Отпечаток discovery — только с ключом доступа: незнакомцу
+            // (proof-of-work) узел его не сверяет.
+            discovery: access_key.as_ref().and(target.digest.clone()),
             access_key: access_key.map(|key| hex(&key)),
             pow_nonce,
         })
@@ -454,6 +457,23 @@ impl<T: Transport> Client<T> {
     ) -> Result<()> {
         match outcome {
             Ok(_) => Ok(()),
+            // ⚡ `409`: ответ discovery, по которому выбраны устройства и
+            // ключи, устарел (новое устройство, переустановка, смена ключа).
+            // Забыть его — отправка повторится со свежим и со всеми
+            // проверками ключа (`Client::deliver_text`).
+            Err(GasAppError::UsernameTaken) => {
+                self.forget_discovery_of(account);
+                Err(GasAppError::Network)
+            }
+            // Отказ ключу доступа после отправки по запомненному ответу —
+            // скорее всего, устройства, на которое он вёл, больше нет
+            // (собеседник переустановил приложение). Ключ доступа не
+            // забывается: сначала — свежий discovery и повтор; отказ и
+            // тогда — уже настоящий, ниже.
+            Err(GasAppError::InvalidSignature) if self.took_cached_discovery(account) => {
+                self.forget_discovery_of(account);
+                Err(GasAppError::Network)
+            }
             Err(GasAppError::InvalidSignature) => {
                 self.storage
                     .forget_contact_access_key(&peer_account(account))?;

@@ -124,6 +124,100 @@ pub struct DiscoveryResponse {
     /// Ключи sealed sender каждого устройства, когда их больше одного.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub devices: Vec<DiscoveredDevice>,
+    /// Узел сверяет отпечаток ответа при отправке ([`discovery_digest`],
+    /// `SealedSendRequest::discovery`): по запомненному ответу можно слать,
+    /// не спрашивая discovery перед каждым сообщением. Нет — прежний узел.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub send_check: bool,
+    /// Отпечаток этого ответа на запрошенное имя — считает клиент
+    /// (`ApiClient::discover`), с сервера не приходит.
+    #[serde(skip)]
+    pub digest: Option<String>,
+}
+
+/// Отпечаток ответа discovery на имя `username`, hex.
+///
+/// ⚡ Отправка по запомненному ответу прикладывает его, узел сверяет с тем,
+/// что ответил бы сейчас, и на несовпадение отвечает `409` (как Signal на
+/// несовпадение устройств): новое устройство, переустановка, смена ключа —
+/// и клиент спрашивает discovery заново, со всеми проверками.
+///
+/// 🔐 Считает клиент, а не выдаёт сервер: выданная сервером метка связала
+/// бы анонимную отправку с тем, кто спрашивал discovery. Хеш содержимого
+/// пометить спрашивающего не даёт — для этого узлу пришлось бы отдать ему
+/// другие ключи, а их клиент проверяет подписью владельца.
+///
+/// Тот же расчёт — на сервере (`discovery_digest.rs`), общий тестовый вектор.
+#[must_use]
+pub fn discovery_digest(username: &str, response: &DiscoveryResponse) -> String {
+    use sha2::{Digest as _, Sha256};
+
+    fn put(hash: &mut Sha256, field: Option<&str>) {
+        match field {
+            Some(text) => {
+                let text = text.to_ascii_lowercase();
+                let length = u32::try_from(text.len()).unwrap_or(u32::MAX);
+                hash.update(length.to_be_bytes());
+                hash.update(text.as_bytes());
+            }
+            None => hash.update(u32::MAX.to_be_bytes()),
+        }
+    }
+    fn count(hash: &mut Sha256, items: usize) {
+        hash.update(u32::try_from(items).unwrap_or(u32::MAX).to_be_bytes());
+    }
+
+    let mut ids: Vec<String> = response
+        .device_ids
+        .iter()
+        .map(|id| id.to_ascii_lowercase())
+        .collect();
+    let mut devices: Vec<[Option<String>; 4]> = response
+        .devices
+        .iter()
+        .map(|device| {
+            [
+                Some(device.device_id.to_ascii_lowercase()),
+                Some(device.sealed_kem_public.to_ascii_lowercase()),
+                Some(device.sealed_kem_signature.to_ascii_lowercase()),
+                device.membership.as_deref().map(str::to_ascii_lowercase),
+            ]
+        })
+        .collect();
+    ids.sort();
+    devices.sort();
+
+    let mut hash = Sha256::new();
+    hash.update(b"GASAPP_DISCOVERY_v1");
+    for field in [
+        Some(username),
+        Some(response.account_id.as_str()),
+        Some(response.identity_key.as_str()),
+        response.sealed_kem_public.as_deref(),
+        response.sealed_kem_signature.as_deref(),
+        response.pq_identity_key.as_deref(),
+        response.identity_binding.as_deref(),
+        response.device_list.as_deref(),
+    ] {
+        put(&mut hash, field);
+    }
+    count(&mut hash, ids.len());
+    for id in &ids {
+        put(&mut hash, Some(id));
+    }
+    count(&mut hash, devices.len());
+    for device in &devices {
+        for field in device {
+            put(&mut hash, field.as_deref());
+        }
+    }
+    hash.finalize()
+        .iter()
+        .fold(String::with_capacity(64), |mut out, byte| {
+            use std::fmt::Write as _;
+            let _ = write!(out, "{byte:02x}");
+            out
+        })
 }
 
 /// Публикация предключей устройства.
@@ -247,6 +341,11 @@ pub struct SealedSendRequest {
     /// неизвестное поле отверг бы.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pow_nonce: Option<u64>,
+    /// Отпечаток ответа discovery, по которому выбраны устройство и ключи
+    /// ([`discovery_digest`]); узел сверяет его и на несовпадение отвечает
+    /// `409`. Только с ключом доступа.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discovery: Option<String>,
 }
 
 /// Серия запечатанных конвертов одному устройству
@@ -922,4 +1021,50 @@ fn is_zero(value: &u64) -> bool {
 pub struct AckBatchBody {
     /// Принятые конверты.
     pub envelope_ids: Vec<String>,
+}
+
+#[cfg(test)]
+mod digest_tests {
+    use super::*;
+
+    fn id(n: u128) -> String {
+        format!("{:08x}-0000-0000-0000-{:012x}", 0, n)
+    }
+
+    /// 🔐 Тот же вектор, что в тестах сервера (`discovery_digest.rs`): тот
+    /// же ответ — тот же отпечаток. Разойдись расчёты — каждая отправка
+    /// по запомненному ответу получала бы `409`.
+    #[test]
+    fn matches_the_server_vector() {
+        let response = DiscoveryResponse {
+            account_id: id(1),
+            identity_key: "AA".repeat(32),
+            device_ids: vec![id(3), id(2)],
+            sealed_kem_public: Some("bb".into()),
+            sealed_kem_signature: Some("cc".into()),
+            pq_identity_key: Some("dd".into()),
+            identity_binding: None,
+            device_list: Some("ee".into()),
+            devices: vec![
+                DiscoveredDevice {
+                    device_id: id(3),
+                    sealed_kem_public: "33".into(),
+                    sealed_kem_signature: "34".into(),
+                    membership: None,
+                },
+                DiscoveredDevice {
+                    device_id: id(2),
+                    sealed_kem_public: "22".into(),
+                    sealed_kem_signature: "23".into(),
+                    membership: Some("24".into()),
+                },
+            ],
+            send_check: true,
+            digest: None,
+        };
+        assert_eq!(
+            discovery_digest("alice", &response),
+            "564ded386575623779868c03dfe7d8b245be11092e95088d916b6148f958a7be"
+        );
+    }
 }

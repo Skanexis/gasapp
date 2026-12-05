@@ -400,11 +400,32 @@ pub struct Client<T: Transport> {
 
     /// Связывание устройств — только в памяти (`client::linking`).
     linking: linking::LinkState,
+
+    /// Аккаунты (ключ), последняя отправка которым шла по запомненному
+    /// ответу discovery ([`Client::checked_discovery`]): их отказ ключу
+    /// доступа — сначала повод спросить discovery заново, а не забыть ключ.
+    cached_sends: Mutex<HashSet<[u8; 32]>>,
+    /// Отправка получила `409` либо отказ по запомненному ответу, и он
+    /// забыт: повторить её со свежим ([`Client::deliver_text`]).
+    discovery_stale: std::sync::atomic::AtomicBool,
 }
+
+/// Сколько отправка верит запомненному ответу discovery, когда узел сверяет
+/// его отпечаток (`send_check`): изменившееся узел и так вернёт `409`, а
+/// предел — страховка на случай расхождения в расчёте.
+const CHECKED_DISCOVERY_MILLIS: i64 = 6 * 60 * 60 * 1000;
 
 /// Сколько годен последний ответ discovery для отправки при отказе
 /// discovery: сутки.
 const DISCOVERY_FALLBACK_MILLIS: i64 = 24 * 60 * 60 * 1000;
+
+/// Запомненный ответ discovery годен для отправки без сети
+/// ([`Client::checked_discovery`]).
+fn checked_fresh(found: &DiscoveryResponse, at: Timestamp, now: Timestamp) -> bool {
+    found.send_check
+        && found.digest.is_some()
+        && (0..=CHECKED_DISCOVERY_MILLIS).contains(&now.as_millis().saturating_sub(at.as_millis()))
+}
 
 /// Сколько конвертов в одной транзакции приёма (`Client::process`).
 const RECEIVE_BATCH: usize = 16;
@@ -464,7 +485,130 @@ impl<T: Transport> Client<T> {
             outbox_busy: Mutex::new(HashSet::new()),
             evidence_pin: Mutex::new(None),
             linking: linking::LinkState::default(),
+            cached_sends: Mutex::new(HashSet::new()),
+            discovery_stale: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// Запомненный ответ discovery, который узел сверяет при отправке
+    /// (`send_check`, отпечаток при нём), — не старше
+    /// [`CHECKED_DISCOVERY_MILLIS`]; без сети.
+    ///
+    /// ⚡ Как у Signal: отправитель помнит устройства собеседника и шлёт
+    /// сразу. Прежде — discovery перед каждым сообщением: лишний круг до
+    /// сервера на каждое, а в живой переписке с несколькими людьми ещё и
+    /// упор в лимит discovery.
+    ///
+    /// 🔐 Проверки ключа те же: ответ из памяти проверяется так же, как
+    /// свежий (ключ, половина, список устройств). А изменившийся у сервера
+    /// ответ — новое устройство, переустановка, подменённый ключ — узел
+    /// вернёт `409`, и отправка повторится со свежим
+    /// ([`Client::deliver_text`]): подмену замечает та же отправка.
+    ///
+    /// 🔐 Только собеседнику, чей ключ доступа у нас есть: узел сверяет
+    /// отпечаток лишь у отправки по ключу. Без ключа (первый контакт,
+    /// proof-of-work) сверять некому — такая отправка спрашивает discovery,
+    /// как прежде.
+    fn checked_discovery(&self, name: &str, now: Timestamp) -> Option<DiscoveryResponse> {
+        let (found, account) = self.checked_cached(name, now)?;
+        if let Ok(mut cached) = self.cached_sends.lock() {
+            cached.insert(*account.as_bytes());
+        }
+        Some(found)
+    }
+
+    /// Есть ли запомненный проверяемый ответ (как [`Client::checked_discovery`],
+    /// без отметки об отправке).
+    fn has_checked_discovery(&self, name: &str, now: Timestamp) -> bool {
+        self.checked_cached(name, now).is_some()
+    }
+
+    /// Запомненный ответ discovery, годный для отправки без сети, и аккаунт
+    /// из него ([`Client::checked_discovery`]).
+    fn checked_cached(
+        &self,
+        name: &str,
+        now: Timestamp,
+    ) -> Option<(DiscoveryResponse, PublicKeyBytes)> {
+        let found = self
+            .discovered
+            .lock()
+            .ok()
+            .and_then(|cache| cache.get(name).cloned())
+            .filter(|(found, at)| checked_fresh(found, *at, now))
+            .map(|(found, _)| found)?;
+        let account = parse_public_key(&found.identity_key).ok()?;
+        // Тот же выбор ключа, что у отправки (`seal_for`): свой аккаунт —
+        // свой ключ, собеседник — его.
+        let own = self
+            .load_identity()
+            .ok()
+            .and_then(|(identity, _)| self.own_account(&identity).ok())
+            .is_some_and(|own| own == account);
+        let by_key = if own {
+            self.storage.own_access_key().ok().flatten().is_some()
+        } else {
+            self.storage
+                .contact_access_key(&peer_account(&account))
+                .ok()
+                .flatten()
+                .is_some()
+        };
+        by_key.then_some((found, account))
+    }
+
+    /// Последняя отправка аккаунту шла по запомненному ответу discovery.
+    pub(crate) fn took_cached_discovery(&self, account: &PublicKeyBytes) -> bool {
+        self.cached_sends
+            .lock()
+            .is_ok_and(|cached| cached.contains(account.as_bytes()))
+    }
+
+    /// Свежий ответ discovery аккаунта получен: отправки ему — не по памяти.
+    fn fresh_discovery(&self, found: &DiscoveryResponse) {
+        if let (Ok(account), Ok(mut cached)) = (
+            parse_public_key(&found.identity_key),
+            self.cached_sends.lock(),
+        ) {
+            cached.remove(account.as_bytes());
+        }
+    }
+
+    /// Забывает запомненные ответы discovery аккаунта (`409`, отказ по
+    /// запомненному): следующая отправка спросит свежий. Свои устройства —
+    /// тоже, если аккаунт свой.
+    pub(crate) fn forget_discovery_of(&self, account: &PublicKeyBytes) {
+        let same = |found: &DiscoveryResponse| {
+            parse_public_key(&found.identity_key).is_ok_and(|key| key == *account)
+        };
+        if let Ok(mut cache) = self.discovered.lock() {
+            cache.retain(|_, (found, _)| !same(found));
+        }
+        if let Ok(mut cache) = self.prefetched.lock() {
+            for queue in cache.values_mut() {
+                queue.retain(|(found, _)| !same(found));
+            }
+            cache.retain(|_, queue| !queue.is_empty());
+        }
+        if let Ok(mut cached) = self.cached_sends.lock() {
+            cached.remove(account.as_bytes());
+        }
+        if let Ok((identity, _)) = self.load_identity() {
+            if self.own_account(&identity).is_ok_and(|own| own == *account) {
+                if let Ok(mut own) = self.linking.own_targets.lock() {
+                    *own = None;
+                }
+            }
+        }
+        self.discovery_stale
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Сбросить отметку «ответ discovery устарел»; вернуть, была ли она
+    /// поставлена ([`Client::forget_discovery_of`]).
+    pub(crate) fn take_discovery_stale(&self) -> bool {
+        self.discovery_stale
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
     }
 
     /// Discovery для отправки: свежий ответ, а при отказе сети
@@ -496,6 +640,9 @@ impl<T: Transport> Client<T> {
         if let Some(found) = prefetched {
             return Ok(found);
         }
+        if let Some(found) = self.checked_discovery(name, now) {
+            return Ok(found);
+        }
         self.discover_for_send(name, now)
     }
 
@@ -509,6 +656,9 @@ impl<T: Transport> Client<T> {
     /// реакция, правка спрашивают свежий ответ ([`Client::discover_for_send`]),
     /// и подменённый ключ замечается на первом же из них.
     fn discover_for_receipt(&self, name: &str, now: Timestamp) -> Result<DiscoveryResponse> {
+        if let Some(found) = self.checked_discovery(name, now) {
+            return Ok(found);
+        }
         if let Some(found) = self.recent_discovery(name, now) {
             return Ok(found);
         }
@@ -531,6 +681,7 @@ impl<T: Transport> Client<T> {
     fn discover_for_send(&self, name: &str, now: Timestamp) -> Result<DiscoveryResponse> {
         match self.api.discover(name) {
             Ok(found) => {
+                self.fresh_discovery(&found);
                 if let Ok(mut cache) = self.discovered.lock() {
                     cache.insert(name.to_owned(), (found.clone(), now));
                 }
@@ -602,12 +753,18 @@ impl<T: Transport> Client<T> {
     /// спросит сама).
     pub fn prefetch_discovery(&self, peer_username: &str, now: Timestamp) -> Result<()> {
         let name = canonical_username(peer_username)?;
+        // Отправка возьмёт запомненный ответ, который узел сверяет
+        // (`checked_discovery`): запрос заранее был бы лишним.
+        if self.has_checked_discovery(&name, now) {
+            return Ok(());
+        }
         let started = std::time::Instant::now();
         if let Ok(mut flying) = self.prefetching.lock() {
             flying.entry(name.clone()).or_default().push(started);
         }
         let found = self.api.discover(&name);
         if let Ok(found) = &found {
+            self.fresh_discovery(found);
             if let Ok(mut cache) = self.discovered.lock() {
                 cache.insert(name.clone(), (found.clone(), now));
             }
@@ -1191,6 +1348,51 @@ impl<T: Transport> Client<T> {
 
     #[allow(clippy::too_many_arguments)]
     fn deliver_text<R: RngCore + CryptoRng>(
+        &self,
+        peer_username: &str,
+        text: &str,
+        reply_to: Option<MessageId>,
+        message_id: MessageId,
+        identity: &IdentityKeyPair,
+        early_chat: Option<&ChatId>,
+        defer_post_send: bool,
+        now: Timestamp,
+        rng: &mut R,
+    ) -> Result<MessageId> {
+        self.take_discovery_stale();
+        let sent = self.deliver_text_once(
+            peer_username,
+            text,
+            reply_to,
+            message_id,
+            identity,
+            early_chat,
+            defer_post_send,
+            now,
+            rng,
+        );
+        // ⚡ Отправка шла по запомненному ответу discovery, а он устарел
+        // (`409` либо отказ ключу доступа): ещё раз — со свежим ответом и
+        // всеми проверками ключа. Тем же сообщением: доставленное до этого
+        // какому-то устройству получатель узнает по номеру и не задвоит.
+        if sent.is_err() && self.take_discovery_stale() {
+            return self.deliver_text_once(
+                peer_username,
+                text,
+                reply_to,
+                message_id,
+                identity,
+                early_chat,
+                defer_post_send,
+                now,
+                rng,
+            );
+        }
+        sent
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn deliver_text_once<R: RngCore + CryptoRng>(
         &self,
         peer_username: &str,
         text: &str,

@@ -42,6 +42,7 @@ pub mod bots;
 pub mod certificate;
 pub mod channels;
 pub mod config;
+pub mod discovery_digest;
 pub mod email;
 pub mod health;
 pub mod hub;

@@ -55,6 +55,11 @@ pub(crate) struct Target {
     pub pq: Vec<u8>,
     /// Проверенный ключ ML-KEM sealed sender устройства.
     pub kem: Vec<u8>,
+    /// Отпечаток ответа discovery, из которого взято устройство
+    /// (`gasapp_net::api::discovery_digest`): уходит с конвертом, и узел
+    /// отвечает `409`, если с тех пор что-то изменилось. `None` — прежний
+    /// узел, не сверяющий отпечаток.
+    pub digest: Option<String>,
 }
 
 impl<T: Transport> Client<T> {
@@ -91,6 +96,7 @@ impl<T: Transport> Client<T> {
                 identity: *account,
                 pq: account_pq.to_vec(),
                 kem: account_kem.to_vec(),
+                digest: peer.digest.clone(),
             }]);
         };
 
@@ -114,6 +120,7 @@ impl<T: Transport> Client<T> {
                 identity: *account,
                 pq: account_pq.to_vec(),
                 kem: account_kem.to_vec(),
+                digest: peer.digest.clone(),
             }]);
         }
         let proofs = memberships(peer);
@@ -140,6 +147,7 @@ impl<T: Transport> Client<T> {
                     identity: device.identity,
                     pq: device.pq_identity,
                     kem,
+                    digest: peer.digest.clone(),
                 });
             }
         }
@@ -428,6 +436,8 @@ impl<T: Transport> Client<T> {
 /// применяется к её первому непринятому конверту каждого устройства.
 fn copy_error(error: &GasAppError) -> GasAppError {
     match error {
+        // `409` — устарел ответ discovery (`Client::delivered`).
+        GasAppError::UsernameTaken => GasAppError::UsernameTaken,
         GasAppError::InvalidSignature => GasAppError::InvalidSignature,
         GasAppError::Malformed => GasAppError::Malformed,
         GasAppError::SessionNotFound => GasAppError::SessionNotFound,

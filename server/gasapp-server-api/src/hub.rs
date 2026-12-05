@@ -418,8 +418,14 @@ async fn send_envelopes(
     pushed: &mut std::collections::HashSet<Uuid>,
     always: bool,
 ) -> Result<(), ()> {
+    if pushed.len() > PUSHED_MEMORY {
+        pushed.clear();
+    }
+    // Уже переданные по этому соединению база не читает вовсе.
+    let except: Vec<Uuid> = pushed.iter().copied().collect();
     let Ok(envelopes) =
-        gasapp_server_db::repo::fetch_envelopes(&state.pool, device_id, PUSH_LIMIT).await
+        gasapp_server_db::repo::fetch_envelopes_except(&state.pool, device_id, PUSH_LIMIT, &except)
+            .await
     else {
         return socket
             .send(Message::Text(NOTIFY.to_owned()))
@@ -427,10 +433,6 @@ async fn send_envelopes(
             .map_err(|_| ());
     };
     let full = i64::try_from(envelopes.len()).unwrap_or(i64::MAX) >= PUSH_LIMIT;
-
-    if pushed.len() > PUSHED_MEMORY {
-        pushed.clear();
-    }
     let mut items = Vec::new();
     let mut size = 0usize;
     let mut truncated = false;

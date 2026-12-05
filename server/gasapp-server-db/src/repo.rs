@@ -343,6 +343,38 @@ pub async fn find_by_username(pool: &PgPool, username: &str) -> Result<Account, 
     })
 }
 
+/// Аккаунт устройства и его имя — то, что discovery ответил бы на это имя
+/// сейчас; для сверки отпечатка при отправке (`discovery_digest`). Одним
+/// запросом: сверка идёт на каждую отправку по запомненному ответу.
+///
+/// # Errors
+///
+/// [`RepoError::NotFound`] — устройства нет, аккаунт заблокирован навсегда
+/// либо без имени (как у discovery: такого он не находит).
+pub async fn account_of_destination(
+    pool: &PgPool,
+    device_id: Uuid,
+) -> Result<(Account, String), RepoError> {
+    let row: (Uuid, Vec<u8>, Option<String>) = sqlx::query_as(
+        "SELECT a.account_id, a.identity_key, a.username
+           FROM devices d JOIN accounts a ON a.account_id = d.account_id
+          WHERE d.device_id = $1
+            AND a.restricted_until IS DISTINCT FROM 'infinity'::timestamptz",
+    )
+    .bind(device_id)
+    .fetch_one(pool)
+    .await?;
+    let username = row.2.ok_or(RepoError::NotFound)?;
+
+    Ok((
+        Account {
+            account_id: row.0,
+            identity_key: row.1,
+        },
+        username,
+    ))
+}
+
 /// Возвращает устройства аккаунта.
 ///
 /// # Errors
@@ -858,6 +890,48 @@ pub async fn fetch_envelopes(
     )
     .bind(device_id)
     .bind(limit)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|(envelope_id, ciphertext, queued_at)| Envelope {
+            envelope_id,
+            ciphertext,
+            queued_at_bucketed: bucket_to_hour(queued_at),
+        })
+        .collect())
+}
+
+/// Как [`fetch_envelopes`], без уже переданных по сокету (`except`).
+///
+/// ⚡ Прежде сокет на каждое новое сообщение читал сотню самых старых
+/// конвертов целиком (до 256 КБ каждый) и только потом отбрасывал уже
+/// переданные: пока клиент не подтвердил приём, одно короткое сообщение
+/// стоило базе десятков мегабайт чтения.
+///
+/// # Errors
+///
+/// [`RepoError::Database`] — сбой базы.
+pub async fn fetch_envelopes_except(
+    pool: &PgPool,
+    device_id: Uuid,
+    limit: i64,
+    except: &[Uuid],
+) -> Result<Vec<Envelope>, RepoError> {
+    let rows: Vec<(Uuid, Vec<u8>, i64)> = sqlx::query_as(
+        "
+        SELECT envelope_id, ciphertext, EXTRACT(EPOCH FROM queued_at)::BIGINT
+        FROM envelopes
+        WHERE destination_device_id = $1 AND expires_at > now()
+          AND NOT (envelope_id = ANY($3))
+        ORDER BY queue_position, envelope_id
+        LIMIT $2
+        ",
+    )
+    .bind(device_id)
+    .bind(limit)
+    .bind(except)
     .fetch_all(pool)
     .await?;
 

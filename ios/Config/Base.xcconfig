@@ -31,7 +31,7 @@ DEVELOPMENT_TEAM =
 
 // Свои значения — в Local.xcconfig рядом (в git не попадает).
 // Версия, которую видит человек (tools/release.conf).
-MARKETING_VERSION = 1.3.2
+MARKETING_VERSION = 1.3.3
 
 // 🔐 Открытый ключ улик к жалобам (tools/release.conf, EVIDENCE_KEY):
 // ядро запечатывает улики только под него. Пусто — первый ключ от узла.

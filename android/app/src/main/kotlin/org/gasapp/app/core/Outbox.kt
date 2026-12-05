@@ -16,7 +16,7 @@ import kotlinx.coroutines.withContext
  * Сообщение записывается в базу сразу, «отправляется», без сети
  * (`ChatActivity.send`). Отсюда очередь уходит по порядку: сразу после
  * записи, после каждого удачного приёма, при появлении сети. Нет сети —
- * повтор сам: 3 секунды, затем всё реже, до минуты (🔋 радио без сети
+ * повтор сам: секунда, затем всё реже, до минуты (🔋 радио без сети
  * не будится каждые три секунды бесконечно). Любой зов извне — новое
  * сообщение, приём, вернувшаяся сеть — снова сразу и часто. Не ушло
  * за пять минут — ядро ставит «не отправлено», и человек повторяет
@@ -25,7 +25,23 @@ import kotlinx.coroutines.withContext
  * Один проход за раз: зов посреди прохода — ещё один сразу после него.
  */
 object Outbox {
-    private const val RETRY_MILLIS = 3_000L
+    /** Первая пауза перед повтором после сбоя сети. */
+    private const val RETRY_MILLIS = 1_000L
+
+    /**
+     * Пауза, когда сети ничего не мешало, а очередь не опустела (в переписку
+     * доставлял другой проход, серия упёрлась в предел): сразу следом, без
+     * роста паузы. Прежде и это ждало 3 с, 6, 12… до минуты — сообщения,
+     * написанные подряд, «висели».
+     */
+    private const val FOLLOW_UP_MILLIS = 300L
+
+    /**
+     * Сколько быстрых повторов подряд без доставленного: дальше — обычная
+     * растущая пауза (очередь не двигается — крутить её впустую незачем).
+     */
+    private const val MAX_FOLLOW_UPS = 5
+    private var followUps = 0
 
     /** Потолок паузы между повторами без сети. */
     private const val MAX_RETRY_MILLIS = 60_000L
@@ -46,6 +62,7 @@ object Outbox {
     fun kick() {
         // Зов извне — сеть вернулась, новое сообщение: повторы снова частые.
         retryDelay = RETRY_MILLIS
+        followUps = 0
         start()
     }
 
@@ -62,6 +79,7 @@ object Outbox {
 
     private suspend fun drain() {
         var needRetry = false
+        var followUp = false
         try {
             do {
                 again = false
@@ -70,6 +88,7 @@ object Outbox {
                 }.getOrNull()
                 if (report == null) {
                     needRetry = true
+                    followUp = false
                     continue
                 }
                 if (report.sent > 0u || report.failed > 0u) {
@@ -77,6 +96,7 @@ object Outbox {
                 }
                 if (report.sent > 0u) {
                     retryDelay = RETRY_MILLIS
+                    followUps = 0
                     // Копии своим устройствам и сверка журнала — следом, в
                     // фоне: ядро пропускает вперёд следующие отправки.
                     AppScope.launch(Dispatchers.IO) {
@@ -84,6 +104,7 @@ object Outbox {
                     }
                 }
                 needRetry = report.offline || report.remaining > 0u
+                followUp = !report.offline && report.remaining > 0u
             } while (again)
         } finally {
             running = false
@@ -91,8 +112,12 @@ object Outbox {
         // 🔋 Сети нет вовсе — повторять незачем: вернувшаяся сеть зовёт
         // kick() сама (NetworkWatch).
         if (needRetry && !org.gasapp.app.net.NetworkWatch.offline) {
-            val wait = retryDelay
-            retryDelay = (retryDelay * 2).coerceAtMost(MAX_RETRY_MILLIS)
+            val wait = if (followUp && followUps < MAX_FOLLOW_UPS) {
+                followUps++
+                FOLLOW_UP_MILLIS
+            } else {
+                retryDelay.also { retryDelay = (it * 2).coerceAtMost(MAX_RETRY_MILLIS) }
+            }
             retry = AppScope.launch {
                 delay(wait)
                 start()

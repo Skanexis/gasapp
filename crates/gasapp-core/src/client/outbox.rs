@@ -379,6 +379,32 @@ impl<T: Transport> Client<T> {
         now: Timestamp,
         rng: &mut R,
     ) -> Result<Vec<Option<Result<()>>>> {
+        self.take_discovery_stale();
+        let first = self.deliver_texts_once(peer_username, queued_chat, series, identity, now, rng);
+        // ⚡ Серия шла по запомненному ответу discovery, а он устарел (`409`
+        // либо отказ ключу доступа) и ни одно сообщение не ушло: ещё раз —
+        // со свежим ответом и всеми проверками ключа (как `deliver_text`).
+        let nothing_sent = first.as_ref().map_or(true, |outcomes| {
+            !outcomes
+                .iter()
+                .any(|outcome| matches!(outcome, Some(Ok(()))))
+        });
+        if nothing_sent && self.take_discovery_stale() {
+            return self.deliver_texts_once(peer_username, queued_chat, series, identity, now, rng);
+        }
+        first
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn deliver_texts_once<R: RngCore + CryptoRng>(
+        &self,
+        peer_username: &str,
+        queued_chat: &ChatId,
+        series: &[QueuedMessage],
+        identity: &IdentityKeyPair,
+        now: Timestamp,
+        rng: &mut R,
+    ) -> Result<Vec<Option<Result<()>>>> {
         let single = |message: &QueuedMessage, rng: &mut R| {
             self.deliver_text(
                 peer_username,

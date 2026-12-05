@@ -235,6 +235,7 @@ fn sealed_send_request_matches_server_contract() {
         sealed: "aabb".to_owned(),
         access_key: Some("ccdd".to_owned()),
         pow_nonce: None,
+        discovery: None,
     };
 
     let json = serde_json::to_string(&request).unwrap();
@@ -257,6 +258,7 @@ fn sealed_send_request_keeps_absent_access_key() {
         sealed: "aabb".to_owned(),
         access_key: None,
         pow_nonce: None,
+        discovery: None,
     };
 
     let json = serde_json::to_string(&request).unwrap();
@@ -278,6 +280,7 @@ fn sealed_send_request_carries_first_contact_pow() {
         sealed: "aabb".to_owned(),
         access_key: None,
         pow_nonce: Some(7),
+        discovery: None,
     };
 
     let json = serde_json::to_string(&request).unwrap();

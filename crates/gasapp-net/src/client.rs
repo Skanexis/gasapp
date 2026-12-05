@@ -1399,7 +1399,11 @@ impl<T: Transport> ApiClient<T> {
             None,
         )?;
 
-        parse(&response)
+        let mut found: DiscoveryResponse = parse(&response)?;
+        if found.send_check {
+            found.digest = Some(crate::api::discovery_digest(username, &found));
+        }
+        Ok(found)
     }
 
     /// Публикует предключи устройства.
@@ -2654,6 +2658,7 @@ mod tests {
                 sealed: (*sealed).to_owned(),
                 access_key: Some("00".to_owned()),
                 pow_nonce: None,
+                discovery: None,
             })
             .collect()
     }

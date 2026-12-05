@@ -1758,6 +1758,81 @@ fn channel_reader_action(
     }
 }
 
+/// Ответ discovery на имя — как у настоящего сервера (маршрут discovery и
+/// сверка отпечатка при отправке, `stale_discovery`).
+fn fake_discovery(state: &ServerState, username: &str) -> Option<DiscoveryResponse> {
+    let (account_id, identity_key) = state.accounts.get(username)?;
+    let device_id = state.devices.get(account_id).cloned().unwrap_or_default();
+    let pq = state.pq.get(identity_key).cloned();
+    let mut device_ids = vec![device_id.clone()];
+    device_ids.extend(state.linked.get(account_id).cloned().unwrap_or_default());
+    let devices = if device_ids.len() > 1 {
+        device_ids
+            .iter()
+            .filter_map(|device| {
+                let bundle = state.bundles.get(device)?;
+                Some(gasapp_net::api::DiscoveredDevice {
+                    device_id: device.clone(),
+                    sealed_kem_public: bundle.sealed_kem_public.clone()?,
+                    sealed_kem_signature: bundle.sealed_kem_signature.clone()?,
+                    membership: state.memberships.get(device).cloned(),
+                })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    Some(DiscoveryResponse {
+        device_list: state.device_lists.get(account_id).cloned(),
+        devices,
+        account_id: account_id.clone(),
+        identity_key: identity_key.clone(),
+        sealed_kem_public: state
+            .bundles
+            .get(&device_id)
+            .and_then(|bundle| bundle.sealed_kem_public.clone()),
+        sealed_kem_signature: state
+            .bundles
+            .get(&device_id)
+            .and_then(|bundle| bundle.sealed_kem_signature.clone()),
+        device_ids,
+        pq_identity_key: pq.as_ref().map(|(public, _)| public.clone()),
+        identity_binding: pq.map(|(_, binding)| binding),
+        send_check: true,
+        digest: None,
+    })
+}
+
+/// Отправка по ключу доступа с отпечатком discovery, который устарел: у
+/// получателя изменились устройства или ключи (`409`, как на сервере).
+fn stale_discovery(state: &ServerState, parsed: &SealedSendRequest) -> bool {
+    let Some(expected) = &parsed.discovery else {
+        return false;
+    };
+    let by_key = match (
+        state.access_hashes.get(&parsed.destination_device_id),
+        parsed
+            .access_key
+            .as_deref()
+            .and_then(|key| hex::decode(key).ok()),
+    ) {
+        (Some(stored), Some(key)) => Sha256::digest(&key).as_slice() == stored.as_slice(),
+        _ => false,
+    };
+    if !by_key {
+        return false;
+    }
+    let current = state.accounts.keys().find_map(|username| {
+        let found = fake_discovery(state, username)?;
+        found
+            .device_ids
+            .contains(&parsed.destination_device_id)
+            .then(|| gasapp_net::api::discovery_digest(username, &found))
+    });
+    current.as_deref() != Some(expected.as_str())
+}
+
 /// Принимает запечатанный конверт, как настоящий сервер: ключ доступа
 /// получателя или работа первого контакта. `None` — отказ (401).
 fn accept_sealed(state: &mut ServerState, parsed: SealedSendRequest) -> Result<Option<String>> {
@@ -2054,54 +2129,8 @@ impl Transport for FakeServer {
                 state.discoveries += 1;
                 let username = path.trim_start_matches("/v1/discovery/username/");
 
-                match state.accounts.get(username) {
-                    Some((account_id, identity_key)) => {
-                        let device_id = state.devices.get(account_id).cloned().unwrap_or_default();
-                        let pq = state.pq.get(identity_key).cloned();
-                        let mut device_ids = vec![device_id.clone()];
-                        device_ids
-                            .extend(state.linked.get(account_id).cloned().unwrap_or_default());
-                        let devices = if device_ids.len() > 1 {
-                            device_ids
-                                .iter()
-                                .filter_map(|device| {
-                                    let bundle = state.bundles.get(device)?;
-                                    Some(gasapp_net::api::DiscoveredDevice {
-                                        device_id: device.clone(),
-                                        sealed_kem_public: bundle.sealed_kem_public.clone()?,
-                                        sealed_kem_signature: bundle
-                                            .sealed_kem_signature
-                                            .clone()?,
-                                        membership: state.memberships.get(device).cloned(),
-                                    })
-                                })
-                                .collect()
-                        } else {
-                            Vec::new()
-                        };
-
-                        (
-                            200,
-                            serde_json::to_string(&DiscoveryResponse {
-                                device_list: state.device_lists.get(account_id).cloned(),
-                                devices,
-                                account_id: account_id.clone(),
-                                identity_key: identity_key.clone(),
-                                sealed_kem_public: state
-                                    .bundles
-                                    .get(&device_id)
-                                    .and_then(|bundle| bundle.sealed_kem_public.clone()),
-                                sealed_kem_signature: state
-                                    .bundles
-                                    .get(&device_id)
-                                    .and_then(|bundle| bundle.sealed_kem_signature.clone()),
-                                device_ids,
-                                pq_identity_key: pq.as_ref().map(|(public, _)| public.clone()),
-                                identity_binding: pq.map(|(_, binding)| binding),
-                            })
-                            .unwrap_or_default(),
-                        )
-                    }
+                match fake_discovery(&state, username) {
+                    Some(found) => (200, serde_json::to_string(&found).unwrap_or_default()),
                     None => (404, String::new()),
                 }
             }
@@ -2377,11 +2406,15 @@ impl Transport for FakeServer {
                     serde_json::from_str(request.body.as_deref().unwrap_or_default())
                         .map_err(|_| gasapp_types::GasAppError::Malformed)?;
 
-                match accept_sealed(&mut state, parsed)? {
-                    Some(envelope_id) => {
-                        (200, serde_json::to_string(&envelope_id).unwrap_or_default())
+                if stale_discovery(&state, &parsed) {
+                    (409, String::new())
+                } else {
+                    match accept_sealed(&mut state, parsed)? {
+                        Some(envelope_id) => {
+                            (200, serde_json::to_string(&envelope_id).unwrap_or_default())
+                        }
+                        None => (401, String::new()),
                     }
-                    None => (401, String::new()),
                 }
             }
             // Серия одному устройству: по порядку, первый отказ её
@@ -2397,6 +2430,10 @@ impl Transport for FakeServer {
                 let mut ids = Vec::new();
                 let mut refused = None;
                 for entry in parsed.messages {
+                    if stale_discovery(&state, &entry) {
+                        refused = Some(409);
+                        break;
+                    }
                     let Some(envelope_id) = accept_sealed(&mut state, entry)? else {
                         refused = Some(401);
                         break;
@@ -2404,7 +2441,7 @@ impl Transport for FakeServer {
                     ids.push(envelope_id);
                 }
                 if ids.is_empty() {
-                    (401, String::new())
+                    (refused.unwrap_or(401), String::new())
                 } else {
                     (
                         200,
@@ -11787,4 +11824,48 @@ fn accepting_a_qr_contacts_request_lets_you_reply() {
 
     bob.mark_chat_read(&chat, later(6)).expect("прочитан");
     assert!(bob.unread_counts().expect("счётчик").is_empty());
+}
+
+/// ⚡🔐 Собеседнику, чей ключ доступа есть, отправка идёт по запомненному
+/// ответу discovery — без своего запроса. Изменились устройства
+/// получателя — узел отвечает `409`, и та же отправка спрашивает discovery
+/// заново и доходит и до нового устройства.
+#[test]
+fn a_known_peer_is_sent_to_from_memory_until_the_server_says_stale() {
+    let server = FakeServer::new();
+    let dir = tempfile::tempdir().expect("временный каталог");
+    let (alice, bob, _alice_device, _bob_device) = handshake(&server, &dir);
+
+    alice
+        .send_message("bob", "по ключу", later(1), &mut OsRng)
+        .expect("отправлено");
+    let before = server.discovery_count();
+    for (text, at) in [("второе", 2), ("третье", 3), ("четвёртое", 4)] {
+        alice
+            .send_message("bob", text, later(at), &mut OsRng)
+            .expect("отправлено");
+    }
+    assert_eq!(
+        server.discovery_count(),
+        before,
+        "по запомненному ответу — без discovery на каждое сообщение"
+    );
+
+    let (phone, phone_device) = link_new_device(&server, &dir, &bob, "bob-phone.db", later(5));
+    let before = server.discovery_count();
+    alice
+        .send_message("bob", "обоим", later(6), &mut OsRng)
+        .expect("отправлено");
+    assert_eq!(
+        server.discovery_count(),
+        before + 1,
+        "устройства изменились: 409 и свежий discovery"
+    );
+    phone
+        .receive_messages(&phone_device, later(7))
+        .expect("приём");
+    assert!(
+        texts_of(&phone).contains(&"обоим".to_owned()),
+        "новое устройство не получило сообщение после 409"
+    );
 }

@@ -574,6 +574,12 @@ pub struct DiscoveryResponse {
     /// одного. 🔐 Подписаны ключом своего устройства, проверяет клиент.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub devices: Vec<DiscoveredDevice>,
+    /// Узел сверяет отпечаток этого ответа при отправке
+    /// (`SealedSendRequest::discovery`, [`crate::discovery_digest`]):
+    /// клиент может слать по запомненному ответу, не спрашивая discovery
+    /// перед каждым сообщением, — изменившееся вернёт `409`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub send_check: bool,
 }
 
 /// Устройство в ответе discovery.
@@ -1188,6 +1194,66 @@ async fn verify_auth(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Ответ discovery аккаунта — для маршрута discovery и для сверки
+/// отпечатка при отправке ([`crate::discovery_digest`]).
+async fn discovery_of(
+    pool: &sqlx::PgPool,
+    account: &repo::Account,
+) -> Result<DiscoveryResponse, ApiError> {
+    // Устройства запрашиваются здесь же: отдельный маршрут означал бы
+    // второй round-trip перед каждой первой отправкой.
+    let devices = repo::list_devices(pool, account.account_id).await?;
+
+    // Ключ sealed sender аккаунта — только основного устройства: ключи
+    // подключённых подписаны их собственными ключами, а клиент проверяет
+    // этот ключом аккаунта.
+    // Аккаунт с одним устройством, зарегистрированным под другим ключом
+    // (так регистрировали прежние клиенты), — как раньше: его устройство.
+    let primary = devices
+        .iter()
+        .find(|device| device.identity_key == account.identity_key)
+        .or(match devices.as_slice() {
+            [only] => Some(only),
+            _ => None,
+        });
+    let sealed_kem = match primary {
+        Some(primary) => repo::sealed_kem_of(pool, primary.device_id).await?,
+        None => None,
+    };
+    let pq = repo::pq_identity_of(pool, account.account_id).await?;
+    let device_list = gasapp_server_db::devices::device_list(pool, account.account_id).await?;
+    let mut discovered = Vec::new();
+    if devices.len() > 1 {
+        for device in &devices {
+            if let Some((public, signature)) = repo::sealed_kem_of(pool, device.device_id).await? {
+                discovered.push(DiscoveredDevice {
+                    device_id: device.device_id,
+                    sealed_kem_public: hex::encode(public),
+                    sealed_kem_signature: hex::encode(signature),
+                    membership: gasapp_server_db::devices::membership_of(pool, device.device_id)
+                        .await?
+                        .map(hex::encode),
+                });
+            }
+        }
+    }
+
+    Ok(DiscoveryResponse {
+        account_id: account.account_id,
+        identity_key: hex::encode(&account.identity_key),
+        device_ids: devices.into_iter().map(|device| device.device_id).collect(),
+        sealed_kem_public: sealed_kem.as_ref().map(|(public, _)| hex::encode(public)),
+        sealed_kem_signature: sealed_kem
+            .as_ref()
+            .map(|(_, signature)| hex::encode(signature)),
+        pq_identity_key: pq.as_ref().map(|(public, _)| hex::encode(public)),
+        identity_binding: pq.as_ref().map(|(_, binding)| hex::encode(binding)),
+        device_list: device_list.map(hex::encode),
+        devices: discovered,
+        send_check: true,
+    })
+}
+
 /// Поиск аккаунта по имени.
 ///
 /// Ограничение частоты — 20 запросов в минуту: без него перебором
@@ -1252,71 +1318,20 @@ async fn discovery(
 
         return match cache.get(&username) {
             Some((at, cached)) if now.saturating_sub(*at) <= DISCOVERY_SNAPSHOT_MILLIS => {
-                Ok(Json(cached.clone()))
+                // Снимок может отставать от базы: его отпечаток не сошёлся
+                // бы при отправке, и каждая упиралась бы в `409`, пока он
+                // не устареет. Без `send_check` клиент его не запоминает и
+                // шлёт без сверки — как прежде.
+                let mut snapshot = cached.clone();
+                snapshot.send_check = false;
+                Ok(Json(snapshot))
             }
             _ => Err(ApiError::TooManyRequests),
         };
     }
 
     let account = repo::find_by_username(&state.pool, &username).await?;
-
-    // Устройства запрашиваются здесь же: отдельный маршрут означал бы
-    // второй round-trip перед каждой первой отправкой.
-    let devices = repo::list_devices(&state.pool, account.account_id).await?;
-
-    // Ключ sealed sender аккаунта — только основного устройства: ключи
-    // подключённых подписаны их собственными ключами, а клиент проверяет
-    // этот ключом аккаунта.
-    // Аккаунт с одним устройством, зарегистрированным под другим ключом
-    // (так регистрировали прежние клиенты), — как раньше: его устройство.
-    let primary = devices
-        .iter()
-        .find(|device| device.identity_key == account.identity_key)
-        .or(match devices.as_slice() {
-            [only] => Some(only),
-            _ => None,
-        });
-    let sealed_kem = match primary {
-        Some(primary) => repo::sealed_kem_of(&state.pool, primary.device_id).await?,
-        None => None,
-    };
-    let pq = repo::pq_identity_of(&state.pool, account.account_id).await?;
-    let device_list =
-        gasapp_server_db::devices::device_list(&state.pool, account.account_id).await?;
-    let mut discovered = Vec::new();
-    if devices.len() > 1 {
-        for device in &devices {
-            if let Some((public, signature)) =
-                repo::sealed_kem_of(&state.pool, device.device_id).await?
-            {
-                discovered.push(DiscoveredDevice {
-                    device_id: device.device_id,
-                    sealed_kem_public: hex::encode(public),
-                    sealed_kem_signature: hex::encode(signature),
-                    membership: gasapp_server_db::devices::membership_of(
-                        &state.pool,
-                        device.device_id,
-                    )
-                    .await?
-                    .map(hex::encode),
-                });
-            }
-        }
-    }
-
-    let response = DiscoveryResponse {
-        account_id: account.account_id,
-        identity_key: hex::encode(account.identity_key),
-        device_ids: devices.into_iter().map(|device| device.device_id).collect(),
-        sealed_kem_public: sealed_kem.as_ref().map(|(public, _)| hex::encode(public)),
-        sealed_kem_signature: sealed_kem
-            .as_ref()
-            .map(|(_, signature)| hex::encode(signature)),
-        pq_identity_key: pq.as_ref().map(|(public, _)| hex::encode(public)),
-        identity_binding: pq.as_ref().map(|(_, binding)| hex::encode(binding)),
-        device_list: device_list.map(hex::encode),
-        devices: discovered,
-    };
+    let response = discovery_of(&state.pool, &account).await?;
 
     {
         let mut cache = state
@@ -2213,6 +2228,14 @@ pub struct SealedSendRequest {
     /// которого у отправителя ещё нет (`pow::first_contact_challenge`).
     #[serde(default)]
     pub pow_nonce: Option<u64>,
+    /// Отпечаток ответа discovery, по которому отправитель выбрал устройства
+    /// и ключи ([`crate::discovery_digest`]), hex. Есть — узел сверяет его с
+    /// нынешним ответом и на несовпадение отвечает `409`: устройства или
+    /// ключи получателя изменились, отправителю — спросить discovery заново.
+    /// Только при ключе доступа: незнакомец (proof-of-work) спрашивает
+    /// discovery сам и сверять ему нечего.
+    #[serde(default)]
+    pub discovery: Option<String>,
 }
 
 /// Жалоба на спам, отправленный через sealed sender.
@@ -2338,7 +2361,14 @@ async fn send_sealed_message(
     State(state): State<Arc<AppState>>,
     Json(request): Json<SealedSendRequest>,
 ) -> Result<Json<Uuid>, ApiError> {
-    let sealed = admit_sealed(&state, &request, &mut HashMap::new(), now_millis()).await?;
+    let sealed = admit_sealed(
+        &state,
+        &request,
+        &mut HashMap::new(),
+        &mut None,
+        now_millis(),
+    )
+    .await?;
 
     let envelope_id = repo::enqueue_envelope(
         &state.pool,
@@ -2413,10 +2443,12 @@ async fn send_sealed_batch(
 
     let now = now_millis();
     let mut known_keys = HashMap::new();
+    // Отпечаток discovery получателя — один на серию (устройство одно).
+    let mut current = None;
     let mut admitted = Vec::with_capacity(batch.messages.len());
     let mut refused = None;
     for request in &batch.messages {
-        match admit_sealed(&state, request, &mut known_keys, now).await {
+        match admit_sealed(&state, request, &mut known_keys, &mut current, now).await {
             Ok(sealed) => admitted.push(sealed),
             Err(error) => {
                 refused = Some(error);
@@ -2471,6 +2503,7 @@ async fn admit_sealed(
     state: &AppState,
     request: &SealedSendRequest,
     known_keys: &mut HashMap<Option<Vec<u8>>, bool>,
+    current: &mut Option<String>,
     now: i64,
 ) -> Result<Vec<u8>, ApiError> {
     let key = rate_limit::key_from_addr(
@@ -2553,7 +2586,45 @@ async fn admit_sealed(
         return Err(ApiError::Unauthorized);
     }
 
+    // ⚡🔐 Отправка по запомненному ответу discovery: устройства и ключи
+    // получателя с тех пор не изменились? Иначе — `409`, и отправитель
+    // спросит discovery заново (`crate::discovery_digest`). Только тому,
+    // кто предъявил ключ доступа: собеседнику, которому discovery и так
+    // открыт, — оракула здесь нет.
+    if by_key {
+        if let Some(expected) = &request.discovery {
+            if current.is_none() {
+                // Пусто — по имени не найти (удалён, заблокирован): не
+                // совпадёт ни с каким отпечатком.
+                *current = Some(
+                    current_discovery_digest(&state.pool, request.destination_device_id)
+                        .await?
+                        .unwrap_or_default(),
+                );
+            }
+            let now_digest = current.as_deref().unwrap_or_default();
+            if now_digest.is_empty() || now_digest != expected.to_ascii_lowercase() {
+                return Err(ApiError::Conflict);
+            }
+        }
+    }
+
     Ok(sealed)
+}
+
+/// Отпечаток того, что discovery ответил бы сейчас на имя владельца
+/// устройства; `None` — по имени его не найти (удалён, заблокирован).
+async fn current_discovery_digest(
+    pool: &sqlx::PgPool,
+    device_id: Uuid,
+) -> Result<Option<String>, ApiError> {
+    let (account, username) = match repo::account_of_destination(pool, device_id).await {
+        Ok(found) => found,
+        Err(gasapp_server_db::repo::RepoError::NotFound) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let response = discovery_of(pool, &account).await?;
+    Ok(Some(crate::discovery_digest::digest(&username, &response)))
 }
 
 /// Принимает жалобу на отправителя, раскрытого получателем.

@@ -58,10 +58,11 @@ use crate::front::{FrontSettings, TlsFront, FRONT_HOST, FRONT_PORT};
 use crate::socks::{self, Allowlist, Target};
 use crate::TorError;
 
-/// Сколько соединений держать открытыми, пока ждём отправку. Три: сообщение,
-/// сразу за ним квитанция или следующее сообщение, и второе устройство
-/// собеседника (конверты всем устройствам уходят одновременно).
-const HOT: usize = 3;
+/// Сколько соединений держать открытыми, пока ждём отправку. Пять: в живой
+/// переписке за секунду уходят сообщение, следующее за ним, квитанции
+/// прочтения и «печатает» — нескольким собеседникам сразу. Взятое из запаса
+/// тут же заменяется новым.
+const HOT: usize = 5;
 
 /// Сколько держать открытое соединение. nginx сервера закрывает соединение
 /// без запроса через 15 с (`client_header_timeout`): берём с запасом.
@@ -84,6 +85,15 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Предел TCP до одного адреса сервера: не ответил — следующий адрес
 /// (IPv6 бывает сломан у оператора, и ждать его целиком незачем).
 const ADDRESS_TIMEOUT: Duration = Duration::from_secs(4);
+
+/// Через сколько, если адрес молчит, открыть к нему ещё одно TCP в
+/// параллель (как «happy eyeballs» у браузеров): потерянный SYN либо
+/// застрявший путь в мобильной сети иначе стоит секунды ожидания, а новое
+/// соединение идёт с другого порта и часто другим путём.
+const ADDRESS_STAGGER: Duration = Duration::from_millis(750);
+
+/// Сколько TCP к одному адресу открывать в параллель, не больше.
+const ADDRESS_ATTEMPTS: usize = 3;
 
 /// Работающий мост прямого подключения.
 ///
@@ -231,16 +241,66 @@ async fn connect_any(host: &str, port: u16) -> io::Result<TcpStream> {
     let addresses: Vec<SocketAddr> = tokio::net::lookup_host((host, port)).await?.collect();
     let mut last = io::Error::new(io::ErrorKind::NotFound, "direct: no address");
     for address in addresses {
-        match tokio::time::timeout(ADDRESS_TIMEOUT, TcpStream::connect(address)).await {
-            Ok(Ok(stream)) => {
+        match connect_address(address).await {
+            Ok(stream) => {
                 let _ = stream.set_nodelay(true);
                 return Ok(stream);
             }
-            Ok(Err(error)) => last = error,
-            Err(_) => last = io::Error::new(io::ErrorKind::TimedOut, "direct: address timed out"),
+            Err(error) => last = error,
         }
     }
     Err(last)
+}
+
+/// TCP до одного адреса: молчит [`ADDRESS_STAGGER`] — ещё попытка в
+/// параллель (до [`ADDRESS_ATTEMPTS`]), берётся первая удавшаяся, остальные
+/// закрываются. Всё — не дольше [`ADDRESS_TIMEOUT`].
+async fn connect_address(address: SocketAddr) -> io::Result<TcpStream> {
+    let started = tokio::time::Instant::now();
+    let deadline = started.checked_add(ADDRESS_TIMEOUT).unwrap_or(started);
+    let mut attempts = tokio::task::JoinSet::new();
+    let mut launched = 0;
+    let mut next_launch = tokio::time::Instant::now();
+    let mut last = io::Error::new(io::ErrorKind::TimedOut, "direct: address timed out");
+    loop {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "direct: address timed out",
+            ));
+        }
+        if launched < ADDRESS_ATTEMPTS && now >= next_launch {
+            attempts.spawn(TcpStream::connect(address));
+            launched = launched.saturating_add(1);
+            next_launch = now.checked_add(ADDRESS_STAGGER).unwrap_or(deadline);
+        }
+        if attempts.is_empty() {
+            // Все попытки отказали сразу (нет сети, порт закрыт).
+            return Err(last);
+        }
+        let wake = if launched < ADDRESS_ATTEMPTS {
+            next_launch.min(deadline)
+        } else {
+            deadline
+        };
+        tokio::select! {
+            joined = attempts.join_next() => match joined {
+                // Остальные попытки закрываются вместе с `attempts`.
+                Some(Ok(Ok(stream))) => return Ok(stream),
+                Some(Ok(Err(error))) => {
+                    last = error;
+                    if attempts.is_empty() && launched < ADDRESS_ATTEMPTS {
+                        // Отказ, а не молчание: следующая — не через паузу,
+                        // а сейчас (например, сеть только что переключилась).
+                        next_launch = tokio::time::Instant::now();
+                    }
+                }
+                Some(Err(_)) | None => {}
+            },
+            () = tokio::time::sleep_until(wake) => {}
+        }
+    }
 }
 
 /// Соединитель моста: адрес-фронт — соединение из запаса либо новое.
