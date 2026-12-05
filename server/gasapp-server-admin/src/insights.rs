@@ -587,6 +587,8 @@ pub(crate) fn avatar(name: &str) -> String {
 
 /// Страница обзора.
 #[must_use]
+// Шаблон страницы целиком: разбивка на функции разорвала бы разметку.
+#[allow(clippy::too_many_lines)]
 pub fn dashboard_html(d: &Dashboard, bytes: fn(i64) -> String) -> String {
     let queue = d.reported_accounts.saturating_add(d.reported_channels);
     let (hero_class, glyph, title, lead) = if queue == 0 {
@@ -969,10 +971,10 @@ pub fn accounts_html(
         }
         match row.restricted {
             Some(true) => {
-                badges.push_str(" <span class=\"badge badge-blocked ms-1\">blocked</span>")
+                badges.push_str(" <span class=\"badge badge-blocked ms-1\">blocked</span>");
             }
             Some(false) => {
-                badges.push_str(" <span class=\"badge badge-frozen ms-1\">frozen</span>")
+                badges.push_str(" <span class=\"badge badge-frozen ms-1\">frozen</span>");
             }
             None => {}
         }

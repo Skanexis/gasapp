@@ -388,6 +388,8 @@ async fn an_account_is_found_by_exact_name_only() {
 /// Заморозка, блокировка и снятие — из дела и с карточки аккаунта:
 /// дело закрывается, решения — в журнале без имени.
 #[tokio::test]
+// Один сценарий от заморозки до снятия: шаги зависят друг от друга.
+#[allow(clippy::too_many_lines)]
 async fn an_account_is_frozen_blocked_and_released() {
     let Some(state) = state().await else {
         eprintln!("GASAPP_TEST_DATABASE_URL не задан — тест пропущен");

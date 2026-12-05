@@ -534,7 +534,7 @@ const DISCOVERY_SNAPSHOT_MILLIS: i64 = 5 * 60 * 1000;
 const DISCOVERY_CACHE_ENTRIES: usize = 1024;
 
 /// Ответ discovery.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiscoveryResponse {
     /// Идентификатор аккаунта.
     pub account_id: Uuid,
@@ -572,18 +572,18 @@ pub struct DiscoveryResponse {
     pub device_list: Option<String>,
     /// Ключи sealed sender каждого устройства — когда устройств больше
     /// одного. 🔐 Подписаны ключом своего устройства, проверяет клиент.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub devices: Vec<DiscoveredDevice>,
     /// Узел сверяет отпечаток этого ответа при отправке
     /// (`SealedSendRequest::discovery`, [`crate::discovery_digest`]):
     /// клиент может слать по запомненному ответу, не спрашивая discovery
     /// перед каждым сообщением, — изменившееся вернёт `409`.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub send_check: bool,
 }
 
 /// Устройство в ответе discovery.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiscoveredDevice {
     /// Устройство.
     pub device_id: Uuid,

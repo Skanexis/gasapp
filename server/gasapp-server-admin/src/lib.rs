@@ -1407,6 +1407,8 @@ mod tests {
     /// cargo test -p gasapp-server-admin preview` пишет HTML туда.
     /// Без переменной — ничего не делает.
     #[test]
+    // Примерные данные для каждой страницы подряд — список, а не логика.
+    #[allow(clippy::too_many_lines)]
     fn preview_pages() {
         let Ok(dir) = std::env::var("ADMIN_PREVIEW_DIR") else {
             return;

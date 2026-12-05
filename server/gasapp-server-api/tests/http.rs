@@ -412,6 +412,13 @@ async fn discovery_over_budget_serves_a_snapshot_not_a_refusal() {
         body["identity_key"], first.1["identity_key"],
         "сверх бюджета виден свежий ключ"
     );
+    // Снимок может отставать от базы — сверять его отпечаток при отправке
+    // нельзя: клиент без `send_check` его не запоминает.
+    assert_eq!(first.1["send_check"], true, "свежий ответ сверяется");
+    assert!(
+        body.get("send_check").is_none(),
+        "снимок помечен сверяемым: отправки по нему упирались бы в 409"
+    );
 }
 
 /// Кладёт конверт в очередь устройства единственным путём отправки —
@@ -734,6 +741,107 @@ async fn sealed_batch_lands_in_order() {
     assert_eq!(body["ids"].as_array().map(Vec::len), Some(5));
     assert!(body.get("refused").is_none(), "приняты все: {body}");
     assert_eq!(queued_ciphertexts(&state, device, &private).await, texts);
+}
+
+/// ⚡🔐 Отправка по запомненному ответу discovery: совпал отпечаток —
+/// принята; не совпал (устройства или ключи получателя изменились) — `409`,
+/// и в серии тоже; конверт при этом не ставится.
+#[tokio::test]
+async fn a_stale_discovery_digest_is_refused_with_conflict() {
+    let state = require_state!();
+    let username = unique_name("digest");
+    let (device, private) = register_signing_device(&state, &username, 0x69).await;
+    let access_key = [0x69u8; 32];
+    call_signed_json(
+        &state,
+        &private,
+        "PUT",
+        &format!("/v1/sealed/access/{device}"),
+        Some(serde_json::json!({
+            "access_key_hash": hex::encode(<sha2::Sha256 as sha2::Digest>::digest(access_key)),
+            "allow_from_anyone": false,
+        })),
+    )
+    .await;
+
+    let (status, found) = call(
+        &state,
+        "GET",
+        &format!("/v1/discovery/username/{username}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let found: gasapp_server_api::routes::DiscoveryResponse =
+        serde_json::from_value(found).expect("ответ discovery");
+    assert!(found.send_check, "узел сверяет отпечаток");
+    let digest = gasapp_server_api::discovery_digest::digest(&username, &found);
+
+    let send = |discovery: String, sealed: &str| {
+        serde_json::json!({
+            "destination_device_id": device,
+            "sealed": hex::encode(sealed),
+            "access_key": hex::encode(access_key),
+            "discovery": discovery,
+        })
+    };
+
+    let (status, _) = call(
+        &state,
+        "POST",
+        "/v1/sealed/messages",
+        Some(send(digest.clone(), "fresh")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "свежий отпечаток не принят");
+
+    let (status, _) = call(
+        &state,
+        "POST",
+        "/v1/sealed/messages",
+        Some(send("00".repeat(32), "stale")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "чужой отпечаток принят");
+
+    let (status, _) = call(
+        &state,
+        "POST",
+        "/v1/sealed/messages/batch",
+        Some(serde_json::json!({ "messages": [send("00".repeat(32), "stale-series")] })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "серия с чужим отпечатком принята"
+    );
+
+    // Ключ аккаунта сменился — прежний отпечаток больше не годен.
+    sqlx::query("UPDATE accounts SET identity_key = $1 WHERE username = $2")
+        .bind(key().to_vec())
+        .bind(&username)
+        .execute(&state.pool)
+        .await
+        .expect("смена ключа");
+    let (status, _) = call(
+        &state,
+        "POST",
+        "/v1/sealed/messages",
+        Some(send(digest, "after-change")),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "отпечаток до смены ключа принят"
+    );
+
+    assert_eq!(
+        queued_ciphertexts(&state, device, &private).await,
+        vec![hex::encode("fresh")],
+        "по устаревшему отпечатку конверт попал в очередь"
+    );
 }
 
 /// 🔐 Отвергнутый конверт останавливает серию: следующие не ставятся,

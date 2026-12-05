@@ -5,6 +5,8 @@
 
 /// Внутренности SVG по имени иконки.
 #[must_use]
+// Таблица «имя → SVG»: одна ветка на иконку, разбивать нечего.
+#[allow(clippy::too_many_lines)]
 pub fn inner(name: &str) -> &'static str {
     match name {
         "layout-dashboard" => {
