@@ -3934,6 +3934,43 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
         .any(|window| window == needle)
 }
 
+/// Следом за сообщением (`run_post_send_next`) своё фото уходит без
+/// своего discovery: годится свежий ответ, с которым ушло сообщение.
+/// Прежде фото спрашивало сервер само, держа замок ядра круг через Tor, и
+/// написанное в это время ждало.
+#[test]
+fn post_send_photo_reuses_the_messages_discovery() {
+    let server = FakeServer::new();
+    let dir = tempfile::tempdir().expect("каталог");
+    let (alice, bob, _alice_device, bob_device) = alice_and_bob(&server, &dir);
+
+    alice
+        .send_message("bob", "привет", now(), &mut OsRng)
+        .expect("сессия");
+    alice
+        .set_profile_photo(Some(&jpeg_with_gps(1)), later(1))
+        .expect("фото");
+    alice
+        .send_message_deferred("bob", "ещё", later(2), &mut OsRng)
+        .expect("отправка");
+    let before = server.discovery_count();
+    while alice
+        .run_post_send_next(later(3), &mut OsRng)
+        .expect("следом")
+    {}
+    assert_eq!(
+        server.discovery_count(),
+        before,
+        "фото — без своего discovery"
+    );
+
+    bob.receive_messages(&bob_device, later(4)).expect("приём");
+    let chat = bob.chats().expect("чаты")[0];
+    bob.accept_chat(&chat, later(4), &mut OsRng)
+        .expect("принято");
+    assert_eq!(bob.profile_photos().expect("фото").len(), 1, "фото дошло");
+}
+
 /// Фото профиля уходит собеседнику перед сообщением и показывается у
 /// него — после принятия переписки; новое фото — разом всем.
 #[test]

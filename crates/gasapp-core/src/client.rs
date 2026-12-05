@@ -1540,9 +1540,17 @@ impl<T: Transport> Client<T> {
             | Content::Edit { .. }
             | Content::Delete { .. }
             | Content::Pin { .. } => self.discover_for_message(peer_username, now)?,
+            // Служебное, которое человек не пишет, — и то, что уходит следом
+            // за сообщением (`run_post_send`): своё фото и вершина журнала
+            // ключей. Сообщение только что ушло со свежим ответом, и тот
+            // годится. Прежде они спрашивали discovery сами, держа замок
+            // ядра круг через Tor, и написанное в это время ждало его
+            // (секунды; раз в сутки — вершина, при новом фото — фото).
             Content::ReadReceipt { .. }
             | Content::DeliveryReceipt { .. }
-            | Content::Typing { .. } => self.discover_for_receipt(peer_username, now)?,
+            | Content::Typing { .. }
+            | Content::ProfilePhoto { .. }
+            | Content::KtHead { .. } => self.discover_for_receipt(peer_username, now)?,
             _ => self.discover_for_send(peer_username, now)?,
         };
         let peer_identity = parse_public_key(&peer.identity_key)?;
