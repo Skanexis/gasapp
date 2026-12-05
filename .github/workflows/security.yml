@@ -67,7 +67,7 @@ jobs:
         # компилируется (`cargo tree -i crypto-bigint@0.5.5` пуст); наш p256 —
         # 0.14 на crypto-bigint 0.7. cargo-deny смотрит граф и его не видит,
         # cargo-audit читает весь Cargo.lock.
-        run: cargo audit --file crates/Cargo.lock --ignore RUSTSEC-2023-0071 --ignore RUSTSEC-2024-0436 --ignore RUSTSEC-2026-0387
+        run: cargo audit --file crates/Cargo.lock --ignore RUSTSEC-2023-0071 --ignore RUSTSEC-2024-0436 --ignore RUSTSEC-2026-0387 --ignore RUSTSEC-2026-0620 --ignore RUSTSEC-2026-0459
 
       # 🔐 Сервер тоже: до 2026-09-25 его зависимости не проверялись,
       # и уязвимый rustls (RUSTSEC-2026-0285) прошёл незамеченным.
@@ -78,7 +78,7 @@ jobs:
         # RUSTSEC-2023-0071 (rsa, Marvin): rsa в Cargo.lock только через
         # sqlx-mysql, который sqlx перечисляет, но не собирает — сервер
         # только на Postgres (`cargo tree -i rsa` пуст).
-        run: cargo audit --file server/Cargo.lock --ignore RUSTSEC-2025-0134 --ignore RUSTSEC-2023-0071
+        run: cargo audit --file server/Cargo.lock --ignore RUSTSEC-2025-0134 --ignore RUSTSEC-2023-0071 --ignore RUSTSEC-2026-0620 --ignore RUSTSEC-2026-0459
 
   # --------------------------------------------------------------------------
   #  Правило 1: UI не занимается криптографией

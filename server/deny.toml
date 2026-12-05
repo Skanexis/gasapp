@@ -15,4 +15,13 @@ ignore = [
     # axum-server 0.7 (from_pem_file); сервер PEM разбирает сам через
     # rustls-pki-types (`tls.rs`) и эту функцию не вызывает.
     { id = "RUSTSEC-2025-0134", reason = "через axum-server; наш код разбирает PEM через pki-types" },
+    # curve25519-dalek 4.1.3 (ed25519 подписей узла): ошибка в бэкенде
+    # AVX-512 IFMA. Он собирается только с `cfg(nightly)` (build.rs крейта),
+    # а сборки идут на зафиксированном stable (rust-toolchain.toml).
+    # Исправление — в 5.x, на которой ed25519-dalek 2 ещё не стоит.
+    { id = "RUSTSEC-2026-0620", reason = "бэкенд AVX-512 только на nightly; сборки на stable" },
+    # libsqlite3-sys: в Cargo.lock только через sqlx-sqlite, который sqlx
+    # перечисляет, но не собирает — сервер только на Postgres
+    # (`cargo tree -i libsqlite3-sys` пуст).
+    { id = "RUSTSEC-2026-0459", reason = "sqlx-sqlite не собирается: сервер на Postgres" },
 ]
