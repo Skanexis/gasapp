@@ -27,9 +27,11 @@ impl Messenger {
     ///
     /// [`FfiError::Core`] — токен не той длины либо сервер недоступен.
     pub fn register_notify_token(&self, token: Vec<u8>, now_millis: i64) -> Result<(), FfiError> {
-        let client = self.client()?;
-
-        guard(|| client.register_notify_token(&token, Timestamp::from_millis(now_millis)))
+        // Вне замка ядра: один подписанный запрос, сессий не касается.
+        guard(|| {
+            self.client
+                .register_notify_token(&token, Timestamp::from_millis(now_millis))
+        })
     }
 
     /// Отзывает токен уведомлений. Сетевой вызов.
@@ -38,9 +40,11 @@ impl Messenger {
     ///
     /// [`FfiError::Core`] — сервер недоступен.
     pub fn unregister_notify_token(&self, now_millis: i64) -> Result<(), FfiError> {
-        let client = self.client()?;
-
-        guard(|| client.unregister_notify_token(Timestamp::from_millis(now_millis)))
+        // Вне замка ядра: один подписанный запрос, сессий не касается.
+        guard(|| {
+            self.client
+                .unregister_notify_token(Timestamp::from_millis(now_millis))
+        })
     }
 
     /// Называет серверу токен пуш-уведомлений (APNs на iOS, FCM в сборке
@@ -59,10 +63,13 @@ impl Messenger {
         token: String,
         now_millis: i64,
     ) -> Result<(), FfiError> {
-        let client = self.client()?;
-
+        // Вне замка ядра: один подписанный запрос, сессий не касается.
         guard(|| {
-            client.register_push_token(provider.into(), &token, Timestamp::from_millis(now_millis))
+            self.client.register_push_token(
+                provider.into(),
+                &token,
+                Timestamp::from_millis(now_millis),
+            )
         })
     }
 
@@ -72,9 +79,11 @@ impl Messenger {
     ///
     /// [`FfiError::Core`] — сервер недоступен.
     pub fn unregister_push_token(&self, now_millis: i64) -> Result<(), FfiError> {
-        let client = self.client()?;
-
-        guard(|| client.unregister_push_token(Timestamp::from_millis(now_millis)))
+        // Вне замка ядра: один подписанный запрос, сессий не касается.
+        guard(|| {
+            self.client
+                .unregister_push_token(Timestamp::from_millis(now_millis))
+        })
     }
 }
 

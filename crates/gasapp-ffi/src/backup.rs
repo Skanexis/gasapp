@@ -368,7 +368,8 @@ impl Messenger {
     ///
     /// [`FfiError::Core`] — уплотнение не удалось.
     pub fn maintain_storage(&self, now_millis: i64) -> Result<bool, FfiError> {
-        let client = self.client()?;
+        // Фоновая уборка уступает отправке (`client_background`).
+        let client = self.client_background()?;
 
         guard(|| client.maintain_storage(Timestamp::from_millis(now_millis)))
     }

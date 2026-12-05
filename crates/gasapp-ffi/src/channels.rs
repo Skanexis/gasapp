@@ -522,9 +522,12 @@ impl Messenger {
     ///
     /// [`FfiError::Core`] — сервер недоступен либо аккаунта нет.
     pub fn refresh_premium(&self, now_millis: i64) -> Result<bool, FfiError> {
-        let client = self.client()?;
-
-        guard(|| client.refresh_premium(Timestamp::from_millis(now_millis)))
+        // Вне замка ядра: подписанный запрос и одна настройка, сессий
+        // не касается — сообщения не ждут этого круга через Tor.
+        guard(|| {
+            self.client
+                .refresh_premium(Timestamp::from_millis(now_millis))
+        })
     }
 
     /// Заморожен ли аккаунт оператором либо заблокирован; `None` —
@@ -537,10 +540,10 @@ impl Messenger {
         &self,
         now_millis: i64,
     ) -> Result<Option<FfiAccountRestriction>, FfiError> {
-        let client = self.client()?;
-
+        // Вне замка ядра: подписанный запрос и одна настройка, сессий
+        // не касается — сообщения не ждут этого круга через Tor.
         guard(|| {
-            client
+            self.client
                 .account_restriction(Timestamp::from_millis(now_millis))
                 .map(|r| r.map(FfiAccountRestriction::from))
         })

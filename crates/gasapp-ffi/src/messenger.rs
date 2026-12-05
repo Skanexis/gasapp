@@ -1144,7 +1144,8 @@ impl Messenger {
     ) -> Result<(), FfiError> {
         let target = message_id.as_deref().map(parse_message_id).transpose()?;
         self.prefetch_unlocked(&peer_username, Timestamp::from_millis(now_millis));
-        let client = self.client()?;
+        let client = self.client_for_send()?;
+        let _yield = gasapp_core::client::YieldAllowed::start();
         guard(|| {
             client.pin_message(
                 &peer_username,
@@ -1286,8 +1287,8 @@ impl Messenger {
     /// [`FfiError::InvalidArgument`] — идентификатор чата не разобран.
     pub fn accept_chat(&self, chat_id: String, now_millis: i64) -> Result<(), FfiError> {
         let parsed = uuid::Uuid::parse_str(&chat_id).map_err(|_| FfiError::InvalidArgument)?;
-        let client = self.client()?;
-
+        let client = self.client_for_send()?;
+        let _yield = gasapp_core::client::YieldAllowed::start();
         guard(|| {
             client.accept_chat(
                 &ChatId::from_uuid(parsed),
@@ -1570,8 +1571,9 @@ impl Messenger {
         seconds: u32,
         now_millis: i64,
     ) -> Result<String, FfiError> {
-        let client = self.client()?;
-
+        self.prefetch_unlocked(&peer_username, Timestamp::from_millis(now_millis));
+        let client = self.client_for_send()?;
+        let _yield = gasapp_core::client::YieldAllowed::start();
         guard(|| {
             client.set_shared_disappearing_timer(
                 &peer_username,
@@ -2381,7 +2383,7 @@ impl Messenger {
     ) -> Result<(), FfiError> {
         let target = parse_message_id(&target_message_id)?;
         self.prefetch_unlocked(&peer_username, Timestamp::from_millis(now_millis));
-        let client = self.client()?;
+        let client = self.client_for_send()?;
         let _yield = gasapp_core::client::YieldAllowed::start();
 
         guard(|| {
@@ -2415,7 +2417,7 @@ impl Messenger {
     ) -> Result<(), FfiError> {
         let target = parse_message_id(&target_message_id)?;
         self.prefetch_unlocked(&peer_username, Timestamp::from_millis(now_millis));
-        let client = self.client()?;
+        let client = self.client_for_send()?;
         let _yield = gasapp_core::client::YieldAllowed::start();
 
         guard(|| {
@@ -2449,8 +2451,8 @@ impl Messenger {
     ) -> Result<(), FfiError> {
         let target = parse_message_id(&target_message_id)?;
         self.prefetch_unlocked(&peer_username, Timestamp::from_millis(now_millis));
-        let client = self.client()?;
-
+        let client = self.client_for_send()?;
+        let _yield = gasapp_core::client::YieldAllowed::start();
         guard(|| {
             client.delete_for_everyone(
                 &peer_username,
@@ -2740,7 +2742,11 @@ impl Messenger {
             self.client
                 .upload_attachment(&device_id, &file, now, &mut rand_core::OsRng)
         })?;
-        let client = self.client()?;
+        // Отправка — как у текста: раньше фоновой работы, замок на круг
+        // доставки отпускается.
+        let _ = guard(|| self.client.ensure_discovery(&peer_username, now));
+        let client = self.client_for_send()?;
+        let _yield = gasapp_core::client::YieldAllowed::start();
         guard(|| {
             client.send_uploaded(
                 &peer_username,
@@ -2768,7 +2774,8 @@ impl Messenger {
         let id = parse_message_id(&message_id)?;
         let now = Timestamp::from_millis(now_millis);
         let _ = guard(|| self.client.ensure_discovery(&peer_username, now));
-        let client = self.client()?;
+        let client = self.client_for_send()?;
+        let _yield = gasapp_core::client::YieldAllowed::start();
         guard(|| client.forward_message(&peer_username, &id, now, &mut rand_core::OsRng))
     }
 
@@ -2811,13 +2818,18 @@ impl Messenger {
         descriptor: Vec<u8>,
         now_millis: i64,
     ) -> Result<Vec<u8>, FfiError> {
-        let client = self.client()?;
-
+        // Вне замка ядра: скачивание и расшифровка по ключу из описания
+        // базы и сессий не касаются. Прежде каждое фото открытого чата
+        // держало замок свой круг через Tor, и сообщения ждали.
         guard(|| {
             let descriptor =
                 gasapp_media::descriptor::AttachmentDescriptor::from_bytes(&descriptor)?;
 
-            client.fetch_attachment(&device_id, &descriptor, Timestamp::from_millis(now_millis))
+            self.client.fetch_attachment(
+                &device_id,
+                &descriptor,
+                Timestamp::from_millis(now_millis),
+            )
         })
     }
 }
