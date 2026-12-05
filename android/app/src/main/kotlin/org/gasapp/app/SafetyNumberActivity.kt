@@ -182,8 +182,17 @@ class SafetyNumberActivity : AppCompatActivity() {
                 return@launch
             }
 
-            val result = withContext(Dispatchers.IO) {
-                runCatching { Core.messenger().safetyNumberWith(accountId) }
+            val fetch = suspend {
+                withContext(Dispatchers.IO) {
+                    runCatching { Core.messenger().safetyNumberWith(accountId) }
+                }
+            }
+            var result = fetch()
+            // Круг через Tor оборвался — один тихий повтор: обычно второй
+            // проходит, и человек ошибки не видит.
+            if (result.exceptionOrNull() is FfiException.Core) {
+                kotlinx.coroutines.delay(RETRY_DELAY_MS)
+                result = fetch()
             }
 
             result
@@ -269,6 +278,9 @@ class SafetyNumberActivity : AppCompatActivity() {
          * имя после смены ключа неоднозначно.
          */
         const val EXTRA_ACCOUNT_ID = "account_id"
+
+        /** Пауза перед тихим повтором, если код не пришёл с первого раза. */
+        private const val RETRY_DELAY_MS = 1_500L
 
         /**
          * Сторона QR, если разметка ещё не измерена.

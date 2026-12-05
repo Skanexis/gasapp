@@ -363,6 +363,12 @@ pub struct Client<T: Transport> {
     prefetching: Mutex<HashMap<String, Vec<std::time::Instant>>>,
     /// Будит ждущих идущий discovery (`prefetching`): запрос вернулся.
     prefetch_done: std::sync::Condvar,
+    /// Идёт синхронизация журнала ключей (`kt_sync`). Её запросы
+    /// отпускают замок ядра (окно обслуживания), и вторая, начатая в это
+    /// время, не пишет ту же цепочку наперегонки, а берёт сохранённую.
+    kt_syncing: Mutex<()>,
+    /// Идёт проверка своего имени в журнале (`kt_check_self`).
+    kt_self_checking: Mutex<()>,
     /// Подтверждения приёма, отложенные до показа сообщений
     /// ([`Client::receive_messages_deferred`]).
     deferred_acks: Mutex<Vec<String>>,
@@ -444,6 +450,8 @@ impl<T: Transport> Client<T> {
             prefetched: Mutex::new(HashMap::new()),
             prefetching: Mutex::new(HashMap::new()),
             prefetch_done: std::sync::Condvar::new(),
+            kt_syncing: Mutex::new(()),
+            kt_self_checking: Mutex::new(()),
             deferred_acks: Mutex::new(Vec::new()),
             post_send: Mutex::new(Vec::new()),
             pending_deliveries: Mutex::new(HashMap::new()),
@@ -3325,7 +3333,11 @@ impl<T: Transport> Client<T> {
                 .try_into()
                 .map_err(|_| GasAppError::Malformed)?,
         );
-        let found = self.api.discover(&name)?;
+        // Свежий ответ, полученный для отправки, годится и здесь — круга
+        // через Tor нет; сбой сети — недавний ответ, как при отправке.
+        // 🔐 Проверки те же, откуда бы ответ ни взялся: ключ сверяется
+        // с известным, половина — подписью привязки к нему.
+        let found = self.discover_for_receipt(&name, now)?;
         if parse_public_key(&found.identity_key)? != identity {
             return Err(GasAppError::IdentityChanged);
         }
@@ -5308,5 +5320,49 @@ mod prefetch_tests {
         client.ensure_discovery("bob", now()).expect("свой");
         client.ensure_discovery("@Bob", now()).expect("готовый");
         assert_eq!(gate.calls.load(Ordering::SeqCst), 1);
+    }
+
+    /// Журнал ключей, отвечающий, только когда отпустят.
+    struct SlowLog {
+        open: Mutex<bool>,
+        opened: Condvar,
+        calls: AtomicUsize,
+    }
+
+    impl Transport for &SlowLog {
+        fn execute(&self, _request: &HttpRequest) -> Result<HttpResponse> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let mut open = self.open.lock().expect("замок");
+            while !*open {
+                open = self.opened.wait(open).expect("замок");
+            }
+            Err(GasAppError::Network)
+        }
+    }
+
+    /// Синхронизация журнала, начатая, пока другая в пути (её запрос
+    /// отпустил замок ядра), не ждёт её и не спрашивает второй раз: та
+    /// ждёт замка, который держит эта, — ожидание было бы взаимным.
+    #[test]
+    fn a_second_kt_sync_does_not_wait_for_the_one_in_flight() {
+        let log = SlowLog {
+            open: Mutex::new(false),
+            opened: Condvar::new(),
+            calls: AtomicUsize::new(0),
+        };
+        let (storage, _dir) = storage();
+        let client = Client::new(&log, storage);
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| client.kt_sync(now()));
+            while log.calls.load(Ordering::SeqCst) == 0 {
+                std::thread::yield_now();
+            }
+            // Сохранённой цепочки нет — честное «журнал недоступен», сразу.
+            assert!(matches!(client.kt_sync(now()), Err(GasAppError::Network)));
+            *log.open.lock().expect("замок") = true;
+            log.opened.notify_all();
+            assert!(first.join().expect("поток").is_err());
+        });
+        assert_eq!(log.calls.load(Ordering::SeqCst), 1, "второго запроса нет");
     }
 }

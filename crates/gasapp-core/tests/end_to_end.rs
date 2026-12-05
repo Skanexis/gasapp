@@ -6672,6 +6672,53 @@ fn the_safety_number_is_hybrid_and_symmetric() {
     );
 }
 
+/// Код безопасности контакта, чья пост-квантовая половина неизвестна
+/// (контакт из базы до неё), — с сервера; при сбое discovery — из
+/// недавнего ответа, а не «нет связи». Прежде экран спрашивал сервер
+/// сам, и оборванный круг через Tor оставлял его без кода.
+#[test]
+fn a_safety_number_without_the_pq_half_is_fetched_and_survives_a_refusal() {
+    let server = FakeServer::new();
+    let dir = tempfile::tempdir().expect("временный каталог");
+    let (alice, _bob) = unconfirmed_pair(&server, &dir);
+
+    // Боб — как в базе до пост-квантовых половин: ключ и имя, без хеша.
+    let identity = server.identity_of("bob");
+    let mut prefix = [0u8; 16];
+    prefix.copy_from_slice(&identity[..16]);
+    let bob = AccountId::from_uuid(uuid::Uuid::from_bytes(prefix));
+    open_storage(&dir, "alice.db")
+        .save_contact(&bob, &identity, Some("bob"), None, now())
+        .expect("старый контакт");
+    assert!(
+        matches!(alice.safety_number(&bob), Err(GasAppError::Uninitialized)),
+        "половина неизвестна"
+    );
+
+    // Discovery отказан, недавнего ответа нет — честная ошибка сети.
+    server.state.borrow_mut().discovery_refused = true;
+    assert!(matches!(
+        alice.safety_number_fetching(&bob, now()),
+        Err(GasAppError::Network)
+    ));
+
+    // Недавний ответ есть (взят для квитанции) — сервер не нужен.
+    server.state.borrow_mut().discovery_refused = false;
+    alice
+        .warm_receipt_discovery("bob", now())
+        .expect("discovery");
+    server.state.borrow_mut().discovery_refused = true;
+    let before = server.discovery_count();
+    let fetched = alice
+        .safety_number_fetching(&bob, later(1))
+        .expect("код из недавнего ответа");
+    assert_eq!(server.discovery_count(), before, "без нового discovery");
+    assert_eq!(fetched.chars().filter(char::is_ascii_digit).count(), 60);
+
+    // Половина запомнена — дальше код считается без сети.
+    assert_eq!(alice.safety_number(&bob).expect("без сети"), fetched);
+}
+
 /// Ключ ML-KEM sealed sender, опубликованный на сервере, в hex.
 fn published_sealed_kem(server: &FakeServer, username: &str) -> String {
     gasapp_net::client::ApiClient::new(server.clone())

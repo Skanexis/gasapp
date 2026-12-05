@@ -1947,7 +1947,13 @@ impl Messenger {
         let on_server = guard(|| self.client.one_time_prekeys_on_server(now)).ok();
         let client = self.client_background()?;
 
+        // Публикация предключей — без уступки замка: её секреты пишутся
+        // только после ответа сервера и до него живут в памяти.
         let report = guard(|| client.maintain_prekeys_with(now, on_server, &mut rand_core::OsRng))?;
+        // Дальше — запросы в окне обслуживания (сертификат, журнал ключей):
+        // на их круг через Tor замок ядра отпускается, и сообщение,
+        // написанное в эти секунды, уходит сразу, а не ждёт их.
+        let _allowed = gasapp_core::client::YieldAllowed::start();
         // Сертификат отправителя — заранее, а не посреди отправки. Сбой не
         // страшен: отправка обновит сама.
         let _ = guard(|| client.refresh_certificate_early(now));

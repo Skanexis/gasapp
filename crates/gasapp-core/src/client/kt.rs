@@ -164,6 +164,11 @@ impl<T: Transport> Client<T> {
     /// * [`GasAppError::InvalidSignature`] — 🔐 цепочка не продолжает
     ///   сохранённую (записывается событие `kt_log_forked`).
     pub fn kt_sync(&self, now: Timestamp) -> Result<u64> {
+        // Уже идёт (её запрос отпустил замок ядра) — сохранённая цепочка,
+        // если свежа. Ждать нельзя: та ждёт замка, который держим мы.
+        let Ok(_syncing) = self.kt_syncing.try_lock() else {
+            return self.kt_stored_latest(now);
+        };
         let now_epoch = kt::epoch_at(now.as_millis());
 
         // Эпоха, на которой остановились, старше истории сервера —
@@ -233,9 +238,15 @@ impl<T: Transport> Client<T> {
             }
         }
 
+        self.kt_stored_latest(now)
+    }
+
+    /// Последняя сохранённая эпоха, если она не отстала от часов больше
+    /// чем на `FRESHNESS_EPOCHS`.
+    fn kt_stored_latest(&self, now: Timestamp) -> Result<u64> {
         let (latest, _, _) = self.storage.kt_latest_head()?.ok_or(GasAppError::Network)?;
 
-        if latest.saturating_add(FRESHNESS_EPOCHS) < now_epoch {
+        if latest.saturating_add(FRESHNESS_EPOCHS) < kt::epoch_at(now.as_millis()) {
             return Err(GasAppError::Network);
         }
 
@@ -331,6 +342,16 @@ impl<T: Transport> Client<T> {
     /// * [`GasAppError::InvalidSignature`] — доказательство не сходится
     ///   с корнем или цепочка не продолжает сохранённую.
     pub fn kt_check_self(&self, now: Timestamp) -> Result<KtSelfCheck> {
+        // Одна проверка за раз: её запросы отпускают замок ядра, а
+        // состояние (`kt_self`) читается до них и пишется после.
+        let Ok(_checking) = self.kt_self_checking.try_lock() else {
+            return Err(GasAppError::Network);
+        };
+        // 🔐 Окно обслуживания: на время запросов к журналу платформа
+        // отпускает замок ядра, и сообщения не ждут проверки. Сама
+        // проверка от этого не меняется: каждая эпоха сверяется с
+        // корнем из базы, прочитанным после ответа.
+        let _window = super::yielding::maintenance_window();
         let username = self.own_username()?.ok_or(GasAppError::Uninitialized)?;
         let (identity, _) = self.load_identity()?;
         // Под именем в журнале — ключ аккаунта, а не этого устройства.

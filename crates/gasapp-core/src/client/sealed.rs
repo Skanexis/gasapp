@@ -58,7 +58,7 @@
 //! сервер и так может выписать поддельный сертификат (см.
 //! `gasapp-protocol::sealed_sender`).
 
-use gasapp_net::api::{SealedAccessRequest, SealedSendRequest};
+use gasapp_net::api::{CertificateResponse, SealedAccessRequest, SealedSendRequest};
 use gasapp_net::client::Transport;
 use gasapp_net::pow;
 use gasapp_protocol::content::{Content, ACCESS_KEY_LEN};
@@ -113,7 +113,16 @@ impl<T: Transport> Client<T> {
             return Ok(false);
         }
         let (identity, _) = self.load_identity()?;
-        self.ensure_certificate(&identity, now, true)?;
+        let device_id = self.own_device_id()?.ok_or(GasAppError::SessionNotFound)?;
+        // Запрос — в окне обслуживания: платформа отпускает замок ядра на
+        // круг через Tor, и написанное в это время уходит, не дожидаясь.
+        // Проверка и запись — после, под замком, со свежим чтением базы.
+        let response = {
+            let _window = super::yielding::maintenance_window();
+            self.api
+                .fetch_certificate(&device_id, &DeviceSigner::new(&identity, now))?
+        };
+        self.accept_certificate(&identity, &device_id, &response, now)?;
         Ok(true)
     }
 
@@ -293,6 +302,23 @@ impl<T: Transport> Client<T> {
             .api
             .fetch_certificate(&device_id, &DeviceSigner::new(identity, now))?;
 
+        self.accept_certificate(identity, &device_id, &response, now)
+    }
+
+    /// Проверяет выданный сертификат и сохраняет его (см.
+    /// [`Client::ensure_certificate`] — что именно проверяется).
+    ///
+    /// Сохранённый читается здесь, после ответа, а не до запроса: запрос
+    /// обслуживания идёт без замка ядра, и за это время отправка могла
+    /// записать свой.
+    fn accept_certificate(
+        &self,
+        identity: &IdentityKeyPair,
+        device_id: &str,
+        response: &CertificateResponse,
+        now: Timestamp,
+    ) -> Result<(SenderCertificate, PublicKeyBytes)> {
+        let stored = self.storage.sender_certificate()?;
         let certificate = SenderCertificate::from_bytes(&unhex(&response.certificate)?)?;
         let server_key = parse_public_key(&response.server_key)?;
 
@@ -302,7 +328,7 @@ impl<T: Transport> Client<T> {
             return Err(GasAppError::InvalidSignature);
         }
 
-        let own_device = uuid::Uuid::parse_str(&device_id).map_err(|_| GasAppError::Storage)?;
+        let own_device = uuid::Uuid::parse_str(device_id).map_err(|_| GasAppError::Storage)?;
         if certificate.device_id != *own_device.as_bytes() {
             return Err(GasAppError::InvalidSignature);
         }

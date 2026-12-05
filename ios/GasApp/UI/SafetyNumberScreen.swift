@@ -27,62 +27,81 @@ struct SafetyNumberScreen: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 18) {
+            VStack(spacing: 16) {
                 Text(L10n.t("Сравните этот код с кодом на телефоне \(name). Совпадает — между вами никого нет.",
                             "Compare this code with the one on \(name)’s phone. If they match, nobody is in between.", "Confronta questo codice con quello sul telefono di \(name). Se coincidono, non c’è nessuno in mezzo."))
                     .font(GasFont.text(15)).foregroundStyle(GasAppColor.textSecondary)
                     .multilineTextAlignment(.center)
+                    .padding(.horizontal, 4)
 
-                // Как сверять — по шагам: прежде было непонятно, что
-                // делать второму человеку.
-                VStack(alignment: .leading, spacing: 6) {
-                    Label(L10n.t("Попросите \(name) открыть этот же экран: чат с вами → имя вверху → «Код безопасности».",
-                                 "Ask \(name) to open this same screen: the chat with you → name at the top → “Safety number”.",
-                                 "Chiedi a \(name) di aprire questa stessa schermata: chat con te → nome in alto → «Numero di sicurezza»."),
-                          systemImage: "1.circle.fill")
-                    Label(L10n.t("Отсканируйте QR на его телефоне — или сравните цифры вслух.",
-                                 "Scan the QR on their phone — or compare the digits out loud.",
-                                 "Scansiona il QR sul suo telefono, oppure confronta le cifre a voce."),
-                          systemImage: "2.circle.fill")
+                // Код — одной карточкой: QR и цифры вместе, это одно и то же.
+                VStack(spacing: 18) {
+                    if loading {
+                        ProgressView().tint(GasAppColor.accent).frame(height: 240)
+                    } else if let loadError {
+                        Banner(title: L10n.t("Код не получен", "No code yet", "Codice non disponibile"), message: loadError, tone: .warn)
+                        OutlineButton(title: L10n.t("Повторить", "Try again", "Riprova")) { Task { await load() } }
+                    }
+                    if let qr {
+                        QRView(matrix: qr)
+                            .padding(10)
+                            .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(.white))
+                            .frame(maxWidth: 232)
+                    }
+                    if !digits.isEmpty {
+                        Text(grouped)
+                            .font(.system(size: 21, weight: .semibold, design: .monospaced))
+                            .tracking(0.5)
+                            .lineSpacing(6)
+                            .foregroundStyle(GasAppColor.textPrimary)
+                            .multilineTextAlignment(.center)
+                            .textSelection(.disabled)
+                            .accessibilityLabel(digits)
+                    }
+                    if verified {
+                        StatusPill(text: L10n.t("Сверен лично", "Verified in person", "Verificato di persona"),
+                                   tone: .verified, icon: "checkmark.seal.fill")
+                    }
                 }
-                .font(GasFont.text(14))
-                .foregroundStyle(GasAppColor.textSecondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                if loading {
-                    ProgressView().tint(GasAppColor.accent).frame(height: 240)
-                } else if let loadError {
-                    Banner(title: L10n.t("Код не получен", "No code yet", "Codice non disponibile"), message: loadError, tone: .warn)
-                    OutlineButton(title: L10n.t("Повторить", "Try again", "Riprova")) { Task { await load() } }
-                }
-                if let qr {
-                    QRView(matrix: qr)
-                        .padding(8)
-                        .background(RoundedRectangle(cornerRadius: 22).fill(.white))
-                        .frame(maxWidth: 260)
-                }
-
-                Text(grouped)
-                    .font(.system(size: 22, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(GasAppColor.textPrimary)
-                    .multilineTextAlignment(.center)
-                    .textSelection(.disabled)
-                    .accessibilityLabel(digits)
+                .padding(.vertical, 22).padding(.horizontal, 16)
+                .frame(maxWidth: .infinity)
+                .background(RoundedRectangle(cornerRadius: GasRadius.sheet, style: .continuous).fill(GasAppColor.bgCard))
+                .overlay(RoundedRectangle(cornerRadius: GasRadius.sheet, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.06), lineWidth: 1))
 
                 if let result {
                     Banner(title: result.1 == .ok ? L10n.t("Совпадает", "Match", "Coincide") : L10n.t("Не совпадает", "Mismatch", "Non coincide"),
                            message: result.0, tone: result.1)
                 }
 
-                OutlineButton(title: L10n.t("Сканировать код собеседника", "Scan their code", "Scansiona il suo codice")) { scanning = true }
-
-                if verified {
-                    Label(L10n.t("Сверен лично", "Verified in person", "Verificato di persona"), systemImage: "checkmark.seal.fill")
-                        .foregroundStyle(GasAppColor.ok).font(GasFont.text(16, .bold))
-                    OutlineButton(title: L10n.t("Снять отметку", "Clear verification", "Annulla verifica")) { setVerified(false) }
-                } else {
-                    GoldButton(title: L10n.t("Коды совпадают — отметить", "Codes match — mark verified", "I codici coincidono: segna come verificato")) { setVerified(true) }
+                // Как сверять — по шагам: прежде было непонятно, что
+                // делать второму человеку.
+                VStack(alignment: .leading, spacing: 12) {
+                    step(1, L10n.t("Попросите \(name) открыть этот же экран: чат с вами → имя вверху → «Код безопасности».",
+                                   "Ask \(name) to open this same screen: the chat with you → name at the top → “Safety number”.",
+                                   "Chiedi a \(name) di aprire questa stessa schermata: chat con te → nome in alto → «Numero di sicurezza»."))
+                    step(2, L10n.t("Отсканируйте QR на его телефоне — или сравните цифры вслух.",
+                                   "Scan the QR on their phone — or compare the digits out loud.",
+                                   "Scansiona il QR sul suo telefono, oppure confronta le cifre a voce."))
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 4)
+
+                // 🔐 Сканировать и отмечать — только когда код есть. Прежде
+                // кнопки стояли и при ошибке: «Коды совпадают — отметить»
+                // ставило отметку, не показав ни одной цифры, а скан
+                // против пустого кода кричал «Это может быть подмена».
+                VStack(spacing: 10) {
+                    if !digits.isEmpty {
+                        OutlineButton(title: L10n.t("Сканировать код собеседника", "Scan their code", "Scansiona il suo codice")) { scanning = true }
+                    }
+                    if verified {
+                        OutlineButton(title: L10n.t("Снять отметку", "Clear verification", "Annulla verifica")) { setVerified(false) }
+                    } else if !digits.isEmpty {
+                        GoldButton(title: L10n.t("Коды совпадают — отметить", "Codes match — mark verified", "I codici coincidono: segna come verificato")) { setVerified(true) }
+                    }
+                }
+                .padding(.top, 4)
             }
             .padding(20)
         }
@@ -94,6 +113,23 @@ struct SafetyNumberScreen: View {
         }
         .sheet(isPresented: $scanning) { QRScanner { compare($0) } }
         .task { await load() }
+    }
+
+    /// Шаг сверки: номер в кружке и текст.
+    private func step(_ number: Int, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Text("\(number)")
+                .font(GasFont.text(13, .bold))
+                .foregroundStyle(GasAppColor.textPrimary)
+                .frame(width: 24, height: 24)
+                .background(Circle().fill(GasAppColor.bgHover))
+                .accessibilityHidden(true)
+            Text(text)
+                .font(GasFont.text(14))
+                .foregroundStyle(GasAppColor.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 3)
+        }
     }
 
     /// Двенадцать групп по пять цифр, по три в строке.
@@ -118,10 +154,21 @@ struct SafetyNumberScreen: View {
         loading = true
         loadError = nil
         do {
-            let loaded = try await Background.run { () -> (String, FfiQrMatrix) in
-                // Ключ собеседника ещё не весь известен — ядро спросит сервер.
-                let number = try messenger.safetyNumberWith(accountId: account)
-                return (number, try safetyNumberQr(digits: number))
+            let fetch: () async throws -> (String, FfiQrMatrix) = {
+                try await Background.run { () -> (String, FfiQrMatrix) in
+                    // Ключ собеседника ещё не весь известен — ядро спросит сервер.
+                    let number = try messenger.safetyNumberWith(accountId: account)
+                    return (number, try safetyNumberQr(digits: number))
+                }
+            }
+            let loaded: (String, FfiQrMatrix)
+            do {
+                loaded = try await fetch()
+            } catch FfiError.Core {
+                // Круг через Tor оборвался — один тихий повтор: обычно
+                // второй проходит, и человек ошибки не видит.
+                try await Task.sleep(nanoseconds: 1_500_000_000)
+                loaded = try await fetch()
             }
             digits = loaded.0
             qr = loaded.1
@@ -134,9 +181,11 @@ struct SafetyNumberScreen: View {
                                "The server names a different key for \(name). Don’t send anything important until you verify in person.",
                                "Il server indica una chiave diversa per \(name). Non inviare nulla di importante finché non verifichi di persona.")
         } catch {
-            loadError = L10n.t("Нет связи с сервером. Проверьте подключение и повторите.",
-                               "Can’t reach the server. Check your connection and try again.",
-                               "Server non raggiungibile. Controlla la connessione e riprova.")
+            // Не «нет связи» на всё подряд: сюда попадает и сбой круга
+            // через Tor, и старое приложение у собеседника.
+            loadError = L10n.t("Код пока не удалось получить — сеть через Tor могла ответить с перебоем. Повторите через несколько секунд.",
+                               "Couldn’t get the code yet — the Tor network may have hiccupped. Try again in a few seconds.",
+                               "Non è stato ancora possibile ottenere il codice: la rete Tor potrebbe aver avuto un intoppo. Riprova tra qualche secondo.")
         }
         loading = false
     }
