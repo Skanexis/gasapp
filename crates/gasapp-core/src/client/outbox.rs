@@ -379,7 +379,7 @@ impl<T: Transport> Client<T> {
         now: Timestamp,
         rng: &mut R,
     ) -> Result<Vec<Option<Result<()>>>> {
-        self.take_discovery_stale();
+        self.take_discovery_stale(peer_username);
         let first = self.deliver_texts_once(peer_username, queued_chat, series, identity, now, rng);
         // ⚡ Серия шла по запомненному ответу discovery, а он устарел (`409`
         // либо отказ ключу доступа) и ни одно сообщение не ушло: ещё раз —
@@ -389,7 +389,7 @@ impl<T: Transport> Client<T> {
                 .iter()
                 .any(|outcome| matches!(outcome, Some(Ok(()))))
         });
-        if nothing_sent && self.take_discovery_stale() {
+        if nothing_sent && self.take_discovery_stale(peer_username) {
             return self.deliver_texts_once(peer_username, queued_chat, series, identity, now, rng);
         }
         first

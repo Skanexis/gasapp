@@ -405,9 +405,12 @@ pub struct Client<T: Transport> {
     /// ответу discovery ([`Client::checked_discovery`]): их отказ ключу
     /// доступа — сначала повод спросить discovery заново, а не забыть ключ.
     cached_sends: Mutex<HashSet<[u8; 32]>>,
-    /// Отправка получила `409` либо отказ по запомненному ответу, и он
-    /// забыт: повторить её со свежим ([`Client::deliver_text`]).
-    discovery_stale: std::sync::atomic::AtomicBool,
+    /// Имена, чей запомненный ответ discovery забыт после `409` либо отказа
+    /// по нему: отправку им — повторить со свежим ([`Client::deliver_text`]).
+    /// По имени, а не одной отметкой на клиент: на круг доставки замок ядра
+    /// отпускается, и параллельные отправки разным людям забирали бы
+    /// отметку друг у друга.
+    discovery_stale: Mutex<HashSet<String>>,
 }
 
 /// Сколько отправка верит запомненному ответу discovery, когда узел сверяет
@@ -486,7 +489,7 @@ impl<T: Transport> Client<T> {
             evidence_pin: Mutex::new(None),
             linking: linking::LinkState::default(),
             cached_sends: Mutex::new(HashSet::new()),
-            discovery_stale: std::sync::atomic::AtomicBool::new(false),
+            discovery_stale: Mutex::new(HashSet::new()),
         }
     }
 
@@ -581,12 +584,23 @@ impl<T: Transport> Client<T> {
         let same = |found: &DiscoveryResponse| {
             parse_public_key(&found.identity_key).is_ok_and(|key| key == *account)
         };
+        let mut stale = Vec::new();
         if let Ok(mut cache) = self.discovered.lock() {
-            cache.retain(|_, (found, _)| !same(found));
+            cache.retain(|name, (found, _)| {
+                let keep = !same(found);
+                if !keep {
+                    stale.push(name.clone());
+                }
+                keep
+            });
         }
         if let Ok(mut cache) = self.prefetched.lock() {
-            for queue in cache.values_mut() {
+            for (name, queue) in cache.iter_mut() {
+                let before = queue.len();
                 queue.retain(|(found, _)| !same(found));
+                if queue.len() != before {
+                    stale.push(name.clone());
+                }
             }
             cache.retain(|_, queue| !queue.is_empty());
         }
@@ -600,15 +614,20 @@ impl<T: Transport> Client<T> {
                 }
             }
         }
-        self.discovery_stale
-            .store(true, std::sync::atomic::Ordering::Release);
+        if let Ok(mut marked) = self.discovery_stale.lock() {
+            marked.extend(stale);
+        }
     }
 
-    /// Сбросить отметку «ответ discovery устарел»; вернуть, была ли она
-    /// поставлена ([`Client::forget_discovery_of`]).
-    pub(crate) fn take_discovery_stale(&self) -> bool {
+    /// Сбросить отметку «ответ discovery устарел» для имени; вернуть, была
+    /// ли она поставлена ([`Client::forget_discovery_of`]).
+    pub(crate) fn take_discovery_stale(&self, peer_username: &str) -> bool {
+        let Ok(name) = canonical_username(peer_username) else {
+            return false;
+        };
         self.discovery_stale
-            .swap(false, std::sync::atomic::Ordering::AcqRel)
+            .lock()
+            .is_ok_and(|mut marked| marked.remove(&name))
     }
 
     /// Discovery для отправки: свежий ответ, а при отказе сети
@@ -1359,7 +1378,7 @@ impl<T: Transport> Client<T> {
         now: Timestamp,
         rng: &mut R,
     ) -> Result<MessageId> {
-        self.take_discovery_stale();
+        self.take_discovery_stale(peer_username);
         let sent = self.deliver_text_once(
             peer_username,
             text,
@@ -1375,7 +1394,7 @@ impl<T: Transport> Client<T> {
         // (`409` либо отказ ключу доступа): ещё раз — со свежим ответом и
         // всеми проверками ключа. Тем же сообщением: доставленное до этого
         // какому-то устройству получатель узнает по номеру и не задвоит.
-        if sent.is_err() && self.take_discovery_stale() {
+        if sent.is_err() && self.take_discovery_stale(peer_username) {
             return self.deliver_text_once(
                 peer_username,
                 text,
