@@ -221,6 +221,12 @@ final class AppModel {
             if let since = backgroundSince, Date().timeIntervalSince(since) > autoLockAfter, phase == .unlocked {
                 lock()
             }
+            // ⚡ Экран входа: соединение с сервером — пока вводится PIN
+            // (`NetworkController.prewarmDirectIfChosen`). Уже после сброса
+            // соединений выше: прогревается новое, а не мёртвое.
+            if phase == .locked {
+                NetworkController.prewarmDirectIfChosen()
+            }
             if let since = backgroundSince, phase == .unlocked {
                 // Порт моста Tor не переживает фон — поднять заново и сразу
                 // забрать очередь (NetworkController, «Почему Tor

@@ -86,7 +86,8 @@ final class PlatformTransport: HttpTransport, @unchecked Sendable {
             // раз в несколько секунд не открывает каждый раз новый TLS.
             // Пин проверяется делегатом сессии на каждом новом соединении,
             // данные и пределы — делегатом задачи.
-            let task = sharedSession(route: route, config: config, host: host).dataTask(with: request)
+            let task = Self.sharedSession(route: route, config: config, host: host, pins: pins)
+                .dataTask(with: request)
             task.delegate = delegate
             task.resume()
         }
@@ -137,19 +138,44 @@ final class PlatformTransport: HttpTransport, @unchecked Sendable {
         shared = nil
     }
 
+    /// ⚡ Открыть соединение с сервером заранее — напрямую, пока человек
+    /// вводит PIN (Face ID, Argon2): первый запрос после входа (очередь
+    /// сообщений) не ждёт TCP и TLS. Прежде после уведомления новое
+    /// сообщение появлялось через 2–4 с после входа — почти всё это время
+    /// открывалось соединение.
+    ///
+    /// Только если в прошлый раз выбрано «напрямую» (`NetworkController`):
+    /// при Tor или своём прокси прямой запрос выдал бы адрес. Запрос —
+    /// `HEAD /health`, на который nginx отвечает сам (404), без узла и
+    /// без данных; соединение остаётся в общей сессии маршрута `.direct`,
+    /// и запросы после входа идут по нему.
+    static func prewarmDirect(server: URL, pins: PinSet) {
+        guard server.scheme == "https", let host = server.host,
+              let config = NetworkRoute.direct.configuration(anonymous: false),
+              let url = URL(string: "/health", relativeTo: server)?.absoluteURL
+        else { return }
+        var request = URLRequest(url: url)
+        request.httpMethod = "HEAD"
+        request.timeoutInterval = 10
+        sharedSession(route: .direct, config: config, host: host, pins: pins)
+            .dataTask(with: request).resume()
+    }
+
     /// Сессия текущего маршрута. 🔐 Сменился маршрут (Tor ↔ напрямую) —
     /// прежняя сессия закрывается: её соединения шли бы старым путём.
-    private func sharedSession(route: NetworkRoute, config: URLSessionConfiguration, host: String) -> URLSession {
-        Self.sessionLock.lock()
-        defer { Self.sessionLock.unlock() }
-        if let shared = Self.shared, shared.route == route {
+    private static func sharedSession(
+        route: NetworkRoute, config: URLSessionConfiguration, host: String, pins: PinSet
+    ) -> URLSession {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        if let shared, shared.route == route {
             return shared.session
         }
-        Self.shared?.session.invalidateAndCancel()
+        shared?.session.invalidateAndCancel()
         let session = URLSession(configuration: config,
                                  delegate: PinningSessionDelegate(pins: pins, host: host),
                                  delegateQueue: nil)
-        Self.shared = (route, session)
+        shared = (route, session)
         return session
     }
     #endif

@@ -77,8 +77,10 @@ struct RootView: View {
         // переключатели) — Inter, как на Android.
         .font(GasFont.text(17))
         .onAppear {
-            // ⚡ Tor — сразу при открытии, до PIN (если выбран в прошлый раз).
+            // ⚡ Tor — сразу при открытии, до PIN (если выбран в прошлый раз);
+            // напрямую — соединение с сервером.
             NetworkController.shared.prewarmIfChosen()
+            NetworkController.prewarmDirectIfChosen()
             PrivacyShield.shared.start()
         }
         .onChange(of: isCaptured) { _, _ in PrivacyShield.shared.refresh() }

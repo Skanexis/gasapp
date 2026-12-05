@@ -129,6 +129,13 @@ final class NetworkController: @unchecked Sendable {
         } else {
             _ = SecureStore.set(0, for: Self.prewarmKey, access: .afterFirstUnlock)
         }
+        // И для прямого соединения (`prewarmDirectIfChosen`). 🔐 Отдельный
+        // ключ: «не Tor» — это и свой прокси, мимо которого идти нельзя.
+        if case .direct = chosen {
+            _ = SecureStore.set(1, for: Self.prewarmDirectKey, access: .afterFirstUnlock)
+        } else {
+            _ = SecureStore.set(0, for: Self.prewarmDirectKey, access: .afterFirstUnlock)
+        }
         self.bridges = Self.clean(bridges)
         failuresInRow = 0
 
@@ -284,6 +291,19 @@ final class NetworkController: @unchecked Sendable {
 
     /// Ключ: в прошлый раз выбран Tor — запускать его до PIN.
     private static let prewarmKey = "tor.prewarm"
+
+    /// Ключ: в прошлый раз выбрано «напрямую» — открыть соединение до PIN.
+    private static let prewarmDirectKey = "direct.prewarm"
+
+    /// ⚡ Соединение с сервером — сразу при открытии и возврате на экран
+    /// входа, до PIN, если в прошлый раз выбрано «напрямую»
+    /// (`PlatformTransport.prewarmDirect`). Пока человек вводит PIN, TCP и
+    /// TLS уже готовы. Выдаёт это лишь то, что приложение открыто, — сервер
+    /// узнал бы это первым же запросом после входа.
+    static func prewarmDirectIfChosen() {
+        guard SecureStore.int(prewarmDirectKey) == 1, let server = AppConfig.serverURL else { return }
+        PlatformTransport.prewarmDirect(server: server, pins: AppConfig.pins)
+    }
 
     /// ⚡ Прогрев Tor при открытии приложения, ещё до PIN — как на Android
     /// (`EmbeddedTor.prewarmIfChosen`): пока человек вводит PIN и считается
