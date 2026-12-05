@@ -1053,6 +1053,12 @@ impl Messenger {
         // Дальше — сетевое и служебное, каждое под замком отдельно: ждущая
         // отправка человека проходит между ними, а не после всех.
         //
+        // Отложенное приёмом: имя собеседника и вершина его журнала ключей
+        // (сверка — сеть, в окне обслуживания).
+        if let Ok(client) = self.client_background() {
+            let _yield = gasapp_core::client::YieldAllowed::start();
+            let _ = guard(|| client.run_after_receive(now));
+        }
         // Основное устройство: история новому своему устройству, если оно
         // уже вошло (этап 4б). Сбой не мешает приёму — повтор в следующий раз.
         if let Ok(client) = self.client_background() {
@@ -2115,6 +2121,7 @@ impl Messenger {
         let now = Timestamp::from_millis(now_millis);
         let client = self.client_background()?;
         let _yield = gasapp_core::client::YieldAllowed::start();
+        let _ = guard(|| client.run_after_receive(now));
         let _ = guard(|| client.send_pending_history(now, &mut rand_core::OsRng));
         let _ = guard(|| client.apply_admin_grants(now));
         let _ = guard(|| client.run_post_send(now, &mut rand_core::OsRng));
@@ -2224,6 +2231,13 @@ impl Messenger {
         // Discovery — вне замка ядра: сообщение, которое человек сейчас
         // отправляет, не ждёт за сетевыми запросами квитанций.
         let now = Timestamp::from_millis(now_millis);
+        // Сначала — отложенное приёмом: имя нового собеседника, без
+        // которого квитанцию ему не отправить. Его discovery квитанция
+        // берёт из кеша, второго круга нет.
+        if let Ok(client) = self.client_background() {
+            let _yield = gasapp_core::client::YieldAllowed::start();
+            let _ = guard(|| client.run_after_receive(now));
+        }
         if let Ok(peers) = self.client.delivery_receipt_peers() {
             for peer in peers {
                 let _ = guard(|| self.client.warm_receipt_discovery(&peer, now));

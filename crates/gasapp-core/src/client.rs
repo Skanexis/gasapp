@@ -367,6 +367,8 @@ pub struct Client<T: Transport> {
     /// отпускают замок ядра (окно обслуживания), и вторая, начатая в это
     /// время, не пишет ту же цепочку наперегонки, а берёт сохранённую.
     kt_syncing: Mutex<()>,
+    /// Сетевое, отложенное при приёме ([`Client::run_after_receive`]).
+    after_receive: Mutex<Vec<AfterReceive>>,
     /// Идёт проверка своего имени в журнале (`kt_check_self`).
     kt_self_checking: Mutex<()>,
     /// Подтверждения приёма, отложенные до показа сообщений
@@ -451,6 +453,7 @@ impl<T: Transport> Client<T> {
             prefetching: Mutex::new(HashMap::new()),
             prefetch_done: std::sync::Condvar::new(),
             kt_syncing: Mutex::new(()),
+            after_receive: Mutex::new(Vec::new()),
             kt_self_checking: Mutex::new(()),
             deferred_acks: Mutex::new(Vec::new()),
             post_send: Mutex::new(Vec::new()),
@@ -1832,7 +1835,55 @@ impl<T: Transport> Client<T> {
         let envelopes = self
             .api
             .fetch_envelopes(device_id, &DeviceSigner::new(&identity, now))?;
-        self.process(device_id, envelopes, now, defer_acks)
+        let accepted = self.process(device_id, envelopes, now, defer_acks)?;
+        self.run_after_receive(now)?;
+        Ok(accepted)
+    }
+
+    /// Отложить сетевое дело приёма до [`Client::run_after_receive`].
+    fn defer_after_receive(&self, work: AfterReceive) {
+        if let Ok(mut pending) = self.after_receive.lock() {
+            if pending.len() < MAX_AFTER_RECEIVE {
+                pending.push(work);
+            }
+        }
+    }
+
+    /// Сетевое, отложенное при приёме: сверка имени, которым назвался
+    /// собеседник, с discovery и сверка его вершины журнала ключей с
+    /// догнанной своей. Платформа зовёт сразу после обработки входящих,
+    /// фоновым замком ([`Client::process_incoming`] держит приоритетный):
+    /// сообщения уже на экране, отправка человека не ждёт этих кругов
+    /// через Tor. Запросы идут в окне обслуживания.
+    ///
+    /// 🔐 Проверки те же, меняется только момент. Процесс убит раньше —
+    /// имя примется со следующим сообщением, несущим ключ доступа, а
+    /// вершину собеседник пришлёт снова (раз в сутки).
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Storage`] — сбой базы; сетевые сбои не ошибка.
+    pub fn run_after_receive(&self, now: Timestamp) -> Result<()> {
+        let pending = std::mem::take(
+            &mut *self
+                .after_receive
+                .lock()
+                .map_err(|_| GasAppError::Storage)?,
+        );
+        let _window = yielding::maintenance_window();
+        for work in pending {
+            match work {
+                AfterReceive::ClaimedName {
+                    peer,
+                    name,
+                    chat_id,
+                } => self.accept_claimed_username(&peer, &name, &chat_id, now)?,
+                AfterReceive::PeerHead { epoch, head } => {
+                    self.kt_compare_peer_head(epoch, &head, now)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Обрабатывает конверты пачками по [`RECEIVE_BATCH`] — каждая одной
@@ -2322,9 +2373,17 @@ impl<T: Transport> Client<T> {
                         self.storage
                             .save_contact_access_key(&peer_account(&peer), &key, now)?;
 
-                        // Имя, которым собеседнику можно ответить.
+                        // Имя, которым собеседнику можно ответить. Сверка
+                        // с discovery — сеть, и она идёт после приёма
+                        // (`run_after_receive`): приём держит замок ядра
+                        // раньше отправки, и круг через Tor здесь задержал
+                        // бы всё, что человек пишет в это время.
                         if let Some(name) = sender_username {
-                            self.accept_claimed_username(&peer, &name, &chat_id, now)?;
+                            self.defer_after_receive(AfterReceive::ClaimedName {
+                                peer,
+                                name,
+                                chat_id,
+                            });
                         }
                     }
                 }
@@ -2339,7 +2398,12 @@ impl<T: Transport> Client<T> {
                 Content::KtHead { epoch, head } => {
                     // 🔐 Своя вершина той же эпохи обязана совпасть:
                     // иначе сервер показывает одному из двоих свою ветку.
-                    self.kt_compare_peer_head(epoch, &head, now)?;
+                    // Нужна синхронизация журнала (сеть) — после приёма.
+                    if self.kt_peer_head_needs_sync(epoch, now)? {
+                        self.defer_after_receive(AfterReceive::PeerHead { epoch, head });
+                    } else {
+                        self.kt_compare_peer_head(epoch, &head, now)?;
+                    }
                 }
 
                 // Назначение администратором канала — применится после
@@ -3660,7 +3724,9 @@ impl<T: Transport> Client<T> {
         };
         let name = name.as_str();
 
-        let Ok(found) = self.api.discover(name) else {
+        // Через кеш: квитанция этому собеседнику, которая уходит следом,
+        // возьмёт тот же ответ, а не спросит сервер второй раз.
+        let Ok(found) = self.discover_for_send(name, now) else {
             return Ok(());
         };
 
@@ -4974,6 +5040,22 @@ const fn is_bidi_control(c: char) -> bool {
         '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
     )
 }
+
+/// Сетевое дело приёма, отложенное до [`Client::run_after_receive`].
+enum AfterReceive {
+    /// Имя, которым назвался собеседник, — сверить с discovery.
+    ClaimedName {
+        peer: PublicKeyBytes,
+        name: String,
+        chat_id: ChatId,
+    },
+    /// Вершина журнала собеседника — сверить, догнав свою цепочку.
+    PeerHead { epoch: u64, head: [u8; 32] },
+}
+
+/// Больше отложенных дел за приём не копится: каждое — круг через Tor, а
+/// их число задают собеседники.
+const MAX_AFTER_RECEIVE: usize = 64;
 
 fn peer_account(identity: &PublicKeyBytes) -> AccountId {
     let mut bytes = [0u8; 16];

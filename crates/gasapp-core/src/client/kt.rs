@@ -505,18 +505,7 @@ impl<T: Transport> Client<T> {
         let mut mine = self.storage.kt_head_exact(epoch)?;
 
         // Эпохи ещё нет — догнать цепочку (если она новее нашей).
-        //
-        // 🔐 Только для эпох не из будущего: вершину выбирает собеседник,
-        // и эпоха «через год» в каждом сообщении заставляла бы клиент
-        // ходить в сеть по чужой команде.
-        let now_epoch = kt::epoch_at(now.as_millis());
-        if mine.is_none()
-            && epoch <= now_epoch.saturating_add(1)
-            && self
-                .storage
-                .kt_latest_head()?
-                .is_none_or(|(latest, _, _)| latest < epoch)
-        {
+        if mine.is_none() && self.kt_peer_head_needs_sync(epoch, now)? {
             let _ = self.kt_sync(now);
             mine = self.storage.kt_head_exact(epoch)?;
         }
@@ -532,6 +521,24 @@ impl<T: Transport> Client<T> {
         }
 
         Ok(())
+    }
+
+    /// Нужна ли для сверки вершины собеседника синхронизация журнала —
+    /// сеть. Без неё [`Client::kt_compare_peer_head`] сети не касается.
+    ///
+    /// 🔐 Только для эпох не из будущего: вершину выбирает собеседник,
+    /// и эпоха «через год» в каждом сообщении заставляла бы клиент
+    /// ходить в сеть по чужой команде.
+    pub(super) fn kt_peer_head_needs_sync(&self, epoch: u64, now: Timestamp) -> Result<bool> {
+        if self.storage.kt_head_exact(epoch)?.is_some() {
+            return Ok(false);
+        }
+        let now_epoch = kt::epoch_at(now.as_millis());
+        Ok(epoch <= now_epoch.saturating_add(1)
+            && self
+                .storage
+                .kt_latest_head()?
+                .is_none_or(|(latest, _, _)| latest < epoch))
     }
 
     /// Начинает проверку своего имени с текущей эпохи — после

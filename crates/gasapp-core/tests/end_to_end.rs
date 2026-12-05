@@ -6719,6 +6719,49 @@ fn a_safety_number_without_the_pq_half_is_fetched_and_survives_a_refusal() {
     assert_eq!(alice.safety_number(&bob).expect("без сети"), fetched);
 }
 
+/// Обработка входящих (приоритетный замок ядра) в сеть не ходит: имя,
+/// которым назвался новый собеседник, сверяется с discovery после неё
+/// (`run_after_receive`). Прежде круг через Tor шёл посреди приёма, и
+/// написанное в это время ждало его.
+#[test]
+fn processing_leaves_the_name_check_for_after_receive() {
+    let server = FakeServer::new();
+    let dir = tempfile::tempdir().expect("временный каталог");
+    let (alice, bob) = unconfirmed_pair(&server, &dir);
+    let contact = bob.discover_contact("alice", now()).expect("Алиса");
+    bob.set_contact_verified(&contact.account_id, true, now())
+        .expect("сверена");
+    bob.send_message("alice", "привет", now(), &mut OsRng)
+        .expect("первое");
+
+    let device = alice.own_device_id().expect("устройство").expect("есть");
+    let envelopes = alice.fetch_incoming(&device, now()).expect("очередь");
+    let before = server.discovery_count();
+    alice
+        .process_incoming(&device, envelopes, now())
+        .expect("приём");
+    assert_eq!(server.discovery_count(), before, "приём без сети");
+    assert!(
+        !alice
+            .contacts()
+            .expect("контакты")
+            .iter()
+            .any(|known| known.username.as_deref() == Some("bob")),
+        "имя ещё не сверено"
+    );
+
+    alice.run_after_receive(now()).expect("после приёма");
+    assert_eq!(server.discovery_count(), before + 1, "одна сверка");
+    assert!(
+        alice
+            .contacts()
+            .expect("контакты")
+            .iter()
+            .any(|known| known.username.as_deref() == Some("bob")),
+        "имя принято"
+    );
+}
+
 /// Ключ ML-KEM sealed sender, опубликованный на сервере, в hex.
 fn published_sealed_kem(server: &FakeServer, username: &str) -> String {
     gasapp_net::client::ApiClient::new(server.clone())
