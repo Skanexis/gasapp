@@ -7,7 +7,7 @@
       "ink-navy": {
         "role": "neutral",
         "displayName": "Ink Navy",
-        "canonical": "#0E1238",
+        "canonical": "#0A0D1C",
         "oklch": "oklch(20.4% 0.040 267)",
         "tonalRamp": [
           "#050A1C",
@@ -23,7 +23,7 @@
       "ink-navy-raised": {
         "role": "neutral",
         "displayName": "Raised Navy",
-        "canonical": "#141A4A",
+        "canonical": "#121733",
         "oklch": "oklch(23.6% 0.046 268)",
         "tonalRamp": [
           "#04091E",
@@ -39,7 +39,7 @@
       "ink-navy-card": {
         "role": "neutral",
         "displayName": "Card Navy",
-        "canonical": "#1B2259",
+        "canonical": "#1C2346",
         "oklch": "oklch(26.9% 0.057 269)",
         "tonalRamp": [
           "#040823",
@@ -55,7 +55,7 @@
       "ink-navy-hover": {
         "role": "neutral",
         "displayName": "Hover Navy",
-        "canonical": "#252E70",
+        "canonical": "#2A3363",
         "oklch": "oklch(31.4% 0.065 269)",
         "tonalRamp": [
           "#030726",
@@ -71,7 +71,7 @@
       "hairline": {
         "role": "neutral",
         "displayName": "Hairline",
-        "canonical": "#343E85",
+        "canonical": "#384276",
         "oklch": "oklch(35.4% 0.062 268)",
         "tonalRamp": [
           "#030725",
@@ -483,14 +483,14 @@
       "refersTo": "button-secondary",
       "description": "Second action beside the primary.",
       "html": "<button class=\"ds-btn-secondary\">Restore from backup</button>",
-      "css": ".ds-btn-secondary{background:#1B2259;color:#F5F6FF;height:48px;padding:0 24px;border:none;border-radius:14px;font:600 15px/16px Inter,sans-serif;transition:background .15s}.ds-btn-secondary:hover,.ds-btn-secondary:focus-visible{background:#252E70;outline:none}"
+      "css": ".ds-btn-secondary{background:#1C2346;color:#F5F6FF;height:48px;padding:0 24px;border:none;border-radius:14px;font:600 15px/16px Inter,sans-serif;transition:background .15s}.ds-btn-secondary:hover,.ds-btn-secondary:focus-visible{background:#2A3363;outline:none}"
     },
     {
       "name": "Outline Button",
       "kind": "button",
       "description": "Action equal in weight to a refusal.",
       "html": "<button class=\"ds-btn-outline\">Not now</button>",
-      "css": ".ds-btn-outline{background:transparent;color:#F5F6FF;height:48px;padding:0 24px;border:1px solid #343E85;border-radius:14px;font:600 15px/16px Inter,sans-serif}.ds-btn-outline:hover,.ds-btn-outline:focus-visible{background:#141A4A;outline:none}"
+      "css": ".ds-btn-outline{background:transparent;color:#F5F6FF;height:48px;padding:0 24px;border:1px solid #384276;border-radius:14px;font:600 15px/16px Inter,sans-serif}.ds-btn-outline:hover,.ds-btn-outline:focus-visible{background:#121733;outline:none}"
     },
     {
       "name": "Text Field",
@@ -498,7 +498,7 @@
       "refersTo": "input",
       "description": "Card-navy field; periwinkle stroke and dim halo on focus.",
       "html": "<input class=\"ds-input\" placeholder=\"@username\">",
-      "css": ".ds-input{background:#1B2259;color:#F5F6FF;min-height:48px;padding:12px 16px;border:1px solid #343E85;border-radius:12px;font:400 15px/22px Inter,sans-serif;width:260px}.ds-input::placeholder{color:#A3ABDD}.ds-input:focus{outline:none;border-color:#FFCB2E;box-shadow:0 0 0 4px rgba(255,203,46,.14)}"
+      "css": ".ds-input{background:#1C2346;color:#F5F6FF;min-height:48px;padding:12px 16px;border:1px solid #384276;border-radius:12px;font:400 15px/22px Inter,sans-serif;width:260px}.ds-input::placeholder{color:#A3ABDD}.ds-input:focus{outline:none;border-color:#FFCB2E;box-shadow:0 0 0 4px rgba(255,203,46,.14)}"
     },
     {
       "name": "Bottom Navigation",
@@ -506,7 +506,7 @@
       "refersTo": "nav-tab-selected",
       "description": "Selected tab periwinkle on a dim pill; Calls tab hidden.",
       "html": "<nav class=\"ds-nav\"><a class=\"on\" href=\"#\">Chats</a><a href=\"#\">Contacts</a><a href=\"#\">Settings</a></nav>",
-      "css": ".ds-nav{display:flex;gap:8px;background:#0E1238;padding:8px;font:600 12px/16px Inter,sans-serif}.ds-nav a{display:flex;flex-direction:column;align-items:center;color:#A3ABDD;text-decoration:none;padding:4px 16px;border-radius:15px}.ds-nav a.on{color:#FFCB2E;background:rgba(255,203,46,.14)}.ds-nav a:hover,.ds-nav a:focus-visible{color:#F5F6FF;outline:none}"
+      "css": ".ds-nav{display:flex;gap:8px;background:#0A0D1C;padding:8px;font:600 12px/16px Inter,sans-serif}.ds-nav a{display:flex;flex-direction:column;align-items:center;color:#A3ABDD;text-decoration:none;padding:4px 16px;border-radius:15px}.ds-nav a.on{color:#FFCB2E;background:rgba(255,203,46,.14)}.ds-nav a:hover,.ds-nav a:focus-visible{color:#F5F6FF;outline:none}"
     },
     {
       "name": "Status Pills",
@@ -522,7 +522,7 @@
       "refersTo": "card",
       "description": "Tonal step plus hairline; no shadow.",
       "html": "<div class=\"ds-card\"><h4>Safety number</h4><p>Compare it with your contact in person.</p></div>",
-      "css": ".ds-card{background:#1B2259;border:1px solid #343E85;border-radius:16px;padding:16px;color:#F5F6FF;font:400 15px/22px Inter,sans-serif;width:280px}.ds-card h4{margin:0 0 4px;font:600 17px/24px Inter,sans-serif}.ds-card p{margin:0;color:#C2C8F0;font-size:13px;line-height:18px}"
+      "css": ".ds-card{background:#1C2346;border:1px solid #384276;border-radius:16px;padding:16px;color:#F5F6FF;font:400 15px/22px Inter,sans-serif;width:280px}.ds-card h4{margin:0 0 4px;font:600 17px/24px Inter,sans-serif}.ds-card p{margin:0;color:#C2C8F0;font-size:13px;line-height:18px}"
     },
     {
       "name": "Message Bubbles",
@@ -530,14 +530,14 @@
       "refersTo": "bubble-outgoing",
       "description": "Ink on paper: outgoing periwinkle with dark text; incoming card navy.",
       "html": "<div class=\"ds-chat\"><div class=\"ds-in\">Are you on Tor now?</div><div class=\"ds-out\">Yes, through a bridge.<small>12:41</small></div></div>",
-      "css": ".ds-chat{display:flex;flex-direction:column;gap:8px;width:300px;font:400 15px/22px Inter,sans-serif}.ds-in{align-self:flex-start;max-width:280px;background:#1B2259;color:#F5F6FF;padding:8px 12px;border-radius:16px 16px 16px 6px}.ds-out{align-self:flex-end;max-width:280px;background:#FFCB2E;color:#2B1600;padding:8px 12px;border-radius:16px 16px 6px 16px}.ds-out small{display:block;text-align:right;color:rgba(43,22,0,.75);font-size:12px}"
+      "css": ".ds-chat{display:flex;flex-direction:column;gap:8px;width:300px;font:400 15px/22px Inter,sans-serif}.ds-in{align-self:flex-start;max-width:280px;background:#1C2346;color:#F5F6FF;padding:8px 12px;border-radius:16px 16px 16px 6px}.ds-out{align-self:flex-end;max-width:280px;background:#FFCB2E;color:#2B1600;padding:8px 12px;border-radius:16px 16px 6px 16px}.ds-out small{display:block;text-align:right;color:rgba(43,22,0,.75);font-size:12px}"
     },
     {
       "name": "Connection Strip",
       "kind": "custom",
       "description": "Always says the route: connecting (periwinkle) or direct (amber rule).",
       "html": "<div class=\"ds-strip\">Connecting through Tor<i></i></div><br><div class=\"ds-strip direct\">Direct connection, not through Tor<i></i></div>",
-      "css": ".ds-strip{width:300px;background:rgba(255,203,46,.14);color:#FFCB2E;font:400 13px/18px Inter,sans-serif;padding:8px 16px 0}.ds-strip i{display:block;height:2px;margin:8px 0 0 -16px;background:#FFCB2E;width:40%}.ds-strip.direct{background:#141A4A;color:#FF9A4D}.ds-strip.direct i{width:calc(100% + 32px);background:#FF9A4D}"
+      "css": ".ds-strip{width:300px;background:rgba(255,203,46,.14);color:#FFCB2E;font:400 13px/18px Inter,sans-serif;padding:8px 16px 0}.ds-strip i{display:block;height:2px;margin:8px 0 0 -16px;background:#FFCB2E;width:40%}.ds-strip.direct{background:#121733;color:#FF9A4D}.ds-strip.direct i{width:calc(100% + 32px);background:#FF9A4D}"
     },
     {
       "name": "Guilloche Seal",
@@ -571,7 +571,7 @@
       },
       {
         "name": "The Navy Not Black Rule",
-        "body": "The ground is ink-navy (#0E1238) in tonal steps. Pure black appears only as the camera scrim on the QR scanner.",
+        "body": "The ground is ink-navy (#0A0D1C) in tonal steps. Pure black appears only as the camera scrim on the QR scanner.",
         "section": "colors"
       },
       {
@@ -607,7 +607,7 @@
     ],
     "dos": [
       "**Do** use Periwinkle Ink (#FFCB2E) as the only action color, with On-Ink Navy (#2B1600) text on it.",
-      "**Do** raise surfaces by navy tonal steps plus a 1dp Hairline (#343E85) stroke.",
+      "**Do** raise surfaces by navy tonal steps plus a 1dp Hairline (#384276) stroke.",
       "**Do** reference spacing, radius and type by token name; keep layouts free of raw numbers.",
       "**Do** keep touch targets at 48dp or larger and all type in sp.",
       "**Do** set safety numbers, keys and recovery keys in monospace.",
@@ -617,7 +617,7 @@
     ],
     "donts": [
       "**Don't** use a \"hacker\" look: no terminal green, neon cyan on black, glitch, matrix or skull imagery.",
-      "**Don't** use pure black as a surface; the ground is Ink Navy (#0E1238).",
+      "**Don't** use pure black as a surface; the ground is Ink Navy (#0A0D1C).",
       "**Don't** use green, amber or red for anything but their security meaning, and don't add them to avatar inks.",
       "**Don't** place the guilloche seal outside lock, onboarding welcome, empty chat list and security center.",
       "**Don't** add shadows or glows for elevation.",

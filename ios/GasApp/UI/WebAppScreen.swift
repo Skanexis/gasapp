@@ -225,7 +225,7 @@ struct WebAppView: UIViewRepresentable {
         view.navigationDelegate = context.coordinator
         view.uiDelegate = context.coordinator
         view.isOpaque = false
-        view.backgroundColor = UIColor(red: 0x0E / 255, green: 0x12 / 255, blue: 0x38 / 255, alpha: 1)
+        view.backgroundColor = UIColor(GasAppColor.bgBase)
         view.scrollView.contentInsetAdjustmentBehavior = .automatic
         // Отладка страницы через Safari — только в отладочной сборке.
         #if DEBUG
@@ -287,7 +287,7 @@ struct WebAppView: UIViewRepresentable {
             colorScheme: 'dark',
             isExpanded: true,
             themeParams: Object.freeze({
-              bg_color: '#0e1238', secondary_bg_color: '#141a4a', section_bg_color: '#1b2259',
+              bg_color: '#0a0d1c', secondary_bg_color: '#121733', section_bg_color: '#1c2346',
               text_color: '#f5f6ff', hint_color: '#a3abdd', link_color: '#ffcb2e',
               button_color: '#ffcb2e', button_text_color: '#2b1600', destructive_text_color: '#ff7a85'
             }),

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!--
+  Запись канала: лист на ступень светлее фона, кромка — тонкий свет,
+  а не линия: прежняя рамка цвета линии делала ленту похожей на
+  таблицу (2026-12-05).
+-->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="@color/bg_card" />
+    <stroke android:width="1dp" android:color="#0FFFFFFF" />
+    <corners android:radius="20dp" />
+</shape>

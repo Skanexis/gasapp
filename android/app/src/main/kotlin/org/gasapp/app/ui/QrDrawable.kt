@@ -90,7 +90,7 @@ object QrDrawable {
     /** Тихая зона по краям кода, в модулях. */
     private const val QUIET_ZONE = 4
 
-    /** Ночное небо GasApp — `#0E1238`. */
+    /** Ночное небо GasApp — `#0A0D1C`. */
     private val INK = Color.rgb(0x0E, 0x12, 0x38)
 
     /** Коричневый контур логотипа — `#8A3414`. */

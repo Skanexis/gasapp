@@ -611,7 +611,7 @@ struct TorChoiceCard: View {
             .background(
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .fill(isOn
-                          ? AnyShapeStyle(LinearGradient(colors: [Color(hex: 0x22105C), Color(hex: 0x1B2259)],
+                          ? AnyShapeStyle(LinearGradient(colors: [Color(hex: 0x22105C), GasAppColor.bgCard],
                                                          startPoint: .topLeading, endPoint: .bottomTrailing))
                           : AnyShapeStyle(GasAppColor.bgCard))
             )

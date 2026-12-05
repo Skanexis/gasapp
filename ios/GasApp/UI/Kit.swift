@@ -57,7 +57,9 @@ struct GoldButtonStyle: ButtonStyle {
     }
 }
 
-/// Второстепенная кнопка: контур.
+/// Второстепенная кнопка: заливка ступени «кнопки и поля», светлая кромка
+/// сверху. Прежде — прозрачный контур, и на ночном фоне кнопка
+/// сливалась с ним: было не понять, что это кнопка.
 struct OutlineButton: View {
     let title: String
     var tone: Color = GasAppColor.textPrimary
@@ -70,13 +72,31 @@ struct OutlineButton: View {
                 .font(GasFont.sign(16))
                 .foregroundStyle(tone)
                 .frame(maxWidth: .infinity, minHeight: 48)
-                .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .stroke(GasAppColor.line, lineWidth: 1.5)
-                )
         }
+        .buttonStyle(ControlButtonStyle())
         .disabled(!isEnabled)
         .opacity(isEnabled ? 1 : 0.5)
+    }
+}
+
+/// Поверхность второстепенной кнопки — светлее карточки на ступень, так
+/// что кнопка читается и на фоне, и внутри карточки. Нажатие светлеет и
+/// чуть сжимает; кромка — тонкий свет сверху, без тени.
+struct ControlButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        let pressed = configuration.isPressed
+        let shape = RoundedRectangle(cornerRadius: GasRadius.button, style: .continuous)
+        return configuration.label
+            .background(shape.fill(pressed ? GasAppColor.line : GasAppColor.bgHover))
+            .overlay(
+                shape.strokeBorder(
+                    LinearGradient(colors: [Color.white.opacity(0.14), Color.white.opacity(0.03)],
+                                   startPoint: .top, endPoint: .bottom),
+                    lineWidth: 1
+                )
+            )
+            .scaleEffect(pressed ? 0.98 : 1)
+            .animation(.easeOut(duration: 0.12), value: pressed)
     }
 }
 
@@ -93,7 +113,7 @@ struct Card<Content: View>: View {
             )
             .overlay(
                 RoundedRectangle(cornerRadius: GasRadius.card, style: .continuous)
-                    .strokeBorder(GasAppColor.line, lineWidth: 1)
+                    .strokeBorder(Color.white.opacity(0.06), lineWidth: 1)
             )
     }
 }

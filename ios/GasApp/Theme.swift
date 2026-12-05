@@ -13,11 +13,15 @@ enum GasAppColor {
 
     // MARK: - Поверхности
 
-    static let bgBase = Color(hex: 0x0E1238)
-    static let bgRaised = Color(hex: 0x141A4A)
-    static let bgCard = Color(hex: 0x1B2259)
-    static let bgHover = Color(hex: 0x252E70)
-    static let line = Color(hex: 0x343E85)
+    // Три ступени, каждая светлее прежней примерно в 1,27 раза: фон —
+    // карточки и пузыри — кнопки, поля, чипы. Прежде ступени были ближе,
+    // а фон насыщенно-фиолетовым, и второстепенные кнопки сливались с ним
+    // («фоны нормально разделить кнопок и главного фона», 2026-12-05).
+    static let bgBase = Color(hex: 0x0A0D1C)
+    static let bgRaised = Color(hex: 0x121733)
+    static let bgCard = Color(hex: 0x1C2346)
+    static let bgHover = Color(hex: 0x2A3363)
+    static let line = Color(hex: 0x384276)
 
     // MARK: - Текст
 

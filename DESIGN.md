@@ -2,11 +2,11 @@
 name: GasApp
 description: Encrypted messenger staged as a night camp - indigo starry ground, one gold action colour with a chunky bottom edge, a code-drawn pine clearing and a sign-painted wordmark on the entry surfaces only.
 colors:
-  night-indigo: "#0E1238"
-  night-raised: "#141A4A"
-  night-card: "#1B2259"
-  night-hover: "#252E70"
-  hairline: "#343E85"
+  night-indigo: "#0A0D1C"
+  night-raised: "#121733"
+  night-card: "#1C2346"
+  night-hover: "#2A3363"
+  hairline: "#384276"
   star-white: "#F5F6FF"
   text-secondary: "#C2C8F0"
   text-muted: "#A3ABDD"
@@ -211,11 +211,13 @@ The logo, the welcome sky and the app icon arrived on 2026-11-07 (`design/brand/
 A night-sky palette: blue-violet indigo ground, one gold, three semantic status colours and a sky blue for neutral information. UI tokens are generated from `design/secure-messenger-ui-kit.html` into `design/gasapp.tokens.json` and mirrored in `res/values/colors.xml` (enforced by `DesignTokensTest`). Scene paints live in `NightSceneView` and wordmark paints in `WordmarkView`: they are illustration colours, not interface tokens.
 
 ### Primary
-- **Camp Gold** (#FFCB2E): the single action colour. Primary buttons, the send button, floating buttons, filled PIN dots, focused-field strokes, cursor, selected tab, the seal's inked rings. 9.7:1 or better on every surface.
+- **Camp Gold** (#FFCB2E): the single action colour. Primary buttons, the send button, floating buttons, filled PIN dots, focused-field strokes, cursor, selected tab, the seal's inked rings. 7.9:1 or better on every surface.
 - **Gold Hover / Pressed** (#FFDA66 / #F0A800): hover-focus and pressed faces of gold surfaces only.
 - **On-Gold Brown** (#2B1600): text and icons on gold. 11.4:1 on Camp Gold, 8.5:1 on the pressed face.
 - **Gold Edge** (#B86A00) and **Deep Edge** (#7A2E00): the bottom lip of chunky controls. Not in the token file: they belong to one component, not to the palette.
 - **Gold Dim / Line** (14% / 40% alpha): tinted backplates (selected tab pill, connecting strip, focus halo) and the focused composer stroke.
+
+**The Three Steps Rule** (2026-12-05, owner: "фоны нормально разделить кнопок и главного фона"). Ground, then cards and bubbles, then controls: each step about 1.27× the luminance of the one below. Before, the ground was a saturated violet-indigo and secondary buttons were transparent outlines or card-coloured, so they melted into whatever they sat on. Secondary controls are filled with Control Indigo and edged with a faint top light (white 6–14%), never a bare outline. Cards and posts are edged with white at 6%, not the Hairline, so a feed does not read as a table.
 
 ### Secondary
 - **Own Bubble Indigo** (#3A45B8): the fill of the person's own outgoing messages, with Star White text (7.2:1) and #D5DAFF meta (5.6:1). Brighter than every surface so the side of the conversation reads without a label, and deliberately not gold.
@@ -223,19 +225,19 @@ A night-sky palette: blue-violet indigo ground, one gold, three semantic status 
 ### Tertiary (status)
 - **Verified Green** (#4ADE94): "verified / passed" only.
 - **Caution Orange** (#FF9A4D): "needs attention" and direct (non-Tor) connection. Moved from amber to orange so it can never be read as the gold action colour.
-- **Alarm Red** (#FF7A85): errors, wrong PIN, destructive actions. At least 4.9:1 on every surface.
+- **Alarm Red** (#FF7A85): errors, wrong PIN, destructive actions. At least 4.8:1 on every surface.
 - **Info Sky** (#7FB8FF): neutral information. It was the accent in the previous world; it is now its own colour.
 - Each status colour has a 13% dim variant used only as the backplate of its own pill or notice.
 
 ### Neutral
-- **Night Indigo** (#0E1238): window, app bar, status and navigation bars.
-- **Raised Indigo** (#141A4A): sheets, panels, bottom navigation, channel header and composer row.
-- **Card Indigo** (#1B2259): cards, grouped lists, inputs, incoming bubbles, channel posts, secondary buttons, dialogs.
-- **Hover Indigo** (#252E70): ripples, keypad press halos, the seal track.
-- **Hairline** (#343E85): 1dp strokes on cards, inputs, sheets and dividers; empty PIN dots.
+- **Night Indigo** (#0A0D1C): window, app bar, status and navigation bars.
+- **Raised Indigo** (#121733): sheets, panels, bottom navigation, channel header and composer row.
+- **Card Indigo** (#1C2346): cards, grouped lists, inputs, incoming bubbles, channel posts, dialogs.
+- **Control Indigo** (#2A3363, token `hover`): secondary and outline buttons, filter chips, reaction chips, ripples, keypad press halos, the seal track. One step above Card Indigo, so a control reads both on the ground and inside a card.
+- **Hairline** (#384276): 1dp strokes on cards, inputs, sheets and dividers; empty PIN dots.
 - **Star White** (#F5F6FF): primary text.
-- **Secondary Text** (#C2C8F0): subtitles, previews, captions. At least 7.5:1 on every surface.
-- **Muted Text** (#A3ABDD): time stamps, hints, group headers. At least 5.5:1 even on Hover Indigo.
+- **Secondary Text** (#C2C8F0): subtitles, previews, captions. At least 7.3:1 on every surface.
+- **Muted Text** (#A3ABDD): time stamps, hints, group headers. At least 5.4:1 even on Control Indigo.
 - **Disabled Text** (#6670AD): disabled controls only; never for readable text.
 
 ### Scene paints (illustration, not tokens)
@@ -308,7 +310,7 @@ Gently rounded, tiered by role: chips 10dp, inputs 12dp, buttons and notices 14d
 
 ### Buttons
 - **Primary:** Camp Gold face, Gold Edge lip, On-Gold Brown label in Rubik 700. Heights 40 / 48 / 56dp including the 4dp lip. Hover and focus lighten the face; pressed darkens it and sinks it. Loading keeps the face and shows a spinner in the label colour.
-- **Secondary:** Card Indigo fill, Star White label. **Outline:** transparent with a 1dp Hairline. **Ghost:** gold label, no fill. **Danger / Ok:** status fills, only where the action carries that meaning. All flat, all Rubik 700.
+- **Secondary / Outline:** Control Indigo fill with a faint light edge, Star White label (or a status colour where the action carries that meaning); pressed fills with Hairline. The outline variant kept its name in code but is no longer transparent. **Ghost:** gold label, no fill. **Danger / Ok:** status fills, only where the action carries that meaning. All flat, all Rubik 700.
 - **Floating button:** 52 × 56dp gold with the same lip, 18dp corners; one per screen (new chat, new channel).
 
 ### Night scene (signature)
@@ -353,7 +355,7 @@ A gold capsule with a crown and "Premium" in On-Gold Brown (`.pill`), or a 16pt 
 - New messages rise 14dp and fade in over 240ms.
 
 ### Channel posts
-A full-width Card Indigo sheet with 16dp corners, the text in Body, the author's time under it in Muted caption, right-aligned. A post is not a reply in a conversation, so it is not a bubble and has no tail. The author sees a composer row; a reader sees one line saying that only the author can post.
+A full-width Card Indigo sheet with 20–22dp corners and a white 6% edge. iOS opens with a header — the channel avatar (38pt), the name, and the time with "edited" under it in Muted — then photos inset 4pt from the sheet edge, the text in Body, and a row of reaction chips in Control Indigo with the view count at the end. Android keeps time and views in the bottom row for now. A post is not a reply in a conversation, so it is not a bubble and has no tail. The author sees a composer row; a reader sees one line saying that only the author can post.
 
 ### Onboarding steps
 Three steps under a three-segment progress bar: username and email, PIN, the code from the email. Segments fill gold as steps complete. Restoring from a backup shows one step and hides the bar. The resend control counts down in its own label.

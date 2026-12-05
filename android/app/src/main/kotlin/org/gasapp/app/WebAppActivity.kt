@@ -378,7 +378,7 @@ class WebAppActivity : AppCompatActivity() {
                 colorScheme: 'dark',
                 isExpanded: true,
                 themeParams: Object.freeze({
-                  bg_color: '#0e1238', secondary_bg_color: '#141a4a', section_bg_color: '#1b2259',
+                  bg_color: '#0a0d1c', secondary_bg_color: '#121733', section_bg_color: '#1c2346',
                   text_color: '#f5f6ff', hint_color: '#a3abdd', link_color: '#ffcb2e',
                   button_color: '#ffcb2e', button_text_color: '#2b1600', destructive_text_color: '#ff7a85'
                 }),

@@ -9,11 +9,11 @@
 <resources>
 
     <!-- Поверхности -->
-    <color name="bg_base">#FF0E1238</color>
-    <color name="bg_raised">#FF141A4A</color>
-    <color name="bg_card">#FF1B2259</color>
-    <color name="bg_hover">#FF252E70</color>
-    <color name="line">#FF343E85</color>
+    <color name="bg_base">#FF0A0D1C</color>
+    <color name="bg_raised">#FF121733</color>
+    <color name="bg_card">#FF1C2346</color>
+    <color name="bg_hover">#FF2A3363</color>
+    <color name="line">#FF384276</color>
 
     <!-- Текст: четыре ступени контраста, как в макете -->
     <color name="text_primary">#FFF5F6FF</color>

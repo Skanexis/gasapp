@@ -11,16 +11,16 @@ public enum GasAppTokens {
     // MARK: - Colors
 
     public enum Color {
-        /// `#0E1238`
-        public static let bgBase = SwiftUI.Color(.sRGB, red: 0.0549, green: 0.0706, blue: 0.2196, opacity: 1)
-        /// `#141A4A`
-        public static let bgRaised = SwiftUI.Color(.sRGB, red: 0.0784, green: 0.1020, blue: 0.2902, opacity: 1)
-        /// `#1B2259`
-        public static let bgCard = SwiftUI.Color(.sRGB, red: 0.1059, green: 0.1333, blue: 0.3490, opacity: 1)
-        /// `#252E70`
-        public static let bgHover = SwiftUI.Color(.sRGB, red: 0.1451, green: 0.1804, blue: 0.4392, opacity: 1)
-        /// `#343E85`
-        public static let line = SwiftUI.Color(.sRGB, red: 0.2039, green: 0.2431, blue: 0.5216, opacity: 1)
+        /// `#0A0D1C`
+        public static let bgBase = SwiftUI.Color(.sRGB, red: 0.0392, green: 0.0510, blue: 0.1098, opacity: 1)
+        /// `#121733`
+        public static let bgRaised = SwiftUI.Color(.sRGB, red: 0.0706, green: 0.0902, blue: 0.2000, opacity: 1)
+        /// `#1C2346`
+        public static let bgCard = SwiftUI.Color(.sRGB, red: 0.1098, green: 0.1373, blue: 0.2745, opacity: 1)
+        /// `#2A3363`
+        public static let bgHover = SwiftUI.Color(.sRGB, red: 0.1647, green: 0.2000, blue: 0.3882, opacity: 1)
+        /// `#384276`
+        public static let line = SwiftUI.Color(.sRGB, red: 0.2196, green: 0.2588, blue: 0.4627, opacity: 1)
         /// `#F5F6FF`
         public static let textPrimary = SwiftUI.Color(.sRGB, red: 0.9608, green: 0.9647, blue: 1.0000, opacity: 1)
         /// `#C2C8F0`

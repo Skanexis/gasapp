@@ -97,8 +97,8 @@ struct ChatListScreen: View {
                     }
                     // Разделитель — от текста, а не от края аватара.
                     .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] + 64 }
-                        .listRowBackground(row.pinnedAt > 0 ? GasAppColor.bgRaised.opacity(0.55) : GasAppColor.bgBase)
-                        .listRowSeparatorTint(GasAppColor.line)
+                        .listRowBackground(row.pinnedAt > 0 ? GasAppColor.bgRaised : GasAppColor.bgBase)
+                        .listRowSeparatorTint(GasAppColor.line.opacity(0.55))
                         // Свайп вправо — прочитано и закрепить, влево — звук
                         // и удалить: как в Telegram.
                         .swipeActions(edge: .leading, allowsFullSwipe: true) {
@@ -426,9 +426,10 @@ struct FilterChip: View {
                 }
             }
             .foregroundStyle(selected ? GasAppColor.accentOn : GasAppColor.textSecondary)
-            .padding(.horizontal, 14).padding(.vertical, 8)
-            .background(Capsule().fill(selected ? GasAppColor.accent : GasAppColor.bgRaised))
-            .overlay(Capsule().strokeBorder(selected ? .clear : GasAppColor.line.opacity(0.6), lineWidth: 1))
+            .padding(.horizontal, 14)
+            .frame(minHeight: 36)
+            .background(Capsule().fill(selected ? GasAppColor.accent : GasAppColor.bgHover))
+            .overlay(Capsule().strokeBorder(selected ? .clear : Color.white.opacity(0.06), lineWidth: 1))
         }
         .buttonStyle(PressScale())
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -449,7 +450,8 @@ struct ChatRowView: View {
                 }
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    Text(row.name).font(GasFont.text(17, .bold)).foregroundStyle(GasAppColor.textPrimary)
+                    Text(row.name).font(GasFont.text(16, .semibold)).foregroundStyle(GasAppColor.textPrimary)
+                        .lineLimit(1)
                     if row.muted {
                         Image(systemName: "bell.slash.fill").font(.system(size: 11)).foregroundStyle(GasAppColor.textTertiary)
                             .accessibilityLabel(L10n.t("Без звука", "Muted", "Silenziato"))

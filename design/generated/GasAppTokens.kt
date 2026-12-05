@@ -14,16 +14,16 @@ import androidx.compose.ui.unit.sp
 object GasAppTokens {
 
     object Colors {
-        /** `#0E1238` */
-        val bgBase = Color(0xFF0E1238)
-        /** `#141A4A` */
-        val bgRaised = Color(0xFF141A4A)
-        /** `#1B2259` */
-        val bgCard = Color(0xFF1B2259)
-        /** `#252E70` */
-        val bgHover = Color(0xFF252E70)
-        /** `#343E85` */
-        val line = Color(0xFF343E85)
+        /** `#0A0D1C` */
+        val bgBase = Color(0xFF0A0D1C)
+        /** `#121733` */
+        val bgRaised = Color(0xFF121733)
+        /** `#1C2346` */
+        val bgCard = Color(0xFF1C2346)
+        /** `#2A3363` */
+        val bgHover = Color(0xFF2A3363)
+        /** `#384276` */
+        val line = Color(0xFF384276)
         /** `#F5F6FF` */
         val textPrimary = Color(0xFFF5F6FF)
         /** `#C2C8F0` */

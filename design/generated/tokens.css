@@ -4,11 +4,11 @@
    Источник правды по дизайну — UI kit (раздел 20 плана).
 */
 :root {
-  --gasapp-bg-base: #0E1238;
-  --gasapp-bg-raised: #141A4A;
-  --gasapp-bg-card: #1B2259;
-  --gasapp-bg-hover: #252E70;
-  --gasapp-line: #343E85;
+  --gasapp-bg-base: #0A0D1C;
+  --gasapp-bg-raised: #121733;
+  --gasapp-bg-card: #1C2346;
+  --gasapp-bg-hover: #2A3363;
+  --gasapp-line: #384276;
   --gasapp-text-primary: #F5F6FF;
   --gasapp-text-secondary: #C2C8F0;
   --gasapp-text-muted: #A3ABDD;

@@ -128,8 +128,8 @@ struct ChannelScreen: View {
                                     }
                                     .foregroundStyle(GasAppColor.accent)
                                     .padding(.horizontal, 16).padding(.vertical, 9)
-                                    .background(Capsule().fill(GasAppColor.bgRaised))
-                                    .overlay(Capsule().strokeBorder(GasAppColor.line.opacity(0.6), lineWidth: 1))
+                                    .background(Capsule().fill(GasAppColor.bgHover))
+                                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.08), lineWidth: 1))
                                 }
                                 .buttonStyle(PressScale())
                                 .disabled(loadingOlder)
@@ -694,62 +694,81 @@ struct ChannelPostView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
-                .padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 10)
+                .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 12)
             if !images.isEmpty {
                 ChannelGallery(channelId: channelId, images: images)
-                    .padding(.horizontal, 6)
-                    .padding(.bottom, post.text.isEmpty ? 4 : 10)
+                    .padding(.horizontal, 4)
+                    .padding(.bottom, post.text.isEmpty ? 4 : 12)
             }
             ForEach(Array(files.enumerated()), id: \.offset) { _, file in
                 ChannelMediaView(channelId: channelId, attachment: file)
-                    .padding(.horizontal, 14).padding(.bottom, 8)
+                    .padding(.horizontal, 16).padding(.bottom, 10)
             }
             if !post.text.isEmpty {
                 Text(LinkText.attributed(post.text, link: GasAppColor.accent))
                     .font(GasFont.text(16))
-                    .lineSpacing(3)
+                    .lineSpacing(4)
                     .foregroundStyle(GasAppColor.textPrimary)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 14)
+                    .padding(.horizontal, 16)
             }
             footer
-                .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 10)
+                .padding(.horizontal, 12).padding(.top, 12).padding(.bottom, 12)
             if picking {
                 picker
-                    .padding(.horizontal, 10).padding(.bottom, 10)
+                    .padding(.horizontal, 10).padding(.bottom, 12)
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
+        // Запись — лист на ступень светлее фона, с тонким светом по
+        // кромке, а не рамкой: прежняя обводка цвета линии делала ленту
+        // похожей на таблицу.
         .background(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
                 .fill(highlighted ? GasAppColor.bgHover : GasAppColor.bgCard)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(highlighted ? GasAppColor.accent.opacity(0.7) : GasAppColor.line.opacity(0.35), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(highlighted ? GasAppColor.accent.opacity(0.7) : Color.white.opacity(0.06), lineWidth: 1)
         )
-        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 22, style: .continuous))
         .animation(.snappy(duration: 0.25), value: picking)
         .animation(.easeOut(duration: 0.3), value: highlighted)
     }
 
+    /// Шапка — как в лентах: аватар, имя, под ним время и отметка правки.
+    /// Время переехало сюда из нижней строки: там оно спорило с реакциями.
     private var header: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 11) {
             if let channel {
-                ChannelAvatar(channel: channel, size: 34)
+                ChannelAvatar(channel: channel, size: 38)
             } else {
-                Avatar(name: title, size: 34)
+                Avatar(name: title, size: 38)
             }
-            Text(channel?.title ?? title)
-                .font(GasFont.text(15, .bold))
-                .foregroundStyle(GasAppColor.textPrimary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(channel?.title ?? title)
+                    .font(GasFont.text(15, .bold))
+                    .foregroundStyle(GasAppColor.textPrimary)
+                    .lineLimit(1)
+                HStack(spacing: 4) {
+                    Text(date.formatted(date: .omitted, time: .shortened))
+                    if post.editedAtMillis != nil {
+                        Text("·")
+                        Text(L10n.t("изменено", "edited", "modificato"))
+                    }
+                }
+                .font(GasFont.text(12, .medium))
+                .foregroundStyle(GasAppColor.textTertiary)
                 .lineLimit(1)
+            }
             Spacer(minLength: 0)
             if pinned {
                 Image(systemName: "pin.fill")
                     .font(.system(size: 12, weight: .semibold))
                     .rotationEffect(.degrees(45))
                     .foregroundStyle(GasAppColor.accent)
+                    .frame(width: 28, height: 28)
+                    .background(Circle().fill(GasAppColor.accentDim))
                     .accessibilityLabel(L10n.t("Закреплено", "Pinned", "Fissato"))
             }
         }
@@ -766,39 +785,34 @@ struct ChannelPostView: View {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             onReact(reaction.emoji)
                         } label: {
-                            HStack(spacing: 4) {
+                            HStack(spacing: 5) {
                                 Text(reaction.emoji).font(.system(size: 15))
                                 Text(Self.compact(reaction.count))
                                     .font(GasFont.text(13, .semibold))
                                     .foregroundStyle(mine ? GasAppColor.accent : GasAppColor.textSecondary)
                                     .contentTransition(.numericText())
                             }
-                            .padding(.horizontal, 9).padding(.vertical, 5)
-                            .background(Capsule().fill(mine ? GasAppColor.accentDim : GasAppColor.bgRaised))
-                            .overlay(Capsule().strokeBorder(mine ? GasAppColor.accent.opacity(0.8) : .clear, lineWidth: 1))
+                            .padding(.horizontal, 10).frame(minHeight: 32)
+                            .background(Capsule().fill(mine ? GasAppColor.accentDim : GasAppColor.bgHover))
+                            .overlay(Capsule().strokeBorder(mine ? GasAppColor.accent.opacity(0.8) : Color.white.opacity(0.05), lineWidth: 1))
                         }
                         .buttonStyle(PressScale())
                     }
                     Button { picking.toggle() } label: {
                         Image(systemName: picking ? "xmark" : "face.smiling")
                             .font(.system(size: picking ? 12 : 16, weight: .semibold))
-                            .foregroundStyle(GasAppColor.textTertiary)
-                            .frame(width: 32, height: 28)
-                            .background(Capsule().fill(GasAppColor.bgRaised))
+                            .foregroundStyle(GasAppColor.textSecondary)
+                            .frame(width: 38, height: 32)
+                            .background(Capsule().fill(GasAppColor.bgHover))
                     }
                     .buttonStyle(PressScale())
                     .accessibilityLabel(L10n.t("Реакция", "React", "Reagisci"))
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 5) {
-                if post.editedAtMillis != nil {
-                    Text(L10n.t("изм.", "edited", "modificato"))
-                }
-                Image(systemName: "eye.fill").font(.system(size: 10))
+            HStack(spacing: 4) {
+                Image(systemName: "eye").font(.system(size: 11, weight: .semibold))
                 Text(Self.compact(post.views))
-                Text("·")
-                Text(date.formatted(date: .omitted, time: .shortened))
             }
             .font(GasFont.text(12, .medium))
             .foregroundStyle(GasAppColor.textTertiary)
@@ -830,7 +844,7 @@ struct ChannelPostView: View {
             }
             .padding(.horizontal, 6).padding(.vertical, 2)
         }
-        .background(Capsule().fill(GasAppColor.bgRaised))
+        .background(Capsule().fill(GasAppColor.bgHover))
     }
 
     /// 1234 → «1,2K»: просмотры не распирают строку.

@@ -3,12 +3,12 @@
   "$description": "Design tokens GasApp. Сгенерировано из design/secure-messenger-ui-kit.html — не редактировать вручную.",
   "color": {
     "bg": {
-      "base": "#0E1238",
-      "raised": "#141A4A",
-      "card": "#1B2259",
-      "hover": "#252E70"
+      "base": "#0A0D1C",
+      "raised": "#121733",
+      "card": "#1C2346",
+      "hover": "#2A3363"
     },
-    "line": "#343E85",
+    "line": "#384276",
     "text": {
       "primary": "#F5F6FF",
       "secondary": "#C2C8F0",

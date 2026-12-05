@@ -200,7 +200,7 @@ class ChannelPostAdapter(
                         gravity = android.view.Gravity.CENTER
                         minHeight = height
                         setPadding(padding, 0, padding, 0)
-                        setBackgroundResource(if (mine) R.drawable.bg_pill_accent else R.drawable.bg_pill_neutral)
+                        setBackgroundResource(if (mine) R.drawable.bg_pill_accent else R.drawable.bg_reaction_chip)
                         setTextColor(context.getColor(if (mine) R.color.accent_base else R.color.text_secondary))
                         contentDescription = context.resources.getQuantityString(
                             if (mine) R.plurals.channel_reaction_mine else R.plurals.channel_reaction_count,
