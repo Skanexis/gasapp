@@ -78,6 +78,8 @@ final class Inbox {
     func start() {
         // Сокет уведомлений — вместе с приёмом: новое приходит сразу.
         NotificationSocket.shared.start()
+        // Замеры скорости — в мониторинг раз в 10 минут (`PerfReports`).
+        PerfReports.shared.start()
         guard loop == nil else { return }
         // Застрявшие «отправляется» (приложение выгрузили посреди отправки)
         // — «не отправлено», с повтором по нажатию.
@@ -124,6 +126,7 @@ final class Inbox {
 
     func stop() {
         NotificationSocket.shared.stop()
+        PerfReports.shared.stop()
         loop?.cancel()
         loop = nil
         fire()

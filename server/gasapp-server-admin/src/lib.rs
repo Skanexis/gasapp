@@ -37,6 +37,7 @@ pub mod insights;
 pub mod moderation;
 pub mod push;
 pub mod queries;
+pub mod speed;
 
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -80,6 +81,7 @@ pub fn router(state: Arc<AdminState>) -> Router {
         .route("/account", get(account_page))
         .route("/journal", get(journal_page))
         .route("/health", get(health_page))
+        .route("/speed", get(speed_page))
         .route("/transparency", get(transparency_page))
         .route("/accounts/:id/delete", post(delete_account))
         .route("/accounts/:id/dismiss", post(dismiss_reports))
@@ -387,6 +389,48 @@ async fn health_page(State(state): State<Arc<AdminState>>, headers: HeaderMap) -
         ))
         .into_response(),
         Err(error) => database_error(&error),
+    }
+}
+
+#[derive(Deserialize)]
+struct SpeedQuery {
+    hours: Option<i32>,
+    app: Option<String>,
+}
+
+/// Замеры скорости приложений (`speed`): по маршруту сети, за период.
+async fn speed_page(
+    State(state): State<Arc<AdminState>>,
+    headers: HeaderMap,
+    Query(query): Query<SpeedQuery>,
+) -> Response {
+    let Some((_, csrf)) = session(&state, &headers) else {
+        return Redirect::to("/login").into_response();
+    };
+    let filter = speed::Filter::parse(query.hours, query.app.as_deref());
+    let found = async {
+        let rows =
+            gasapp_server_db::perf::summary(&state.pool, filter.hours, filter.app.as_deref())
+                .await?;
+        let versions = gasapp_server_db::perf::versions(&state.pool, 720).await?;
+        Ok::<_, gasapp_server_db::repo::RepoError>((rows, versions))
+    }
+    .await;
+    match found {
+        Ok((rows, versions)) => Html(layout(
+            "Speed",
+            &csrf,
+            &speed::html(&rows, &versions, &filter),
+        ))
+        .into_response(),
+        Err(error) => {
+            tracing::error!(%error, "админ-центр: ошибка базы");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Html("<p>Database error. See the control center logs.</p>".to_owned()),
+            )
+                .into_response()
+        }
     }
 }
 
@@ -812,6 +856,7 @@ fn layout(title: &str, csrf: &str, body: &str) -> String {
             &[
                 ("Overview", "/", "layout-dashboard"),
                 ("Health", "/health", "heart-rate-monitor"),
+                ("Speed", "/speed", "activity"),
                 // Beszel (server/deploy/beszel.sh): тем же туннелем, что и
                 // админ-центр, — admin.sh пробрасывает 8090.
                 ("Servers", "http://127.0.0.1:8090/", "server"),

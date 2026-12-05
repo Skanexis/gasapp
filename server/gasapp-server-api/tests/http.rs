@@ -743,6 +743,52 @@ async fn sealed_batch_lands_in_order() {
     assert_eq!(queued_ciphertexts(&state, device, &private).await, texts);
 }
 
+/// Сводка замеров скорости: принимается без подписи, складывается в
+/// гистограмму часа (две сводки — одна строка), чужое в имени этапа —
+/// `400`.
+#[tokio::test]
+async fn perf_reports_add_up_into_the_hour() {
+    let state = require_state!();
+    // Своя версия — чтобы не смешаться с параллельными прогонами.
+    let app = format!("9.{}", std::process::id());
+    let report = |millis: Vec<u32>| {
+        serde_json::json!({
+            "v": 1,
+            "platform": "ios",
+            "app": app,
+            "routes": { "tor": { "send queued → sent": millis } },
+        })
+    };
+
+    let (status, _) = call(&state, "POST", "/v1/perf", Some(report(vec![200, 4_100]))).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = call(&state, "POST", "/v1/perf", Some(report(vec![90]))).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let rows = gasapp_server_db::perf::summary(&state.pool, 1, Some(&app))
+        .await
+        .expect("сводка");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].route, "tor");
+    assert_eq!(rows[0].samples, 3);
+    assert_eq!(rows[0].max_ms, 4_100);
+    assert_eq!(rows[0].buckets[0], 1, "90 мс — первая корзина");
+    assert_eq!(rows[0].buckets[1], 1, "200 мс — вторая");
+    assert_eq!(rows[0].buckets[9], 1, "4,1 с — до 5 с");
+
+    let (status, _) = call(
+        &state,
+        "POST",
+        "/v1/perf",
+        Some(serde_json::json!({
+            "v": 1, "platform": "ios", "app": app,
+            "routes": { "tor": { "net GET /v1/discovery/username/alice": [1] } },
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "имя в этапе принято");
+}
+
 /// Канал следующего уведомления этому устройству; чужие (параллельные
 /// тесты) — мимо.
 async fn next_channel(listener: &mut sqlx::postgres::PgListener, device: Uuid) -> String {

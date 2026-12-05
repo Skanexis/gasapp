@@ -4162,6 +4162,16 @@ impl<T: Transport> Client<T> {
             .count_one_time_prekeys(&device_id, &DeviceSigner::new(&identity, now))
     }
 
+    /// Сводка замеров скорости — на сервер мониторинга, анонимно. Без
+    /// хранилища: только запрос.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Network`] — сбой соединения; иное — сбор выключен.
+    pub fn send_perf_report(&self, report: &gasapp_net::api::PerfReport) -> Result<()> {
+        self.api.send_perf_report(report)
+    }
+
     /// [`Client::maintain_prekeys`] с остатком, уже спрошенным у сервера
     /// ([`Client::one_time_prekeys_on_server`]); `None` — спросить здесь.
     ///

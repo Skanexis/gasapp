@@ -49,6 +49,7 @@ pub mod hub;
 pub mod kt;
 pub mod linking;
 pub mod notify;
+pub mod perf;
 pub mod pow;
 pub mod push;
 pub mod rate_limit;

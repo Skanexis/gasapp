@@ -95,7 +95,7 @@ TOR ВСТРОЕН
 СЕРВЕР ЗНАЕТ МИНИМУМ
 • отправитель запечатан (sealed sender): сервер не знает, кто кому пишет;
 • IP-адреса не записываются;
-• нет аналитики, рекламы и трекеров;
+• нет рекламы, трекеров и чужих SDK аналитики;
 • недоставленное хранится не дольше 30 дней.
 
 ПРОВЕРКА СОБЕСЕДНИКА
@@ -134,7 +134,7 @@ Turn on Tor with one switch and the server does not see your IP address. There i
 THE SERVER KNOWS AS LITTLE AS POSSIBLE
 • the sender is sealed (sealed sender): the server does not know who writes to whom;
 • IP addresses are not logged;
-• no analytics, no ads, no trackers;
+• no ads, no trackers, no third-party analytics;
 • undelivered messages are kept for 30 days at most.
 
 VERIFY WHO YOU TALK TO
@@ -258,7 +258,7 @@ Turn on Tor with one switch and the server does not see your IP address. There i
 THE SERVER KNOWS AS LITTLE AS POSSIBLE
 • the sender is sealed (sealed sender): the server does not know who writes to whom;
 • IP addresses are not logged;
-• no analytics, no ads, no trackers;
+• no ads, no trackers, no third-party analytics;
 • undelivered messages are kept for 30 days at most.
 
 VERIFY WHO YOU TALK TO

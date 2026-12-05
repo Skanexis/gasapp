@@ -9,7 +9,10 @@
     а его HMAC;
   * идентификатор пользователя — имя аккаунта;
   * идентификатор устройства — устройство аккаунта и токен APNs для
-    уведомлений «Новые сообщения» без текста.
+    уведомлений «Новые сообщения» без текста;
+  * данные о производительности — анонимные сводки замеров скорости
+    (длительности этапов сети и приложения, маршрут сети, версия), без
+    аккаунта и устройства: не связаны с человеком (App/PerfReports.swift).
 
   API «требуемых причин» — их вызывают ядро (SQLite, Rust) и сами экраны:
   * время с загрузки — счётчик неверных PIN не обманывается переводом
@@ -63,6 +66,18 @@
 			<key>NSPrivacyCollectedDataTypePurposes</key>
 			<array>
 				<string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSPrivacyCollectedDataType</key>
+			<string>NSPrivacyCollectedDataTypePerformanceData</string>
+			<key>NSPrivacyCollectedDataTypeLinked</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypeTracking</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypePurposes</key>
+			<array>
+				<string>NSPrivacyCollectedDataTypePurposeAnalytics</string>
 			</array>
 		</dict>
 	</array>

@@ -47,6 +47,8 @@ pub struct Purged {
     pub link_boxes: u64,
     /// Улик к жалобам старше 30 дней (миграция 0030).
     pub evidence: u64,
+    /// Почасовых замеров скорости старше 60 дней (миграция 0034).
+    pub perf: u64,
 }
 
 /// Удаляет истёкшее — конверты, вложения, коды, ящики, улики — один раз.
@@ -64,6 +66,7 @@ pub async fn purge_once(pool: &PgPool) -> Result<Purged, RepoError> {
         // следующего ящика и при новой жалобе (аудит 2026-11-28).
         link_boxes: gasapp_server_db::devices::purge_expired_boxes(pool).await?,
         evidence: repo::purge_old_evidence(pool).await?,
+        perf: gasapp_server_db::perf::purge_old(pool).await?,
     })
 }
 

@@ -25,8 +25,6 @@ import org.gasapp.app.core.SecureWindow
 import org.gasapp.app.net.EmbeddedTor
 import org.gasapp.app.net.NetworkProxy
 import uniffi.gasapp.FfiProxy
-import uniffi.gasapp.perfReport
-import uniffi.gasapp.perfReset
 import uniffi.gasapp.validateProxy
 import uniffi.gasapp.validateTorBridges
 
@@ -63,10 +61,6 @@ class NetworkActivity : AppCompatActivity() {
 
         findViewById<ImageView>(R.id.network_back).setOnClickListener { finish() }
         findViewById<GasAppButton>(R.id.network_save).setOnClickListener { save() }
-        findViewById<GasAppButton>(R.id.network_perf_reset).setOnClickListener {
-            perfReset()
-            renderPerf()
-        }
 
         group.setOnCheckedChangeListener { _, checkedId -> renderMode(checkedId) }
 
@@ -86,7 +80,6 @@ class NetworkActivity : AppCompatActivity() {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 while (true) {
                     renderTorStatus()
-                    renderPerf()
                     delay(TOR_STATUS_POLL_MS)
                 }
             }
@@ -111,18 +104,6 @@ class NetworkActivity : AppCompatActivity() {
             else -> getString(R.string.tor_status_connecting, status.percent.toInt())
         }
         view.visibility = View.VISIBLE
-    }
-
-    /** Замер скорости: медиана · 90% · максимум, мс; сколько раз; этап. */
-    private fun renderPerf() {
-        val stages = runCatching { perfReport() }.getOrDefault(emptyList())
-        findViewById<TextView>(R.id.network_perf).text = if (stages.isEmpty()) {
-            getString(R.string.perf_empty)
-        } else {
-            stages.take(PERF_ROWS).joinToString("\n") { stage ->
-                "${stage.medianMs} · ${stage.p90Ms} · ${stage.maxMs}  ×${stage.count}  ${stage.name}"
-            }
-        }
     }
 
     private fun load() {
@@ -266,9 +247,6 @@ class NetworkActivity : AppCompatActivity() {
 
         /** Как часто обновлять строку состояния Tor. */
         private const val TOR_STATUS_POLL_MS = 1_000L
-
-        /** Сколько самых долгих этапов показывать. */
-        private const val PERF_ROWS = 40
 
         /**
          * Подпись режима для строки настроек.

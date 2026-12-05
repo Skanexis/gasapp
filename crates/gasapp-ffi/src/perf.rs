@@ -5,22 +5,32 @@
 //! Чинить скорость наугад — значит чинить не то. Здесь копятся
 //! длительности этапов: ожидание замка ядра, удержание его каждой
 //! операцией (по месту в коде), каждый сетевой запрос (по шаблону пути),
-//! discovery, серия отправки, приём. Экран «Скорость» в настройках
-//! показывает медиану, 90-й перцентиль и максимум.
+//! discovery, серия отправки, приём. Смотреть их — в админ-центре,
+//! страница «Speed» (экран «Скорость» в приложении убран 2026-12-05).
 //!
 //! 🔐 Только длительности и имена этапов. Ни текста, ни имён
 //! собеседников, ни идентификаторов: путь запроса сводится к словарю
-//! API, всё прочее — `*` ([`path_template`]). Только в памяти: на диск
-//! и в сеть не уходит, при перезапуске пропадает.
+//! API, всё прочее — `*` ([`path_template`]). На диск не пишется.
+//!
+//! # Мониторинг
+//!
+//! Пока скорость доводится (решение владельца, 2026-12-05), замеры уходят
+//! на сервер: раз в несколько минут платформа зовёт
+//! [`Messenger::send_perf_report`], и накопленное с прошлого раза уходит
+//! одной анонимной сводкой ([`gasapp_net::api::PerfReport`]) — по
+//! маршруту сети (Tor, напрямую, свой прокси), чтобы было видно, где
+//! провисает. Ни аккаунта, ни устройства в сводке нет; сервер может сбор
+//! выключить — тогда до перезапуска приложения сводки не уходят.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::panic::Location;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-/// Сколько последних замеров хранить на этап.
-const KEEP: usize = 128;
+use crate::messenger::Messenger;
+use crate::{guard, FfiError};
 
 /// Этапов не больше — защита от разрастания (путь, которого нет в словаре,
 /// всё равно сводится к шаблону, но мало ли).
@@ -30,37 +40,153 @@ const MAX_STAGES: usize = 256;
 /// заслонили бы то, что ищется.
 const HOLD_FLOOR: Duration = Duration::from_millis(5);
 
-static STAGES: Mutex<BTreeMap<String, Samples>> = Mutex::new(BTreeMap::new());
+/// Маршрут сети: напрямую (мост прямого подключения).
+pub(crate) const ROUTE_DIRECT: u8 = 0;
+/// Маршрут сети: встроенный Tor.
+pub(crate) const ROUTE_TOR: u8 = 1;
+/// Маршрут сети: свой прокси (или напрямую без моста).
+pub(crate) const ROUTE_PROXY: u8 = 2;
 
-#[derive(Default)]
-struct Samples {
-    /// Кольцо последних замеров, миллисекунды.
-    recent: Vec<u32>,
-    next: usize,
-    /// Всего за жизнь процесса.
-    total: u64,
+/// Каким маршрутом сейчас идут запросы ([`set_route`]): замеры копятся
+/// отдельно по нему.
+static ROUTE: AtomicU8 = AtomicU8::new(ROUTE_PROXY);
+
+/// Маршрут сменился: запущен Tor или мост прямого подключения.
+pub(crate) fn set_route(route: u8) {
+    ROUTE.store(route, Ordering::Relaxed);
 }
 
-impl Samples {
-    fn push(&mut self, millis: u32) {
-        if self.recent.len() < KEEP {
-            self.recent.push(millis);
-        } else {
-            self.recent[self.next] = millis;
-        }
-        self.next = (self.next + 1) % KEEP;
-        self.total = self.total.saturating_add(1);
+/// Остановлен мост `route`: если шли им — теперь «свой прокси». Прочий
+/// маршрут (его уже сменили) не трогается: остановка прежнего и запуск
+/// нового идут из разных потоков в любом порядке.
+pub(crate) fn route_stopped(route: u8) {
+    let _ = ROUTE.compare_exchange(route, ROUTE_PROXY, Ordering::Relaxed, Ordering::Relaxed);
+}
+
+const fn route_name(route: u8) -> &'static str {
+    match route {
+        ROUTE_DIRECT => "direct",
+        ROUTE_TOR => "tor",
+        _ => "proxy",
     }
 }
 
+/// Сколько неотправленных замеров держать на этап: дальше новые не
+/// копятся до следующей сводки (сводка — не больше нескольких десятков КБ).
+const UNSENT_PER_STAGE: usize = 256;
+
+/// Неотправленные замеры: (маршрут, этап) → длительности, мс.
+static UNSENT: Mutex<BTreeMap<(u8, String), Vec<u32>>> = Mutex::new(BTreeMap::new());
+
+/// Сервер сводки не принимает (сбор выключен) — до перезапуска не слать.
+static REPORTS_OFF: AtomicBool = AtomicBool::new(false);
+
 /// Записать длительность этапа.
 pub(crate) fn record(stage: &str, elapsed: Duration) {
+    if REPORTS_OFF.load(Ordering::Relaxed) {
+        return;
+    }
     let millis = u32::try_from(elapsed.as_millis()).unwrap_or(u32::MAX);
-    let mut stages = STAGES.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(samples) = stages.get_mut(stage) {
-        samples.push(millis);
-    } else if stages.len() < MAX_STAGES {
-        stages.entry(stage.to_owned()).or_default().push(millis);
+    let key = (ROUTE.load(Ordering::Relaxed), stage.to_owned());
+    let mut unsent = UNSENT.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(samples) = unsent.get_mut(&key) {
+        if samples.len() < UNSENT_PER_STAGE {
+            samples.push(millis);
+        }
+    } else if unsent.len() < MAX_STAGES {
+        unsent.insert(key, vec![millis]);
+    }
+}
+
+/// Забрать накопленное для сводки; пусто — `None`.
+fn take_unsent() -> Option<BTreeMap<(u8, String), Vec<u32>>> {
+    let taken = std::mem::take(&mut *UNSENT.lock().unwrap_or_else(PoisonError::into_inner));
+    (!taken.is_empty()).then_some(taken)
+}
+
+/// Сводка не ушла (сети нет) — вернуть, не превышая пределов.
+fn restore_unsent(taken: BTreeMap<(u8, String), Vec<u32>>) {
+    let mut unsent = UNSENT.lock().unwrap_or_else(PoisonError::into_inner);
+    for (key, mut samples) in taken {
+        if let Some(newer) = unsent.get_mut(&key) {
+            samples.append(newer);
+            samples.truncate(UNSENT_PER_STAGE);
+            *newer = samples;
+        } else if unsent.len() < MAX_STAGES {
+            unsent.insert(key, samples);
+        }
+    }
+}
+
+/// Сводка из накопленного: маршрут → этап → длительности.
+fn report_of(
+    taken: &BTreeMap<(u8, String), Vec<u32>>,
+    app_version: &str,
+) -> gasapp_net::api::PerfReport {
+    let mut routes: BTreeMap<String, BTreeMap<String, Vec<u32>>> = BTreeMap::new();
+    for ((route, stage), samples) in taken {
+        routes
+            .entry(route_name(*route).to_owned())
+            .or_default()
+            .insert(stage.clone(), samples.clone());
+    }
+    gasapp_net::api::PerfReport {
+        v: 1,
+        platform: if cfg!(target_os = "ios") {
+            "ios"
+        } else if cfg!(target_os = "android") {
+            "android"
+        } else {
+            "other"
+        }
+        .to_owned(),
+        // Только цифры и точки: версия — не место для чего-то ещё.
+        app: app_version
+            .chars()
+            .filter(|c| c.is_ascii_digit() || *c == '.')
+            .take(16)
+            .collect(),
+        routes,
+    }
+}
+
+#[uniffi::export]
+impl Messenger {
+    /// Отправить накопленные замеры скорости на сервер мониторинга —
+    /// одной анонимной сводкой (см. описание модуля). Звать раз в
+    /// несколько минут и при уходе в фон, из фонового потока: это сетевой
+    /// запрос, но без замка ядра.
+    ///
+    /// Возвращает, ушла ли сводка. Нечего слать или сбор выключен — `false`.
+    ///
+    /// # Errors
+    ///
+    /// [`FfiError::Core`] — сеть недоступна (замеры остаются до следующего
+    /// раза).
+    pub fn send_perf_report(&self, app_version: String) -> Result<bool, FfiError> {
+        if REPORTS_OFF.load(Ordering::Relaxed) {
+            return Ok(false);
+        }
+        let Some(taken) = take_unsent() else {
+            return Ok(false);
+        };
+        let report = report_of(&taken, &app_version);
+        match guard(|| self.client.send_perf_report(&report)) {
+            Ok(()) => Ok(true),
+            Err(FfiError::Core(gasapp_types::GasAppError::Network)) => {
+                restore_unsent(taken);
+                Err(FfiError::Core(gasapp_types::GasAppError::Network))
+            }
+            // Сервер сводки не принимает: сбор выключен.
+            Err(_) => {
+                REPORTS_OFF.store(true, Ordering::Relaxed);
+                UNSENT
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clear();
+                Ok(false)
+            }
+        }
     }
 }
 
@@ -165,6 +291,7 @@ pub(crate) fn path_template(method: &str, path: &str) -> String {
         "batch",
         "report-key",
         "report",
+        "perf",
     ];
     const NAMED: &[&str] = &["username", "handle", "search"];
     let path = path.split('?').next().unwrap_or_default();
@@ -251,55 +378,6 @@ impl Drop for LockTimer {
     }
 }
 
-/// Сводка этапа для экрана «Скорость».
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct FfiPerfStage {
-    /// Этап: `net POST /v1/sealed/messages/batch`, `lock wait (send)`…
-    pub name: String,
-    /// Замеров за жизнь процесса.
-    pub count: u64,
-    /// Медиана последних замеров, мс.
-    pub median_ms: u32,
-    /// 90-й перцентиль последних замеров, мс.
-    pub p90_ms: u32,
-    /// Максимум последних замеров, мс.
-    pub max_ms: u32,
-}
-
-/// Сводка по всем этапам, самые долгие (по 90-му перцентилю) — первыми.
-#[uniffi::export]
-#[must_use]
-pub fn perf_report() -> Vec<FfiPerfStage> {
-    let stages = STAGES.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut report: Vec<FfiPerfStage> = stages
-        .iter()
-        .filter(|(_, samples)| !samples.recent.is_empty())
-        .map(|(name, samples)| {
-            let mut sorted = samples.recent.clone();
-            sorted.sort_unstable();
-            let at = |q: usize| sorted[(sorted.len() - 1) * q / 100];
-            FfiPerfStage {
-                name: name.clone(),
-                count: samples.total,
-                median_ms: at(50),
-                p90_ms: at(90),
-                max_ms: sorted[sorted.len() - 1],
-            }
-        })
-        .collect();
-    report.sort_by(|a, b| b.p90_ms.cmp(&a.p90_ms).then_with(|| a.name.cmp(&b.name)));
-    report
-}
-
-/// Начать замер с чистого листа.
-#[uniffi::export]
-pub fn perf_reset() {
-    STAGES
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clear();
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -329,35 +407,41 @@ mod tests {
         );
     }
 
+    /// Сводка — по маршруту; версия — только цифры и точки; неотправленное
+    /// возвращается, не теряя новых и не превышая предела.
     #[test]
-    fn the_report_is_sorted_by_the_slowest() {
-        for ms in [10, 20, 30] {
-            record("test fast", Duration::from_millis(ms));
-        }
-        for ms in [500, 900, 700] {
-            record("test slow", Duration::from_millis(ms));
-        }
-        let report: Vec<_> = perf_report()
-            .into_iter()
-            // Только свои этапы: тесты идут параллельно над общей сводкой.
-            .filter(|stage| stage.name == "test fast" || stage.name == "test slow")
-            .collect();
-        assert_eq!(report[0].name, "test slow");
-        assert_eq!(report[0].median_ms, 700);
-        assert_eq!(report[0].max_ms, 900);
-        assert_eq!(report[1].count, 3);
+    fn the_report_groups_by_route_and_survives_a_failed_send() {
+        let mut taken = BTreeMap::new();
+        taken.insert((ROUTE_TOR, "test report".to_owned()), vec![900, 4000]);
+        taken.insert((ROUTE_DIRECT, "test report".to_owned()), vec![300]);
+        let report = report_of(&taken, "1.3.3<script>");
+        assert_eq!(report.app, "1.3.3");
+        assert_eq!(report.routes["tor"]["test report"], vec![900, 4000]);
+        assert_eq!(report.routes["direct"]["test report"], vec![300]);
+
+        let key = (ROUTE_PROXY, "test restore".to_owned());
+        UNSENT
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key.clone(), vec![7]);
+        let mut old = BTreeMap::new();
+        old.insert(key.clone(), vec![1; UNSENT_PER_STAGE]);
+        restore_unsent(old);
+        let unsent = UNSENT.lock().unwrap_or_else(PoisonError::into_inner);
+        let samples = &unsent[&key];
+        assert_eq!(samples.len(), UNSENT_PER_STAGE);
+        assert_eq!(samples[0], 1, "прежние — первыми");
     }
 
     #[test]
-    fn the_ring_keeps_the_latest() {
-        for ms in 0..(KEEP as u64 + 10) {
-            record("test ring", Duration::from_millis(ms));
-        }
-        let stage = perf_report()
-            .into_iter()
-            .find(|stage| stage.name == "test ring")
-            .expect("этап");
-        assert_eq!(stage.count, KEEP as u64 + 10);
-        assert_eq!(stage.max_ms, KEEP as u32 + 9);
+    fn a_sample_waits_for_the_report_under_its_route() {
+        record("test record", Duration::from_millis(42));
+        let unsent = UNSENT.lock().unwrap_or_else(PoisonError::into_inner);
+        let samples = unsent
+            .iter()
+            .find(|((_, stage), _)| stage == "test record")
+            .map(|(_, samples)| samples)
+            .expect("замер");
+        assert!(samples.contains(&42));
     }
 }

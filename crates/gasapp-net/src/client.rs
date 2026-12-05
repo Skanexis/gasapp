@@ -1765,6 +1765,19 @@ impl<T: Transport> ApiClient<T> {
         parse(&response)
     }
 
+    /// Сводка замеров скорости — на сервер мониторинга, **без подписи**
+    /// ([`crate::api::PerfReport`]).
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Network`] — сбой соединения; иное — сервер сводки не
+    /// принимает (сбор выключен).
+    pub fn send_perf_report(&self, report: &crate::api::PerfReport) -> Result<()> {
+        let body = serde_json::to_string(report).map_err(|_| GasAppError::Malformed)?;
+        self.send(Method::Post, "/v1/perf".to_owned(), Some(body))?;
+        Ok(())
+    }
+
     /// Ключ оператора для улик к жалобам.
     ///
     /// # Errors

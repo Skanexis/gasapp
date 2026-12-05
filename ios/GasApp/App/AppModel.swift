@@ -262,6 +262,8 @@ final class AppModel {
             // 🔋 Свёрнутому Tor — малый запас цепочек и ни одного открытого
             // потока (как на Android, `AppVisibility`).
             torAppForeground(foreground: false)
+            // Накопленные замеры скорости — в мониторинг, пока сеть ещё есть.
+            PerfReports.shared.sendNow()
             backgroundSince = backgroundSince ?? Date()
             // 🔐 Хранилище файлов закрывается сразу при уходе в фон, не
             // дожидаясь таймаута (`onBackground`, как на Android).

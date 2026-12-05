@@ -25,6 +25,7 @@ pub mod devices;
 pub mod email;
 pub mod kt;
 pub mod notify;
+pub mod perf;
 pub mod repo;
 pub mod runtime;
 pub mod schema;

@@ -845,6 +845,10 @@ fn channel_routes(state: &Arc<AppState>) -> Router<Arc<AppState>> {
 }
 
 /// Собирает маршрутизатор.
+#[allow(
+    clippy::too_many_lines,
+    reason = "список маршрутов с пояснениями: разбивка по частям только спрятала бы его"
+)]
 pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/v1/accounts/register", post(register))
@@ -938,6 +942,14 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/v1/sealed/certificate/:device_id", get(issue_certificate))
         .route("/v1/sealed/report/:device_id", post(report_sealed_sender))
         .route("/v1/sealed/report-key", get(report_evidence_key))
+        // Замеры скорости приложений — мониторинг (`crate::perf`): без
+        // подписи и без устройства.
+        .route(
+            "/v1/perf",
+            post(crate::perf::receive).layer(axum::extract::DefaultBodyLimit::max(
+                crate::perf::MAX_BODY_BYTES,
+            )),
+        )
         // Уведомления о новых конвертах.
         //
         // По сокету уходит только слово «envelope» — сам конверт

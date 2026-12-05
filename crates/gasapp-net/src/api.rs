@@ -1074,3 +1074,22 @@ mod digest_tests {
         );
     }
 }
+
+/// Сводка замеров скорости приложения (`POST /v1/perf`): мониторинг, пока
+/// скорость доводится (замеры — `gasapp-ffi::perf`).
+///
+/// 🔐 Ни аккаунта, ни устройства, ни имён собеседников: платформа, версия
+/// приложения, маршрут сети и длительности этапов. Имена этапов — только
+/// слова API, всё прочее в пути — `*` (`gasapp-ffi::perf::path_template`).
+/// Уходит анонимным запросом, как запечатанный конверт.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PerfReport {
+    /// Версия формата: 1.
+    pub v: u8,
+    /// `ios`, `android` либо `other`.
+    pub platform: String,
+    /// Версия приложения (`1.3.3`).
+    pub app: String,
+    /// Маршрут сети (`direct`, `tor`, `proxy`) → этап → длительности, мс.
+    pub routes: std::collections::BTreeMap<String, std::collections::BTreeMap<String, Vec<u32>>>,
+}

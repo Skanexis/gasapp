@@ -25,6 +25,15 @@ iOS работают. Здесь — обоснования ответов.
 | Identifiers → **User ID** | Да | Да (это и есть аккаунт) | Нет | App Functionality |
 | Identifiers → **Device ID** | Да | Да | Нет | App Functionality |
 | Contact Info → **Email Address** | **Да** | Да | Нет | App Functionality (создание аккаунта, один адрес — один аккаунт) |
+| Diagnostics → **Performance Data** | **Да** | **Нет** | Нет | Analytics |
+
+⚠️ **Performance Data — с 2026-12-05 (сборка 1.3.3).** Приложение шлёт
+анонимные сводки скорости: длительности этапов отправки и запросов,
+маршрут (Tor, напрямую, прокси), платформу и версию — без аккаунта и
+устройства, без подписи запроса (`crates/gasapp-ffi/src/perf.rs`,
+`POST /v1/perf`). Сервер сразу складывает их в почасовые гистограммы
+(`perf_stats`, 60 суток). Выключателя пока нет, поэтому исключение
+Apple для «необязательных» данных не подходит — заявить.
 
 ⚠️ **Email Address — с 2026-10-07.** Аккаунт создаётся после
 подтверждения адреса кодом из письма. Сервер хранит не адрес, а его
@@ -43,7 +52,8 @@ iOS работают. Здесь — обоснования ответов.
 * **Contacts** — только на устройстве.
 * **Location** — нет; стране при запросе мостов у Tor Project не
   передаётся.
-* **Diagnostics, Usage Data, Browsing History** — нет ни одного SDK.
+* **Crash Data, Other Diagnostic Data, Usage Data, Browsing History** —
+  нет ни одного SDK; из диагностики — только Performance Data выше.
 * **Contact Info** — имя и телефон не запрашиваются; почта — см. выше.
 
 Tracking: **No**. App Tracking Transparency не нужен.

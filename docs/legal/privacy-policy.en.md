@@ -2,7 +2,7 @@
 
 # GasApp Privacy Policy
 
-**Version:** 2026-11-12. This is a translation of
+**Version:** 2026-12-05. This is a translation of
 [the Russian text](privacy-policy.md); if the two differ, the Russian
 text is the reference and the difference is a bug — please report it.
 
@@ -21,13 +21,22 @@ text is the reference and the difference is a bug — please report it.
   We do not store the address itself — only a hash of it. The email is
   sent by a mail service, and that service does see the address.
 * We do not log your IP address.
-* There is no analytics, advertising or crash reporting in the app.
+* There is no advertising, crash reporting or third-party analytics SDK
+  in the app. The app sends only anonymous speed summaries — how long
+  sending and server requests took, over Tor or directly — with no
+  account, device or content. See [Speed summaries](#speed-summaries).
 * Two things go to third parties: your email address and the
   confirmation code, to the mail service that delivers the email; and,
   if notifications are on, a wake-up signal through Apple (iPhone) or
   Google (Android from Google Play) — **without the text, the sender or
   even the number of messages**. See [Push notifications](#push-notifications).
 
+> **What changed on 2026-12-05.** The app sends anonymous speed
+> summaries (see "Speed summaries"); before, this policy said there was
+> no analytics at all. Until the app's networking is stable they are on
+> for everyone and cannot be turned off; when a switch is added, that
+> section will say so.
+>
 > **What changed on 2026-11-12.** Nothing about what is collected. Added:
 > who the controller is, the legal bases for processing, the list of
 > service providers and where data is stored, how we handle requests from
@@ -190,8 +199,11 @@ The full list of what is stored and for how long is in
   enumeration could not be stopped — but keeps it only in the rate limiter's
   memory; access logging is disabled on the load balancer. The
   address never reaches disk or the application servers.
-* **No analytics.** The app contains no third-party analytics, advertising
-  or crash-reporting SDK; CI checks this (`tools/check-no-telemetry.sh`).
+* **No third-party SDKs.** The app contains no third-party analytics,
+  advertising or crash-reporting SDK; CI checks this
+  (`tools/check-no-telemetry.sh`). The only thing the app sends beyond
+  message delivery is anonymous speed summaries, to our own server (see
+  below).
 * **We do not read metadata "to improve the service".** There will be no
   such line in this policy.
 * **We do not request access to contacts, the gallery or the microphone
@@ -204,6 +216,36 @@ The full list of what is stored and for how long is in
   by Apple and Google: they receive a device token and the constant text
   "New messages" (see "Push notifications"). There is nothing else to
   hand over.
+
+### Speed summaries
+
+To find where the app is slow — especially over Tor — it sends the
+server a summary every 10 minutes and when it goes to the background:
+how many milliseconds the stages of its network work took.
+
+What a summary contains:
+
+* the platform (`ios` or `android`) and the app version;
+* the route: `tor`, `direct` or `proxy` (your own proxy);
+* the stage name — for example "queued → sent" or the request
+  `POST /v1/sealed/messages` — and durations in milliseconds.
+
+What it does not contain: your account, device, usernames, addresses,
+contacts, content, or the time of each measurement. Identifiers in a
+request path are replaced with `*`, and the server rejects a summary
+whose path holds anything other than known words
+(`gasapp-server-api/src/perf.rs`). The summary is sent without a device
+signature — the same anonymous way as a username lookup, and with Tor
+on, over a separate circuit like it.
+
+The server does not keep summaries one by one: it immediately adds them
+to hourly histograms by platform, version, route and stage (migration
+0034, table `perf_stats`) and deletes those after 60 days. You cannot
+be told apart from anyone else in them.
+
+🔐 Until the app's networking is stable, every app sends summaries and
+there is no switch. The server can stop accepting them
+(`GASAPP_PERF_REPORTS=off`), and the app then stops sending.
 
 ## Channels
 
@@ -495,6 +537,7 @@ server sees it; with the built-in Tor it does not — see
 | Email address and confirmation code (address only until the email is sent; a keyed hash afterwards) | To confirm the account and keep one account per address, which limits spam and abuse | Performance of the contract and our legitimate interest in preventing abuse (Art. 6(1)(b) and (f)) |
 | Push notification token | To wake your phone when something arrives, if you turn notifications on | Performance of the contract (Art. 6(1)(b)); you can turn it off at any time |
 | Reports, the proof attached to them, moderation decisions | To keep the service safe and enforce the rules | Legitimate interest (Art. 6(1)(f)) and, where applicable, legal obligations (Art. 6(1)(c)) |
+| Anonymous speed summaries (no account or device) | To find and fix delivery delays | Legitimate interest (Art. 6(1)(f)); the data is anonymous |
 | Emails you send to our addresses | To answer you | Legitimate interest (Art. 6(1)(f)) |
 | Information we must preserve or disclose by law | To comply with the law, including reports of child sexual abuse | Legal obligation (Art. 6(1)(c)) |
 

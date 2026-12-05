@@ -444,10 +444,6 @@ Non hai GasApp? Il link ti mostra dove scaricarla.</string>
     <string name="network_saved">Salvato. Le nuove connessioni usano il metodo scelto.</string>
     <string name="network_invalid">L’indirizzo o la porta non sono validi. Inserisci un nome host o un indirizzo IP senza schema né percorso; nome utente e password non sono supportati.</string>
     <string name="network_save_failed">Impossibile salvare l’impostazione</string>
-    <string name="perf_section">Velocità</string>
-    <string name="perf_help">Dove va il tempo tra «invia» e «consegnato»: mediana · 90% · massimo in millisecondi, poi quante volte. Solo durate, niente testo né nomi; resta in memoria e non viene inviato. Invia qualche messaggio, poi guarda qui.</string>
-    <string name="perf_empty">Ancora nessuna misura: invia qualche messaggio.</string>
-    <string name="perf_reset">Ricomincia</string>
     <string name="network_limits">Un proxy può vedere che usi GasApp e quando. Tor nasconde il tuo indirizzo al server, ma non al nodo di ingresso di Tor. Tramite Tor la connessione è meno stabile e le notifiche possono arrivare in ritardo.</string>
     <string name="network_unavailable">L’impostazione di rete è danneggiata: le connessioni sono bloccate finché non scegli di nuovo un metodo di connessione.</string>
     <string name="privacy_section_network">Rete</string>

@@ -148,7 +148,7 @@ TEXT = {
         "index_lead": "GasApp is an end-to-end encrypted messenger. No phone number, Tor built in, open source.",
         "store_soon": "Coming soon",
         "store_get": "Download on the",
-        "hero_note": "No ads, no analytics, no phone number.",
+        "hero_note": "No ads, no trackers, no phone number.",
         "logo_alt": "GasApp",
         "promises": (
             ("lock", "Encrypted on your phone", "Messages and files are encrypted before they leave your device. The server passes them on and cannot read them."),
@@ -258,7 +258,7 @@ TEXT = {
         "index_lead": "GasApp — мессенджер со сквозным шифрованием. Без номера телефона, со встроенным Tor и открытым кодом.",
         "store_soon": "Скоро",
         "store_get": "Загрузите в",
-        "hero_note": "Без рекламы, аналитики и номера телефона.",
+        "hero_note": "Без рекламы, трекеров и номера телефона.",
         "logo_alt": "GasApp",
         "promises": (
             ("lock", "Шифруется на телефоне", "Сообщения и файлы шифруются до того, как покинут устройство. Сервер только передаёт их и прочитать не может."),

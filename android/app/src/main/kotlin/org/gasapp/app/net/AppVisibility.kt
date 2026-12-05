@@ -29,6 +29,9 @@ object AppVisibility : Application.ActivityLifecycleCallbacks {
     private val away = Runnable {
         background = true
         runCatching { torAppForeground(false) }
+        // Накопленные замеры скорости — в мониторинг, пока сеть ещё есть.
+        PerfReports.sendNow()
+        PerfReports.stop()
     }
 
     fun install(application: Application) {
@@ -38,6 +41,7 @@ object AppVisibility : Application.ActivityLifecycleCallbacks {
     override fun onActivityStarted(activity: Activity) {
         visible++
         main.removeCallbacks(away)
+        PerfReports.start()
         if (background) {
             background = false
             runCatching { torAppForeground(true) }

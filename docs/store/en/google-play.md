@@ -37,6 +37,7 @@ safety form that disagrees with the app is a policy violation, not a typo.
 |---|---|---|---|---|---|
 | Personal info → **User IDs** | Yes | No | Yes | App functionality, account management, fraud prevention and security | The username is stored on the server: people find each other by it |
 | Personal info → **Email address** | Yes | No ¹ | Yes | Account management, fraud prevention and security | An account is created after confirming an address with a code. The server keeps a keyed hash of it, not the address |
+| App info and performance → **Diagnostics** | **Yes** | No | Yes | Analytics | Since 2026-12-05 (1.3.3): anonymous speed summaries — durations of sending and request stages, the route (Tor, direct, proxy), platform and version; no account or device. The server adds them to hourly histograms kept 60 days (privacy policy, "Speed summaries") |
 | **Device or other IDs** | Yes | No | Yes | App functionality | A random device identifier created by the app (not Android ID, not an advertising ID): the server delivers envelopes to it |
 | App activity → **App interactions** | Yes | No | Optional | App functionality, fraud prevention | Which channels the account follows, how far it has read, its reactions. Stored so that subscriber counts and views cannot be inflated |
 | App activity → **Other user-generated content** | Yes | No | Optional | App functionality | Only for a channel its owner makes **public** (`@name`): the owner hands the server the channel key, so the server can read that channel's title and posts |
@@ -64,8 +65,9 @@ kept until the account is deleted.
 * **IP address.** The app connects directly by default, so the server
   sees the address while a connection is open; it does not log or store
   it. Tor, built into the app, hides it when the user turns it on.
-* **Diagnostics, analytics, crash logs.** No SDK of any kind
-  (`tools/check-no-telemetry.sh` in CI).
+* **Crash logs, usage analytics.** No SDK of any kind
+  (`tools/check-no-telemetry.sh` in CI). Speed summaries: see "App info
+  and performance → Diagnostics" above.
 * **Push token (`gms` build, Google Play).** Declare "Device or other IDs":
   **collected** (the server stores the FCM token linked to the device) and
   **shared** with Google (Firebase Cloud Messaging delivers the constant

@@ -45,7 +45,7 @@ app is built with `-PgasappDocsUrl=https://gasapp.eu`.
 | 5 | **User-generated content**: terms accepted by users, published content rules, in-app reporting and blocking, ongoing moderation | same | ✅ Terms + Guidelines linked at sign-up; Report/Block for people; **Report channel** added 2026-10-10; operator console handles both |
 | 6 | **Account deletion** in the app and by a web request path | [Play account deletion](https://support.google.com/googleplay/android-developer/answer/13327111) | 🔴 in-app deletion works; the web page does not let someone without the app request deletion (see `google-play.md` § 6) |
 | 7 | **Data safety form** matches the app | Play Console | ✅ `google-play.md` § 2, rebuilt from `encryption-map.md` |
-| 8 | Third-party AI integrations fall under User Data policy | Policy announcement 2026-07-15 | ✅ none: no AI, no analytics, no ads, no crash SDK (`tools/check-no-telemetry.sh`) |
+| 8 | Third-party AI integrations fall under User Data policy | Policy announcement 2026-07-15 | ✅ none: no AI, no third-party analytics, no ads, no crash SDK (`tools/check-no-telemetry.sh`) |
 | 9 | All apps **registered in Play Console** (developer verification), from 2026-09-30 | deadlines table | 🟡 operator: done when the app is created in a verified developer account |
 | 10 | Personal developer accounts: **closed test, 12 testers for 14 days** before production | Play Console | 🟡 operator |
 | 11 | Apps built with the **iOS 26 SDK / Xcode 26** (since 2026-04-28) | [App Store submission requirements](https://developer.apple.com/news/) | 🔴 iOS app is a skeleton; build with Xcode 26 when it exists |

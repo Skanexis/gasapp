@@ -145,6 +145,8 @@ pub fn start_direct_front(settings: FfiDirectFrontSettings) -> Result<FfiDirectF
 
     catch_unwind(AssertUnwindSafe(|| {
         let mut slot = DIRECT.lock().map_err(|_| FfiError::Panic)?;
+        // Замеры скорости — по маршруту (`perf`).
+        crate::perf::set_route(crate::perf::ROUTE_DIRECT);
         if let Some(direct) = slot.as_ref() {
             return Ok(FfiDirectFront::of(direct));
         }
@@ -166,6 +168,7 @@ pub fn stop_direct_front() {
         if let Ok(mut slot) = DIRECT.lock() {
             *slot = None;
         }
+        crate::perf::route_stopped(crate::perf::ROUTE_DIRECT);
     });
 }
 
@@ -328,6 +331,7 @@ pub fn start_embedded_tor(settings: FfiTorSettings) -> Result<u16, FfiError> {
 
     catch_unwind(AssertUnwindSafe(|| {
         let mut slot = TOR.lock().map_err(|_| FfiError::Panic)?;
+        crate::perf::set_route(crate::perf::ROUTE_TOR);
 
         if let Some(tor) = slot.as_ref() {
             if tor.bridges() == bridges.as_slice() {
@@ -372,6 +376,7 @@ pub fn stop_embedded_tor() {
         if let Ok(mut slot) = TOR.lock() {
             *slot = None;
         }
+        crate::perf::route_stopped(crate::perf::ROUTE_TOR);
     });
 }
 
