@@ -383,6 +383,56 @@ async fn a_recipients_queue_is_bounded() {
         .expect("после приёма очередь снова принимает");
 }
 
+/// 🔐 Параллельные постановки одному получателю не обходят потолок очереди
+/// и не делят позицию. Прежде каждая видела сумму до остальных — потолок
+/// обходился пачкой одновременных запросов, — и брала ту же
+/// `MAX(queue_position) + 1`: порядок между такими конвертами решал
+/// случайный `envelope_id`.
+#[tokio::test]
+async fn parallel_enqueues_keep_the_bound_and_distinct_positions() {
+    let pool = require_pool!();
+    let (_account, device) =
+        repo::register_account(&pool, &unique_name("rush"), &key(), &key(), &key())
+            .await
+            .unwrap();
+
+    let envelope = vec![0x5Au8; gasapp_server_db::MAX_ENVELOPE_BYTES];
+    let fits = usize::try_from(
+        gasapp_server_db::MAX_QUEUE_BYTES_PER_DEVICE / i64::try_from(envelope.len()).unwrap(),
+    )
+    .unwrap();
+
+    let mut tasks = Vec::new();
+    for _ in 0..fits + 16 {
+        let pool = pool.clone();
+        let envelope = envelope.clone();
+        tasks.push(tokio::spawn(async move {
+            repo::enqueue_envelope(&pool, device, &envelope, 3600).await
+        }));
+    }
+    let mut accepted = 0;
+    for task in tasks {
+        match task.await.unwrap() {
+            Ok(_) => accepted += 1,
+            Err(RepoError::QuotaExceeded) => {}
+            Err(error) => panic!("постановка упала: {error:?}"),
+        }
+    }
+    assert_eq!(
+        accepted, fits,
+        "потолок очереди обойдён параллельными запросами"
+    );
+
+    let (rows, positions): (i64, i64) = sqlx::query_as(
+        "SELECT COUNT(*), COUNT(DISTINCT queue_position) FROM envelopes WHERE destination_device_id = $1",
+    )
+    .bind(device)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows, positions, "у конвертов одна позиция в очереди");
+}
+
 /// Время постановки, **выдаваемое клиенту**, округлено до часа.
 ///
 /// ⚠️ Этот тест проверяет выдачу, а не хранение — и был зелёным,

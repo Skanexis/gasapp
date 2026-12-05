@@ -749,51 +749,22 @@ pub async fn enqueue_envelope(
     ciphertext: &[u8],
     ttl_seconds: i64,
 ) -> Result<Uuid, RepoError> {
-    // Проверка до обращения к базе: ограничение продублировано в схеме,
-    // но осмысленная ошибка лучше, чем нарушение CHECK.
-    if ciphertext.len() > MAX_ENVELOPE_BYTES {
-        return Err(RepoError::EnvelopeTooLarge);
-    }
-
-    // 🔐 Потолок очереди получателя (см. `MAX_QUEUE_BYTES_PER_DEVICE`).
-    // Гонка двух постановок даёт небольшое превышение, а не обход.
-    let queued: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(octet_length(ciphertext)), 0)::BIGINT FROM envelopes WHERE destination_device_id = $1",
+    // Одна постановка — серия из одного конверта: та же блокировка
+    // очереди получателя, тот же потолок и та же позиция.
+    let ids = enqueue_envelopes(
+        pool,
+        destination_device_id,
+        std::slice::from_ref(&ciphertext.to_vec()),
+        ttl_seconds,
     )
-    .bind(destination_device_id)
-    .fetch_one(pool)
     .await?;
-
-    let after = queued.saturating_add(i64::try_from(ciphertext.len()).unwrap_or(i64::MAX));
-    if after > MAX_QUEUE_BYTES_PER_DEVICE {
-        return Err(RepoError::QuotaExceeded);
-    }
-
-    let envelope_id = Uuid::new_v4();
-
-    // Интервал строится умножением на `1 second`, а не через
-    // `make_interval(secs => …)`: последний принимает `double precision`,
-    // и приведение i64 → f64 теряло бы точность на больших сроках.
-    //
-    // 🔐 Время — с точностью до часа, и в `queued_at`, и в `expires_at`
-    // (миграция 0005). Точный момент постановки — это момент отправки;
-    // рядом с точным временем загрузки вложения он связывал отправителя
-    // с получателем в обход sealed sender.
-    //
-    // Порядок держит позиция в очереди **этого** получателя: на час
-    // приходится много конвертов, а начальное сообщение сессии обязано
-    // прийти раньше следующих. Позиция считается от лежащих в очереди
-    // и сбрасывается вместе с ней — счётчиком полученного она не служит.
-    sqlx::query(INSERT_ENVELOPE)
-        .bind(envelope_id)
-        .bind(destination_device_id)
-        .bind(ciphertext)
-        .bind(ttl_seconds)
-        .execute(pool)
-        .await?;
-
-    Ok(envelope_id)
+    ids.into_iter().next().ok_or(RepoError::NotFound)
 }
+
+/// Затравка ключа advisory-блокировки очереди получателя
+/// ([`enqueue_envelopes`]): ключ — хеш устройства с ней, чтобы не совпасть
+/// с другими блокировками (`KT_LOCK`).
+const QUEUE_LOCK_SEED: i64 = 0x4741_5351_5545_5545; // "GASQUEUE"
 
 /// Постановка конверта в очередь: время — с точностью до часа, позиция —
 /// следующая в очереди получателя (см. [`enqueue_envelope`]).
@@ -834,6 +805,20 @@ pub async fn enqueue_envelopes(
     }
 
     let mut transaction: Transaction<'_, Postgres> = pool.begin().await?;
+
+    // 🔐 Очередь получателя — под блокировкой до конца транзакции. Без неё
+    // две постановки одновременно видели одну сумму (потолок
+    // `MAX_QUEUE_BYTES_PER_DEVICE` обходился параллельными запросами) и
+    // брали одну `MAX(queue_position) + 1`: у двух конвертов — одна
+    // позиция, и порядок между ними решал случайный `envelope_id` —
+    // следующее сообщение могло прийти раньше начального. Отдельным
+    // запросом: в READ COMMITTED снимок берётся на запрос, и подсчёт
+    // после блокировки видит всё, что успели поставить до неё.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, $2))")
+        .bind(destination_device_id)
+        .bind(QUEUE_LOCK_SEED)
+        .execute(&mut *transaction)
+        .await?;
 
     let queued: i64 = sqlx::query_scalar(
         "SELECT COALESCE(SUM(octet_length(ciphertext)), 0)::BIGINT FROM envelopes WHERE destination_device_id = $1",
