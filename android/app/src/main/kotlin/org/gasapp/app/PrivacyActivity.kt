@@ -52,7 +52,7 @@ class PrivacyActivity : AppCompatActivity() {
         // 🔐 Блокировка снимков экрана по настройке пользователя.
         // До setContentView: после отрисовки первый кадр уже мог
         // попасть в снимок переключателя задач.
-        SecureWindow.apply(this)
+        SecureWindow.apply(this@PrivacyActivity)
 
         setContentView(R.layout.activity_privacy)
 
@@ -400,9 +400,18 @@ class PrivacyActivity : AppCompatActivity() {
             checked = readBool(Settings.BLOCK_SCREENSHOTS, default = true),
         ) { wanted ->
             // 🔐 Снять запрет снимков — ослабить защиту: только по PIN.
-            if (wanted) return@bind writeBool(Settings.BLOCK_SCREENSHOTS, true)
+            // Окно этого экрана — сразу; экраны позади пересчитают флаг,
+            // когда к ним вернутся (`SecureWindow.apply`).
+            if (wanted) {
+                return@bind writeBool(Settings.BLOCK_SCREENSHOTS, true).also { SecureWindow.apply(this@PrivacyActivity) }
+            }
 
-            weakenAfterPin { if (writeBool(Settings.BLOCK_SCREENSHOTS, false)) toggle.isChecked = false }
+            weakenAfterPin {
+                if (writeBool(Settings.BLOCK_SCREENSHOTS, false)) {
+                    toggle.isChecked = false
+                    SecureWindow.apply(this@PrivacyActivity)
+                }
+            }
             false
         }
     }

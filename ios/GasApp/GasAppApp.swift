@@ -67,7 +67,7 @@ struct RootView: View {
                 UpdateRequiredScreen()
             }
 
-            if model.coverVisible || isCaptured {
+            if model.coverVisible || (isCaptured && ScreenshotGuard.shared.enabled) {
                 PrivacyCover()
             }
         }

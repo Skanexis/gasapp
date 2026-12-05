@@ -119,7 +119,38 @@ object SecureWindow {
      */
     fun apply(activity: Activity) {
         hideFromNonToolAccessibility(activity.window)
+        refresh(activity)
 
+        // Один раз на экран: повторный вызов не множит наблюдателей.
+        if (!watched.add(activity)) return
+
+        // Настройка пересчитывается при каждом возврате на экран. Прежде она
+        // читалась только в `onCreate`: выключил запрет — а экраны позади
+        // настроек (список чатов, переписка) оставались с `FLAG_SECURE`, и
+        // запись экрана была чёрной до перезапуска приложения.
+        (activity as? androidx.lifecycle.LifecycleOwner)?.lifecycle?.addObserver(
+            object : androidx.lifecycle.DefaultLifecycleObserver {
+                override fun onResume(owner: androidx.lifecycle.LifecycleOwner) {
+                    refresh(activity)
+                }
+
+                override fun onDestroy(owner: androidx.lifecycle.LifecycleOwner) {
+                    watched.remove(activity)
+                }
+            },
+        )
+        watchRecording(activity)
+    }
+
+    /** Экраны, за которыми уже следят ([apply]). */
+    private val watched = java.util.Collections.newSetFromMap(java.util.WeakHashMap<Activity, Boolean>())
+
+    /**
+     * Ставит или снимает `FLAG_SECURE` по текущей настройке.
+     *
+     * 🔐 При недоступном хранилище флаг ставится (см. [apply]).
+     */
+    private fun refresh(activity: Activity) {
         val block = runCatching {
             Core.messenger().settingBool(Settings.BLOCK_SCREENSHOTS, true)
         }.getOrDefault(true)
@@ -128,20 +159,21 @@ object SecureWindow {
             setSecure(activity)
         } else {
             activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-            watchRecording(activity)
         }
     }
 
     /**
-     * Запрет снимков выключен — предупредить, когда экран начинают
-     * записывать (Android 15+, `addScreenRecordingCallback`).
+     * Предупредить, когда экран начинают записывать (Android 15+,
+     * `addScreenRecordingCallback`) — если запрет снимков выключен, то есть
+     * запись действительно видит переписку.
      */
     private fun watchRecording(activity: Activity) {
         if (Build.VERSION.SDK_INT < 35) return
         val owner = activity as? androidx.lifecycle.LifecycleOwner ?: return
         val manager = activity.windowManager
         val callback = java.util.function.Consumer<Int> { state ->
-            if (state == WindowManager.SCREEN_RECORDING_STATE_VISIBLE) {
+            val secure = activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0
+            if (state == WindowManager.SCREEN_RECORDING_STATE_VISIBLE && !secure) {
                 org.gasapp.app.components.GasAppToast.show(
                     activity,
                     org.gasapp.app.R.string.screen_recording_warning,

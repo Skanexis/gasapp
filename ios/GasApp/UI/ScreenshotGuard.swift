@@ -53,6 +53,9 @@ final class ScreenshotGuard {
     /// Включить или выключить; сохраняется в базе вызывающим.
     func setEnabled(_ value: Bool) {
         if enabled != value { enabled = value }
+        // Шторка записи экрана следует той же настройке: выключил запрет —
+        // запись идёт сразу, без перезапуска.
+        PrivacyShield.shared.refresh()
     }
 }
 

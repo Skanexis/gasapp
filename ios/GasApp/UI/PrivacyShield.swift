@@ -54,7 +54,12 @@ final class PrivacyShield {
         }
     }
 
+    /// Экран записывается или транслируется **и** запрет снимков включён.
+    /// Выключенный запрет (`block_screenshots`) — это и разрешение записи:
+    /// прежде шторка вставала при записи всегда, и выключить её было
+    /// нельзя, хотя настройка обещала обратное (как на Android).
     private var captured: Bool {
+        guard ScreenshotGuard.shared.enabled else { return false }
         if let scene = scene { return scene.screen.isCaptured }
         return UIScreen.main.isCaptured
     }
