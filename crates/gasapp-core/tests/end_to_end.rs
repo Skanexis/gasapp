@@ -175,6 +175,9 @@ struct ServerState {
     last_registration_email: Option<(String, String)>,
     /// Устройства с премиумом — как после решения оператора.
     premium_devices: std::collections::HashSet<String>,
+    /// Ограничения оператора по устройству: вид, конец (секунды Unix),
+    /// причина.
+    restricted: HashMap<String, (String, Option<i64>, String)>,
     /// Каналы по идентификатору.
     channels: HashMap<String, FakeChannel>,
 }
@@ -447,6 +450,31 @@ impl FakeServer {
             .get(device_id)
             .copied()
             .unwrap_or(0)
+    }
+
+    /// Оператор замораживает устройство до `until` с причиной.
+    fn freeze(&self, device_id: &str, until: Timestamp, reason: &str) {
+        self.state.borrow_mut().restricted.insert(
+            device_id.to_owned(),
+            (
+                "frozen".to_owned(),
+                Some(until.as_millis().div_euclid(1_000)),
+                reason.to_owned(),
+            ),
+        );
+    }
+
+    /// Сколько запросов пришло по путям, содержащим `needle`.
+    ///
+    /// ⚡ По этому счёту видно не ответ, а **число кругов через Tor**:
+    /// лишний вопрос серверу — это секунды, которые ждёт человек.
+    fn requests_to(&self, needle: &str) -> usize {
+        self.state
+            .borrow()
+            .requests
+            .iter()
+            .filter(|(path, _)| path.contains(needle))
+            .count()
     }
 
     /// Заголовки последнего запроса по префиксу пути.
@@ -1970,8 +1998,18 @@ impl Transport for FakeServer {
                     .trim_end_matches("/status");
 
                 if signed && state.device_identity.contains_key(device_id) {
-                    let premium = state.premium_devices.contains(device_id);
-                    (200, format!(r#"{{"premium":{premium}}}"#))
+                    let body = gasapp_net::api::AccountStatusResponse {
+                        premium: state.premium_devices.contains(device_id),
+                        restriction: state.restricted.get(device_id).map(
+                            |(kind, until, reason)| gasapp_net::api::RestrictionResponse {
+                                kind: kind.clone(),
+                                until: *until,
+                                reason: Some(reason.clone()),
+                                owner: false,
+                            },
+                        ),
+                    };
+                    (200, serde_json::to_string(&body).unwrap_or_default())
                 } else {
                     (401, String::new())
                 }
@@ -2664,6 +2702,14 @@ impl Transport for FakeServer {
                     serde_json::to_string(&gasapp_net::api::KtProofsResponse { proofs })
                         .unwrap_or_default(),
                 )
+            }
+            // Токены уведомлений: содержимое поддельному серверу
+            // неинтересно, а вот сколько раз его назвали — очень
+            // (`requests_to`).
+            (Method::Put | Method::Delete, path)
+                if path.starts_with("/v1/push/") || path.starts_with("/v1/notify/") =>
+            {
+                (204, String::new())
             }
             _ => (404, String::new()),
         };
@@ -8299,6 +8345,10 @@ fn a_channel_needs_premium() {
 
     server.set_premium(&account.device_id.to_string(), true);
 
+    // Мимо двухминутного запаса: премиум выдали только что, и это
+    // ровно тот случай, для которого есть `refresh_premium_now`.
+    assert!(alice.refresh_premium_now(now()).expect("состояние"));
+    // А обычный вызов берёт только что сохранённый ответ.
     assert!(alice.refresh_premium(now()).expect("состояние"));
     assert!(alice.premium_cached().expect("настройка"));
 
@@ -11912,4 +11962,194 @@ fn receipts_and_typing_go_quiet_and_messages_do_not() {
     bob.send_message("alice", "ответ", now(), &mut OsRng)
         .expect("ответ");
     assert_eq!(server.last_quiet(), Some(false), "ответ ушёл служебным");
+}
+
+/// ⚡ Состояние аккаунта спрашивается не на каждый экран: вкладка
+/// каналов, вкладка ботов и проверка ограничения при входе обходятся
+/// одним кругом через Tor на две минуты — в замерах
+/// `/v1/accounts/*/status` набирал четырнадцать вызовов за сутки.
+#[test]
+fn account_status_is_asked_once_in_two_minutes() {
+    let dir = tempfile::tempdir().expect("каталог");
+    let server = FakeServer::new();
+    let alice = Client::new(server.clone(), open_storage(&dir, "alice.db"));
+    let account = alice
+        .register("alice", TEST_EMAIL, TEST_EMAIL_CODE, now(), &mut OsRng)
+        .expect("Алиса");
+
+    assert!(!alice.refresh_premium(now()).expect("состояние"));
+    let asked = server.requests_to("/status");
+    assert_eq!(asked, 1, "первый вопрос — у сервера");
+
+    // Экран ботов и проверка ограничения сразу за ним — без сети.
+    assert!(!alice.refresh_premium(later(1)).expect("состояние"));
+    assert!(alice
+        .account_restriction(later(2))
+        .expect("ограничение")
+        .is_none());
+    assert_eq!(
+        server.requests_to("/status"),
+        asked,
+        "один вопрос на три экрана"
+    );
+
+    // Оператор выдал премиум. Пока запас не вышел, приложение отвечает
+    // прежним — а по прямому действию человека спрашивает сразу.
+    server.set_premium(&account.device_id.to_string(), true);
+    assert!(!alice.refresh_premium(later(3)).expect("состояние"));
+    assert!(alice.refresh_premium_now(later(4)).expect("состояние"));
+    assert_eq!(server.requests_to("/status"), asked + 1);
+
+    // И по сроку — сам.
+    server.set_premium(&account.device_id.to_string(), false);
+    assert!(alice.refresh_premium(later(100)).expect("запас"));
+    assert!(!alice.refresh_premium(later(200)).expect("по сроку"));
+    assert_eq!(server.requests_to("/status"), asked + 2);
+}
+
+/// ⚡ Ограничение запоминается целиком: без сети экран показывает его,
+/// а не «аккаунт в порядке».
+#[test]
+fn a_remembered_restriction_survives_without_the_network() {
+    let dir = tempfile::tempdir().expect("каталог");
+    let server = FakeServer::new();
+    let alice = Client::new(server.clone(), open_storage(&dir, "alice.db"));
+    let account = alice
+        .register("alice", TEST_EMAIL, TEST_EMAIL_CODE, now(), &mut OsRng)
+        .expect("Алиса");
+
+    server.freeze(&account.device_id.to_string(), later(3_600), "spam");
+    let found = alice
+        .account_restriction(now())
+        .expect("ограничение")
+        .expect("заморозка");
+    assert!(!found.blocked);
+    assert_eq!(found.reason.as_deref(), Some("spam"));
+    assert_eq!(found.until_millis, Some(later(3_600).as_millis()));
+
+    // Тот же ответ из запаса — со всеми подробностями.
+    let again = alice
+        .account_restriction(later(1))
+        .expect("ограничение")
+        .expect("заморозка");
+    assert_eq!(again.blocked, found.blocked);
+    assert_eq!(again.reason, found.reason);
+    assert_eq!(again.until_millis, found.until_millis);
+    assert_eq!(server.requests_to("/status"), 1);
+}
+
+/// ⚡ Токен пушей называется серверу раз в сутки, а не при каждом
+/// запуске: платформа отдаёт приложению тот же токен, и в замерах
+/// `PUT /v1/push/*` набирал десять вызовов по 2,4 с.
+#[test]
+fn an_unchanged_push_token_is_named_once_a_day() {
+    let dir = tempfile::tempdir().expect("каталог");
+    let server = FakeServer::new();
+    let alice = Client::new(server.clone(), open_storage(&dir, "alice.db"));
+    alice
+        .register("alice", TEST_EMAIL, TEST_EMAIL_CODE, now(), &mut OsRng)
+        .expect("Алиса");
+
+    let token = "a1".repeat(32);
+    let other = "b2".repeat(32);
+    alice
+        .register_push_token(gasapp_core::client::PushProvider::Apns, &token, now())
+        .expect("токен");
+    assert_eq!(server.requests_to("/v1/push/"), 1);
+
+    // Следующий запуск через минуту — тот же токен, запроса нет.
+    alice
+        .register_push_token(gasapp_core::client::PushProvider::Apns, &token, later(60))
+        .expect("тот же токен");
+    assert_eq!(server.requests_to("/v1/push/"), 1, "тот же токен — молча");
+
+    // Новый токен провайдера называется сразу.
+    alice
+        .register_push_token(gasapp_core::client::PushProvider::Apns, &other, later(61))
+        .expect("новый токен");
+    assert_eq!(server.requests_to("/v1/push/"), 2);
+
+    // И тот же — через сутки: если сервер его потерял, починится само.
+    alice
+        .register_push_token(
+            gasapp_core::client::PushProvider::Apns,
+            &other,
+            later(86_400 + 62),
+        )
+        .expect("по сроку");
+    assert_eq!(server.requests_to("/v1/push/"), 3);
+
+    // Отзыв снимает отметку: следующий токен назовётся заново.
+    alice
+        .unregister_push_token(later(86_400 + 63))
+        .expect("отзыв");
+    alice
+        .register_push_token(
+            gasapp_core::client::PushProvider::Apns,
+            &other,
+            later(86_400 + 64),
+        )
+        .expect("после отзыва");
+    assert_eq!(server.requests_to("/v1/push/"), 5, "отзыв и новое имя");
+}
+
+/// ⚡ Пока пул одноразовых предключей заведомо полон, остаток у сервера
+/// не спрашивается при каждом входе: в замерах `/v1/keys/*/count` —
+/// десять вызовов по 2,9 с, почти тридцать секунд Tor на «пул полон».
+#[test]
+fn a_full_prekey_pool_is_not_counted_on_every_launch() {
+    let dir = tempfile::tempdir().expect("каталог");
+    let server = FakeServer::new();
+    let alice = Client::new(server.clone(), open_storage(&dir, "alice.db"));
+    alice
+        .register("alice", TEST_EMAIL, TEST_EMAIL_CODE, now(), &mut OsRng)
+        .expect("Алиса");
+
+    // Первое обслуживание наполняет пул и запоминает остаток.
+    let report = alice
+        .maintain_prekeys(now(), &mut OsRng)
+        .expect("обслуживание");
+    let full = i64::from(report.remaining_one_time);
+    assert!(full >= 80, "пул наполнен: {full}");
+    let counted = server.requests_to("/count");
+
+    // Следующие входы — без вопроса.
+    assert_eq!(
+        alice
+            .one_time_prekeys_on_server_throttled(later(60))
+            .expect("остаток"),
+        full
+    );
+    assert_eq!(
+        alice
+            .one_time_prekeys_on_server_throttled(later(3_600))
+            .expect("остаток"),
+        full
+    );
+    assert_eq!(server.requests_to("/count"), counted, "пул полон — молча");
+
+    // По сроку — спрашивает сам.
+    alice
+        .one_time_prekeys_on_server_throttled(later(7 * 3_600))
+        .expect("остаток");
+    assert_eq!(server.requests_to("/count"), counted + 1);
+
+    // Вычерпанный чужими пул: как только остаток известен и он мал,
+    // следующий вход спрашивает сервер, не дожидаясь срока.
+    server.drain_one_time(&alice.own_device_id().expect("устройство").expect("есть"));
+    assert_eq!(
+        alice
+            .one_time_prekeys_on_server(later(7 * 3_600 + 1))
+            .expect("остаток"),
+        0
+    );
+    let after_drain = server.requests_to("/count");
+    alice
+        .one_time_prekeys_on_server_throttled(later(7 * 3_600 + 2))
+        .expect("остаток");
+    assert_eq!(
+        server.requests_to("/count"),
+        after_drain + 1,
+        "мало ключей — вопрос без срока"
+    );
 }

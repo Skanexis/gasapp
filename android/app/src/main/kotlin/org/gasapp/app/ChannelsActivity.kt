@@ -482,8 +482,12 @@ class ChannelsActivity : AppCompatActivity() {
                 runCatching {
                     val messenger = Core.messenger()
 
+                    // Обязательно у сервера, мимо двухминутного запаса
+                    // ядра: нажатие — прямое действие, и премиум могли
+                    // выдать минуту назад.
                     messenger.premiumCached() ||
-                        runCatching { messenger.refreshPremium(System.currentTimeMillis()) }.getOrDefault(false)
+                        runCatching { messenger.refreshPremiumNow(System.currentTimeMillis()) }
+                            .getOrDefault(false)
                 }.getOrDefault(false)
             }
 

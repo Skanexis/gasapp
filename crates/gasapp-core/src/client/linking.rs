@@ -303,6 +303,8 @@ impl<T: Transport> Client<T> {
             now,
         )?;
         self.storage.set_account_id(&account_id, now)?;
+        // Устройство новое — отметки о названных токенах не его.
+        self.forget_notify_memo()?;
         self.storage.init_own_pq_identity(pending.pq.seed())?;
         // 🔐 Половина этого устройства — не половина аккаунта: публиковать
         // её как ключ аккаунта нельзя никогда.

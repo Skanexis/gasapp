@@ -403,8 +403,30 @@ pub struct AccountRestriction {
     pub via_owner: bool,
 }
 
+/// Сколько живёт сохранённый ответ сервера о состоянии аккаунта.
+///
+/// ⚡ Прежде каждый экран спрашивал сам: вкладка каналов, вкладка ботов
+/// и проверка ограничения при входе — три круга через Tor по две
+/// секунды на один и тот же ответ. В замерах `/v1/accounts/*/status`
+/// набрал за сутки четырнадцать вызовов и двадцать семь секунд, и
+/// каждый раз это были секунды, которые ждал пользователь на свежем
+/// экране. Премиум выдаёт оператор, ограничение он же: две минуты
+/// запаздывания здесь ничего не решают, а прав ответ всё равно не
+/// даёт — сервер проверяет их сам при каждом действии.
+///
+/// ⚠️ Явное обновление пользователем (потянуть список) идёт мимо
+/// запаса — [`Client::refresh_premium_now`].
+const STATUS_TTL_MILLIS: i64 = 120_000;
+
+/// Состояние аккаунта: ответ сервера либо сохранённый.
+#[derive(Debug, Clone)]
+struct AccountState {
+    premium: bool,
+    restriction: Option<AccountRestriction>,
+}
+
 impl<T: Transport> Client<T> {
-    /// Спрашивает сервер, есть ли у аккаунта премиум.
+    /// Есть ли у аккаунта премиум — ответ не старше двух минут.
     ///
     /// Ответ нужен интерфейсу, чтобы показать «Создать канал». Права он
     /// не даёт: сервер проверяет премиум при создании сам.
@@ -412,46 +434,132 @@ impl<T: Transport> Client<T> {
     /// # Errors
     ///
     /// [`GasAppError::SessionNotFound`] — аккаунт не зарегистрирован;
-    /// [`GasAppError::Network`] — сервер недоступен.
+    /// [`GasAppError::Network`] — сервер недоступен, и сохранённого
+    /// ответа нет либо он старше [`STATUS_TTL_MILLIS`].
     pub fn refresh_premium(&self, now: Timestamp) -> Result<bool> {
-        let (device_id, identity) = self.own_device()?;
-        let status = self
-            .api
-            .account_status(&device_id, &DeviceSigner::new(&identity, now))?;
-
-        // Последний известный ответ сохраняется: без сети интерфейс
-        // показывает то, что было, а не прячет кнопку.
-        self.set_setting_bool(PREMIUM_SETTING, status.premium)?;
-
-        Ok(status.premium)
+        Ok(self.account_state(now, STATUS_TTL_MILLIS)?.premium)
     }
 
-    /// Заморожен ли аккаунт оператором либо заблокирован. Сетевой
-    /// вызов: этот вопрос сервер открывает и ограниченному аккаунту.
+    /// То же, но обязательно спросив сервер: пользователь сам потянул
+    /// список, и премиум ему могли выдать минуту назад.
     ///
     /// # Errors
     ///
     /// [`GasAppError::SessionNotFound`] — аккаунт не зарегистрирован;
     /// [`GasAppError::Network`] — сервер недоступен.
+    pub fn refresh_premium_now(&self, now: Timestamp) -> Result<bool> {
+        Ok(self.account_state(now, 0)?.premium)
+    }
+
+    /// Заморожен ли аккаунт оператором либо заблокирован — ответ не
+    /// старше двух минут. Этот вопрос сервер открывает и ограниченному
+    /// аккаунту.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::SessionNotFound`] — аккаунт не зарегистрирован;
+    /// [`GasAppError::Network`] — сервер недоступен, и сохранённого
+    /// ответа нет либо он старше [`STATUS_TTL_MILLIS`].
     pub fn account_restriction(&self, now: Timestamp) -> Result<Option<AccountRestriction>> {
+        Ok(self.account_state(now, STATUS_TTL_MILLIS)?.restriction)
+    }
+
+    /// Состояние аккаунта: сохранённое, если его спрашивали не дольше
+    /// `max_age_millis` назад, иначе — у сервера.
+    fn account_state(&self, now: Timestamp, max_age_millis: i64) -> Result<AccountState> {
+        let asked_at = self.setting_int(STATUS_AT_SETTING, 0)?;
+        let age = now.as_millis().saturating_sub(asked_at);
+        // Часы могли уйти назад (переставили время, перелёт): отрицательный
+        // возраст — не «свежо», а «не знаю».
+        if asked_at > 0 && (0..max_age_millis).contains(&age) {
+            return self.stored_account_state();
+        }
+
         let (device_id, identity) = self.own_device()?;
         let status = self
             .api
             .account_status(&device_id, &DeviceSigner::new(&identity, now))?;
-        self.set_setting_bool(PREMIUM_SETTING, status.premium)?;
+        let state = AccountState {
+            premium: status.premium,
+            restriction: status.restriction.map(|r| AccountRestriction {
+                blocked: r.kind == "blocked",
+                until_millis: r
+                    .until
+                    .filter(|_| r.kind != "blocked")
+                    .map(|secs| secs.saturating_mul(1000)),
+                // 🔐 В интерфейс — только известный код, не произвольный текст сервера.
+                reason: r
+                    .reason
+                    .filter(|code| RESTRICTION_REASONS.contains(&code.as_str())),
+                via_owner: r.owner,
+            }),
+        };
+        // Последний известный ответ сохраняется: без сети интерфейс
+        // показывает то, что было, а не прячет кнопку.
+        self.store_account_state(&state, now)?;
 
-        Ok(status.restriction.map(|r| AccountRestriction {
-            blocked: r.kind == "blocked",
-            until_millis: r
-                .until
-                .filter(|_| r.kind != "blocked")
-                .map(|secs| secs.saturating_mul(1000)),
-            // 🔐 В интерфейс — только известный код, не произвольный текст сервера.
-            reason: r
-                .reason
-                .filter(|code| RESTRICTION_REASONS.contains(&code.as_str())),
-            via_owner: r.owner,
-        }))
+        Ok(state)
+    }
+
+    /// Сохранённый ответ сервера — числами, без разбора текста.
+    fn stored_account_state(&self) -> Result<AccountState> {
+        let kind = self.setting_int(STATUS_KIND_SETTING, 0)?;
+        let until = self.setting_int(STATUS_UNTIL_SETTING, 0)?;
+        let reason = self.setting_int(STATUS_REASON_SETTING, 0)?;
+        let via_owner = self.setting_bool(STATUS_OWNER_SETTING, false)?;
+        let restriction = (kind > 0).then(|| AccountRestriction {
+            blocked: kind == 2,
+            until_millis: (kind == 1 && until > 0).then_some(until),
+            reason: usize::try_from(reason.saturating_sub(1))
+                .ok()
+                .and_then(|index| RESTRICTION_REASONS.get(index))
+                .map(|code| (*code).to_owned()),
+            via_owner,
+        });
+
+        Ok(AccountState {
+            premium: self.setting_bool(PREMIUM_SETTING, false)?,
+            restriction,
+        })
+    }
+
+    /// Запоминает ответ сервера вместе со временем вопроса.
+    fn store_account_state(&self, state: &AccountState, now: Timestamp) -> Result<()> {
+        self.set_setting_bool(PREMIUM_SETTING, state.premium)?;
+        let kind = match state.restriction.as_ref() {
+            None => 0,
+            Some(found) if found.blocked => 2,
+            Some(_) => 1,
+        };
+        self.set_setting_int(STATUS_KIND_SETTING, kind)?;
+        self.set_setting_int(
+            STATUS_UNTIL_SETTING,
+            state
+                .restriction
+                .as_ref()
+                .and_then(|found| found.until_millis)
+                .unwrap_or(0),
+        )?;
+        self.set_setting_int(
+            STATUS_REASON_SETTING,
+            state
+                .restriction
+                .as_ref()
+                .and_then(|found| found.reason.as_deref())
+                .and_then(|code| RESTRICTION_REASONS.iter().position(|known| *known == code))
+                .and_then(|index| i64::try_from(index).ok())
+                .map_or(0, |index| index.saturating_add(1)),
+        )?;
+        self.set_setting_bool(
+            STATUS_OWNER_SETTING,
+            state
+                .restriction
+                .as_ref()
+                .is_some_and(|found| found.via_owner),
+        )?;
+        self.set_setting_int(STATUS_AT_SETTING, now.as_millis())?;
+
+        Ok(())
     }
 
     /// Последний известный ответ сервера о премиуме — без сети.
@@ -2234,6 +2342,22 @@ pub(super) fn new_stored(
 
 /// Настройка с последним известным ответом сервера о премиуме.
 const PREMIUM_SETTING: &str = "account.premium";
+
+/// Когда последний раз спрашивали состояние аккаунта, мс Unix.
+const STATUS_AT_SETTING: &str = "account.status.at";
+
+/// Вид ограничения: 0 — нет, 1 — заморозка, 2 — блокировка.
+const STATUS_KIND_SETTING: &str = "account.status.kind";
+
+/// Конец заморозки, мс Unix; 0 — нет.
+const STATUS_UNTIL_SETTING: &str = "account.status.until";
+
+/// Причина ограничения: номер в [`RESTRICTION_REASONS`] плюс один;
+/// 0 — причины нет.
+const STATUS_REASON_SETTING: &str = "account.status.reason";
+
+/// Ограничен владелец бота, а не сам бот.
+const STATUS_OWNER_SETTING: &str = "account.status.owner";
 
 #[cfg(test)]
 mod tests {

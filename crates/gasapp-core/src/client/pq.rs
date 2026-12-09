@@ -174,7 +174,11 @@ impl<T: Transport> Client<T> {
             if self.storage.contact_pq_hash(&row.account_id)?.is_some() {
                 continue;
             }
-            let Ok(identity) = row.identity_key.as_slice().try_into().map(PublicKeyBytes::new)
+            let Ok(identity) = row
+                .identity_key
+                .as_slice()
+                .try_into()
+                .map(PublicKeyBytes::new)
             else {
                 continue;
             };

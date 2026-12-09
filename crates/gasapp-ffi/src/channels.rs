@@ -516,7 +516,9 @@ impl Messenger {
         )
     }
 
-    /// Спрашивает сервер, есть ли у аккаунта премиум. Сетевой вызов.
+    /// Есть ли у аккаунта премиум. Сетевой вызов, но ответ не старше
+    /// двух минут берётся сохранённым: открывать вкладку каналов и
+    /// вкладку ботов не значит каждый раз ждать круг через Tor.
     ///
     /// # Errors
     ///
@@ -527,6 +529,19 @@ impl Messenger {
         guard(|| {
             self.client
                 .refresh_premium(Timestamp::from_millis(now_millis))
+        })
+    }
+
+    /// То же, но обязательно спросив сервер — для «потянуть, чтобы
+    /// обновить»: премиум могли выдать минуту назад.
+    ///
+    /// # Errors
+    ///
+    /// [`FfiError::Core`] — сервер недоступен либо аккаунта нет.
+    pub fn refresh_premium_now(&self, now_millis: i64) -> Result<bool, FfiError> {
+        guard(|| {
+            self.client
+                .refresh_premium_now(Timestamp::from_millis(now_millis))
         })
     }
 

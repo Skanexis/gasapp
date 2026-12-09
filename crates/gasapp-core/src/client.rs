@@ -300,6 +300,16 @@ const fn prekeys_pool_size() -> u32 {
     gasapp_protocol::ONE_TIME_PRE_KEY_POOL_SIZE
 }
 
+/// Запомненный остаток одноразовых предключей на сервере.
+const PREKEY_COUNT_SETTING: &str = "prekeys.on_server";
+
+/// Когда сервер его назвал, мс Unix.
+const PREKEY_COUNT_AT_SETTING: &str = "prekeys.on_server.at";
+
+/// Сколько живёт запомненный остаток, пока пул заведомо полон
+/// ([`Client::one_time_prekeys_on_server_throttled`]).
+const PREKEY_COUNT_TTL_MILLIS: i64 = 6 * 60 * 60 * 1000;
+
 /// Что сделало обслуживание предключей.
 ///
 /// Показывается в центре безопасности: исчерпанный пул одноразовых
@@ -1141,6 +1151,9 @@ impl<T: Transport> Client<T> {
             now,
         )?;
         self.storage.set_account_id(&account_id, now)?;
+        // Устройство на сервере новое: отметки о названных токенах — от
+        // прежнего, и пуш ушёл бы не туда.
+        self.forget_notify_memo()?;
         self.storage.init_own_pq_identity(pq.seed())?;
         // Сервер записал половину вместе с аккаунтом.
         self.storage.mark_own_pq_identity_published(now)?;
@@ -4268,8 +4281,50 @@ impl<T: Transport> Client<T> {
             .and_then(|keys| keys.device_id)
             .ok_or(GasAppError::SessionNotFound)?;
         let (identity, _) = self.load_identity()?;
-        self.api
-            .count_one_time_prekeys(&device_id, &DeviceSigner::new(&identity, now))
+        let count = self
+            .api
+            .count_one_time_prekeys(&device_id, &DeviceSigner::new(&identity, now))?;
+        self.remember_prekey_count(count, now)?;
+
+        Ok(count)
+    }
+
+    /// То же, но без запроса, пока запомненный остаток заведомо велик.
+    ///
+    /// ⚡ Обслуживание идёт при каждом открытии хранилища, и первым его
+    /// шагом был запрос остатка: в замерах `/v1/keys/*/count` — десять
+    /// вызовов за сутки по 2,9 с, почти тридцать секунд Tor на вопрос,
+    /// ответ на который почти всегда «пул полон». Одноразовый ключ
+    /// расходует **новый** собеседник, а не каждое сообщение: чтобы
+    /// проесть пятую часть пула из [`prekeys_pool_size`], нужно
+    /// двадцать новых первых контактов. За [`PREKEY_COUNT_TTL_MILLIS`]
+    /// столько не набирается — а если набралось, следующий вопрос
+    /// придёт по сроку, и пул пополнится.
+    ///
+    /// ⚠️ Запас не трогает публикацию: `maintain_prekeys_with` всё
+    /// равно получает число и пополняет пул, когда его мало.
+    ///
+    /// # Errors
+    ///
+    /// Как у [`Client::one_time_prekeys_on_server`].
+    pub fn one_time_prekeys_on_server_throttled(&self, now: Timestamp) -> Result<i64> {
+        let known = self.setting_int(PREKEY_COUNT_SETTING, -1)?;
+        let at = self.setting_int(PREKEY_COUNT_AT_SETTING, 0)?;
+        let age = now.as_millis().saturating_sub(at);
+        let target = i64::from(prekeys_pool_size());
+        // Четыре пятых пула: до порога пополнения отсюда далеко.
+        let plenty = target.saturating_mul(4).checked_div(5).unwrap_or(target);
+        if at > 0 && (0..PREKEY_COUNT_TTL_MILLIS).contains(&age) && known >= plenty {
+            return Ok(known);
+        }
+
+        self.one_time_prekeys_on_server(now)
+    }
+
+    /// Запоминает остаток предключей на сервере и время ответа.
+    fn remember_prekey_count(&self, count: i64, now: Timestamp) -> Result<()> {
+        self.set_setting_int(PREKEY_COUNT_SETTING, count.max(0))?;
+        self.set_setting_int(PREKEY_COUNT_AT_SETTING, now.as_millis())
     }
 
     /// Сводка замеров скорости — на сервер мониторинга, анонимно. Без
@@ -4377,6 +4432,7 @@ impl<T: Transport> Client<T> {
 
         // Делать нечего — и сети это знать незачем.
         if !rotated && added == 0 && !kem_unpublished && pq_pending.is_none() {
+            self.remember_prekey_count(on_server, now)?;
             return Ok(PreKeyMaintenance {
                 rotated_signed: false,
                 added_one_time: 0,
@@ -4450,12 +4506,13 @@ impl<T: Transport> Client<T> {
 
         self.persist_secrets(&secrets, now)?;
 
+        let remaining = on_server.saturating_add(i64::from(added));
+        self.remember_prekey_count(remaining, now)?;
+
         Ok(PreKeyMaintenance {
             rotated_signed: rotated,
             added_one_time: added,
-            remaining_one_time: u32::try_from(on_server)
-                .unwrap_or(u32::MAX)
-                .saturating_add(added),
+            remaining_one_time: u32::try_from(remaining).unwrap_or(u32::MAX),
         })
     }
 

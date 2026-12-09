@@ -304,6 +304,11 @@ struct BotsScreen: View {
         username = ((try? await Background.run { try messenger.ownUsername() }) ?? nil) ?? ""
         let isPremium = (try? await Background.run { () -> Bool in
             if !refresh, (try? messenger.premiumCached()) == true { return true }
+            // Потянули список — спрашиваем сервер обязательно; обычное
+            // открытие экрана довольствуется двухминутным запасом ядра.
+            if refresh {
+                return (try? messenger.refreshPremiumNow(nowMillis: CoreStore.nowMillis)) ?? false
+            }
             return (try? messenger.refreshPremium(nowMillis: CoreStore.nowMillis)) ?? false
         }) ?? false
         withAnimation { premium = isPremium }

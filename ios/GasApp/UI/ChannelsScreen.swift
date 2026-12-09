@@ -223,7 +223,10 @@ struct ChannelsScreen: View {
         Task {
             let premium = (try? await Background.run { () -> Bool in
                 if (try? messenger.premiumCached()) == true { return true }
-                return (try? messenger.refreshPremium(nowMillis: CoreStore.nowMillis)) ?? false
+                // Обязательно у сервера, мимо двухминутного запаса ядра:
+                // нажатие — прямое действие, и премиум могли выдать минуту
+                // назад. Остальные экраны берут запас.
+                return (try? messenger.refreshPremiumNow(nowMillis: CoreStore.nowMillis)) ?? false
             }) ?? false
             if premium {
                 then()

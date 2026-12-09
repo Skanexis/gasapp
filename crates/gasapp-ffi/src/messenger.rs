@@ -2068,7 +2068,7 @@ impl Messenger {
         let (now, on_server) = loop {
             let elapsed = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
             let now = gasapp_types::Timestamp::from_millis(now_millis.saturating_add(elapsed));
-            match guard(|| self.client.one_time_prekeys_on_server(now)) {
+            match guard(|| self.client.one_time_prekeys_on_server_throttled(now)) {
                 Ok(count) => break (now, count),
                 Err(FfiError::Core(gasapp_types::GasAppError::Network))
                     if attempt < PREKEY_COUNT_RETRIES.len() =>

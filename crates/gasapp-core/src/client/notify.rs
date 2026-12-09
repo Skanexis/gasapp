@@ -22,6 +22,50 @@ use super::{hex, Client, DeviceSigner};
 /// Длина токена уведомлений.
 pub const NOTIFY_TOKEN_LEN: usize = 32;
 
+/// Сколько держится отметка «этот токен сервер уже знает».
+///
+/// ⚡ Платформа называет токен при каждом запуске: APNs и FCM отдают
+/// его приложению заново, и приложение послушно шло с ним на сервер —
+/// в замерах `PUT /v1/push/*` набрал за сутки десять вызовов по две с
+/// половиной секунды, и столько же `PUT /v1/notify/*`. Токен при этом
+/// тот же. Теперь неизменный токен называется раз в сутки: столько же
+/// нужно, чтобы починиться самому, если сервер его потеряет (смена
+/// устройства, восстановление базы) — а перерегистрация устройства
+/// отметку сбрасывает сразу ([`Client::forget_notify_memo`]).
+const TOKEN_MEMO_TTL_MILLIS: i64 = 24 * 60 * 60 * 1000;
+
+/// Отпечаток последнего названного серверу токена пушей.
+const PUSH_MEMO_SETTING: &str = "notify.push.memo";
+
+/// Когда его назвали, мс Unix.
+const PUSH_MEMO_AT_SETTING: &str = "notify.push.at";
+
+/// Отпечаток последнего названного серверу токена уведомлений.
+const NOTIFY_MEMO_SETTING: &str = "notify.token.memo";
+
+/// Когда его назвали, мс Unix.
+const NOTIFY_MEMO_AT_SETTING: &str = "notify.token.at";
+
+/// Отпечаток токена для отметки: восемь первых байт SHA-256.
+///
+/// 🔐 Сам токен провайдера в настройки не пишется: база зашифрована, но
+/// держать в ней ещё одну копию токена незачем — для сравнения «тот же
+/// или новый» хватает отпечатка.
+fn fingerprint(parts: &[&str]) -> i64 {
+    let mut digest = Sha256::new();
+    for part in parts {
+        digest.update(part.as_bytes());
+        digest.update([0u8]);
+    }
+    let bytes = digest.finalize();
+    let mut head = [0u8; 8];
+    if let Some(found) = bytes.get(..8) {
+        head.copy_from_slice(found);
+    }
+
+    i64::from_le_bytes(head)
+}
+
 /// Новый случайный токен уведомлений.
 #[must_use]
 pub fn new_notify_token<R: RngCore + CryptoRng>(rng: &mut R) -> [u8; NOTIFY_TOKEN_LEN] {
@@ -42,15 +86,22 @@ impl<T: Transport> Client<T> {
             return Err(GasAppError::Malformed);
         }
 
+        let digest = Sha256::digest(token);
+        let memo = fingerprint(&["notify", &hex(&digest)]);
+        if self.memo_is_fresh(NOTIFY_MEMO_SETTING, NOTIFY_MEMO_AT_SETTING, memo, now)? {
+            return Ok(());
+        }
+
         let (device_id, identity) = self.own_device()?;
 
         self.api.set_notify_token(
             &device_id,
             &NotifyTokenRequest {
-                token_hash: hex(&Sha256::digest(token)),
+                token_hash: hex(&digest),
             },
             &DeviceSigner::new(&identity, now),
-        )
+        )?;
+        self.remember_memo(NOTIFY_MEMO_SETTING, NOTIFY_MEMO_AT_SETTING, memo, now)
     }
 
     /// Отзывает токен уведомлений: сервер его забывает.
@@ -61,6 +112,7 @@ impl<T: Transport> Client<T> {
     pub fn unregister_notify_token(&self, now: Timestamp) -> Result<()> {
         let (device_id, identity) = self.own_device()?;
 
+        self.forget_notify_memo()?;
         self.api
             .delete_notify_token(&device_id, &DeviceSigner::new(&identity, now))
     }
@@ -85,6 +137,11 @@ impl<T: Transport> Client<T> {
             return Err(GasAppError::Malformed);
         }
 
+        let memo = fingerprint(&[provider.as_str(), token]);
+        if self.memo_is_fresh(PUSH_MEMO_SETTING, PUSH_MEMO_AT_SETTING, memo, now)? {
+            return Ok(());
+        }
+
         let (device_id, identity) = self.own_device()?;
 
         self.api.set_push_token(
@@ -94,7 +151,8 @@ impl<T: Transport> Client<T> {
                 token: token.to_owned(),
             },
             &DeviceSigner::new(&identity, now),
-        )
+        )?;
+        self.remember_memo(PUSH_MEMO_SETTING, PUSH_MEMO_AT_SETTING, memo, now)
     }
 
     /// Отзывает токен пуш-уведомлений.
@@ -105,8 +163,59 @@ impl<T: Transport> Client<T> {
     pub fn unregister_push_token(&self, now: Timestamp) -> Result<()> {
         let (device_id, identity) = self.own_device()?;
 
+        // Отметка снимается до запроса: даже если отзыв не дойдёт,
+        // следующий токен назовётся серверу, а не промолчит.
+        self.forget_notify_memo()?;
         self.api
             .delete_push_token(&device_id, &DeviceSigner::new(&identity, now))
+    }
+
+    /// Забывает отметки о названных токенах: оба назовутся серверу
+    /// заново при следующем вызове.
+    ///
+    /// ⚠️ Звать там, где устройство на сервере меняется:
+    /// регистрация, восстановление, привязка. Иначе отметка от
+    /// прежнего устройства молчала бы сутки, а сервер не знал бы, куда
+    /// посылать пуш.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Storage`] — запись не удалась.
+    pub fn forget_notify_memo(&self) -> Result<()> {
+        for key in [
+            PUSH_MEMO_SETTING,
+            PUSH_MEMO_AT_SETTING,
+            NOTIFY_MEMO_SETTING,
+            NOTIFY_MEMO_AT_SETTING,
+        ] {
+            self.set_setting_int(key, 0)?;
+        }
+
+        Ok(())
+    }
+
+    /// Назван ли серверу этот самый токен не дольше суток назад.
+    fn memo_is_fresh(
+        &self,
+        memo_key: &str,
+        at_key: &str,
+        memo: i64,
+        now: Timestamp,
+    ) -> Result<bool> {
+        if self.setting_int(memo_key, 0)? != memo {
+            return Ok(false);
+        }
+        let at = self.setting_int(at_key, 0)?;
+        let age = now.as_millis().saturating_sub(at);
+
+        // Часы могли уйти назад: отрицательный возраст — «не знаю».
+        Ok(at > 0 && (0..TOKEN_MEMO_TTL_MILLIS).contains(&age))
+    }
+
+    /// Запоминает названный токен и время.
+    fn remember_memo(&self, memo_key: &str, at_key: &str, memo: i64, now: Timestamp) -> Result<()> {
+        self.set_setting_int(memo_key, memo)?;
+        self.set_setting_int(at_key, now.as_millis())
     }
 }
 
