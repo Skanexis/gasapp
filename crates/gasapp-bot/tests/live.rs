@@ -492,6 +492,16 @@ fn http_and_webhook(owner: &Client<HttpTransport>, data: &std::path::Path, bot_n
         assert_eq!(status, 403, "{headers}");
     }
 
+    // …а сервер на Node — управляет: его `fetch` добавляет `Sec-Fetch-Mode`
+    // каждому запросу, и это не повод отказывать мини-приложению.
+    let (status, _) = http_call(
+        port,
+        &format!(
+            "POST /getMe HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nSec-Fetch-Mode: cors\r\nUser-Agent: node\r\nAuthorization: Bearer s3cret\r\nContent-Length: 0\r\n\r\n"
+        ),
+    );
+    assert_eq!(status, 200);
+
     // Человек пишет боту — событие приходит на веб-хук с секретом.
     owner
         .add_contact_from_link(

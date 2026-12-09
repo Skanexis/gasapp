@@ -165,9 +165,12 @@ pub fn parse_request(raw: &[u8]) -> Result<ApiRequest> {
                 .split(';')
                 .next()
                 .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"));
-        } else if name.eq_ignore_ascii_case("origin")
-            || name.to_ascii_lowercase().starts_with("sec-fetch-")
+        } else if name.eq_ignore_ascii_case("origin") || name.eq_ignore_ascii_case("sec-fetch-site")
         {
+            // 🔐 Браузер сам ставит `Sec-Fetch-Site` каждому запросу, а странице
+            // подменить его нечем: это запрещённое имя заголовка. По одному
+            // `Sec-Fetch-Mode` судить нельзя — его шлёт и `fetch` в Node, то есть
+            // обычный сервер (так движок зовёт мини-приложение, а оно движок).
             from_browser = true;
         }
     }
@@ -360,9 +363,15 @@ mod tests {
         assert!(request("Host: [::1]:8081\r\n").host_allowed(&listening));
         assert!(request("").host_allowed(&listening));
 
-        // 🔐 Страница в браузере: её выдают `Origin` и `Sec-Fetch-*`.
+        // 🔐 Страница в браузере: её выдают `Origin` и `Sec-Fetch-Site`.
         assert!(request("Origin: https://evil.example\r\n").from_browser);
         assert!(request("Sec-Fetch-Site: cross-site\r\n").from_browser);
+        assert!(request("Sec-Fetch-Site: same-origin\r\n").from_browser);
+        // …но не сервер: `fetch` в Node посылает `Sec-Fetch-Mode` и ничего больше.
+        let server = request(
+            "Host: 127.0.0.1:8081\r\nSec-Fetch-Mode: cors\r\nAccept-Language: *\r\nUser-Agent: node\r\n",
+        );
+        assert!(!server.from_browser && server.host_allowed(&listening));
         // «Простой» запрос формы — без JSON, предварительной проверки нет.
         assert!(!request("Content-Type: text/plain\r\n").json);
 
