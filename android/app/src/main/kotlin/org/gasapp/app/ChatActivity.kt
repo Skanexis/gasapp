@@ -1044,6 +1044,7 @@ class ChatActivity : AppCompatActivity() {
                 keyChanged = contact?.keyChanged == true,
                 replaced = contact?.replaced == true,
                 keyConfirmed = contact?.keyConfirmed == true,
+                isBot = contact?.isBot == true,
                 request = request == FfiChatRequest.INCOMING,
                 blocked = blocked,
             )
@@ -1054,6 +1055,9 @@ class ChatActivity : AppCompatActivity() {
                 val (label, color) = when {
                     wasVerified -> R.string.chat_verified_state to R.color.status_ok
                     contact?.ktConfirmed == true -> R.string.chat_kt_state to R.color.accent_base
+                    // Бот — программа: «не сверен» было бы упрёком в том,
+                    // чего сделать нельзя (сверять цифры не с кем).
+                    contact?.isBot == true -> R.string.chat_bot_state to R.color.accent_base
                     else -> R.string.chat_unverified_state to R.color.text_muted
                 }
                 // Цветом — вместе с текстом (раздел 20.5): зелёный только

@@ -79,6 +79,7 @@ class SafetyNumberActivity : AppCompatActivity() {
             getString(R.string.safety_number_peer, peerName)
 
         accountId = intent.getStringExtra(EXTRA_ACCOUNT_ID).orEmpty()
+        this.peerName = peerName
 
         findViewById<GasAppButton>(R.id.mark_verified).setOnClickListener {
             // Отметка ставится только вручную: автоматическая обесценила
@@ -100,6 +101,9 @@ class SafetyNumberActivity : AppCompatActivity() {
 
     /** Счёт собеседника: по нему ядро находит его ключ. */
     private var accountId: String = ""
+
+    /** Имя собеседника — для объяснений на этом же экране. */
+    private var peerName: String = ""
 
     /** Показанные цифры — с ними сравнивается код собеседника. */
     private var shownDigits: String = ""
@@ -209,10 +213,15 @@ class SafetyNumberActivity : AppCompatActivity() {
                 // намеренно неинформативен, поэтому в UI показывается
                 // собственная строка, а не `e.message`.
                 .onFailure { error ->
-                    if (error is FfiException || error is IllegalStateException) {
-                        showUnavailable()
-                    } else {
-                        throw error
+                    when {
+                        // 🔴 Прежде и это было безличным «не получилось»:
+                        // у собеседника приложение старше пост-квантовой
+                        // половины ключа, и повторять бесполезно, пока он
+                        // не обновится.
+                        error is FfiException.PeerOutdated ->
+                            showUnavailable(getString(R.string.safety_peer_outdated, peerName))
+                        error is FfiException || error is IllegalStateException -> showUnavailable()
+                        else -> throw error
                     }
                 }
         }
@@ -226,11 +235,24 @@ class SafetyNumberActivity : AppCompatActivity() {
      * было понять, сверен ли собеседник.
      */
     private suspend fun renderMarkButtons() {
-        val verified = withContext(Dispatchers.IO) {
+        val contact = withContext(Dispatchers.IO) {
             runCatching {
-                Core.messenger().contacts().firstOrNull { it.accountId == accountId }?.verified
+                Core.messenger().contacts().firstOrNull { it.accountId == accountId }
             }.getOrNull()
         } ?: return
+        val verified = contact.verified
+
+        // Бот — программа: сверять цифры не с кем, и кнопки сверки здесь
+        // обещали бы проверку, которой не бывает.
+        if (contact.isBot) {
+            findViewById<TextView>(R.id.safety_number_peer).text =
+                getString(R.string.safety_number_bot, peerName)
+            findViewById<GasAppButton>(R.id.scan_safety_number).visibility = View.GONE
+            findViewById<GasAppButton>(R.id.mark_verified).visibility = View.GONE
+            findViewById<GasAppButton>(R.id.clear_verified).visibility = View.GONE
+
+            return
+        }
 
         findViewById<GasAppButton>(R.id.scan_safety_number).visibility = if (verified) View.GONE else View.VISIBLE
         findViewById<GasAppButton>(R.id.mark_verified).visibility = if (verified) View.GONE else View.VISIBLE
@@ -244,8 +266,8 @@ class SafetyNumberActivity : AppCompatActivity() {
      * которого не показаны, значило бы засчитать сверку, которой
      * не было.
      */
-    private fun showUnavailable() {
-        digits.text = getString(R.string.ffi_error)
+    private fun showUnavailable(message: String = getString(R.string.ffi_error)) {
+        digits.text = message
         findViewById<GasAppButton>(R.id.scan_safety_number).visibility = View.GONE
         findViewById<GasAppButton>(R.id.mark_verified).visibility = View.GONE
         findViewById<GasAppButton>(R.id.clear_verified).visibility = View.GONE

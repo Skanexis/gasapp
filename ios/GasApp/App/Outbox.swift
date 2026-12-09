@@ -17,7 +17,17 @@ import Foundation
 final class Outbox {
     static let shared = Outbox()
 
-    private var running = false
+    /// Сколько проходов идёт сейчас.
+    ///
+    /// ⚡ Прежде проход был строго один: пока первое сообщение летело
+    /// через Tor (секунды), написанное следом ждало его конца и уходило
+    /// с ним в одной серии — собеседник получал пачку. Теперь второй
+    /// проход уходит сразу; ядро держит в переписке не больше двух серий
+    /// в пути и не отдаёт одно сообщение двум (`CHAT_SERIES_PARALLEL`).
+    private var running = 0
+    /// Больше двух — это уже две цепочки Tor на переписку, а дальше
+    /// выигрыша нет: шифрование всё равно идёт по порядку.
+    private static let maxDrains = 2
     private var again = false
     private var retry: Task<Void, Never>?
 
@@ -48,16 +58,16 @@ final class Outbox {
     private func start() {
         retry?.cancel()
         retry = nil
-        if running {
+        if running >= Self.maxDrains {
             again = true
             return
         }
-        running = true
+        running += 1
         Task { await drain() }
     }
 
     private func drain() async {
-        defer { running = false }
+        defer { running -= 1 }
         var needRetry = false
         var followUp = false
         repeat {

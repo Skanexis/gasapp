@@ -538,6 +538,9 @@ struct ChatScreen: View {
     private var verificationLabel: (String, Color) {
         if contact?.verified == true { return (L10n.t("сверен лично", "verified in person", "verificato di persona"), GasAppColor.ok) }
         if contact?.ktConfirmed == true { return (L10n.t("ключ подтверждён журналом", "key confirmed by log", "chiave confermata dal registro"), GasAppColor.accent) }
+        // Бот — программа: «не сверен» здесь было бы упрёком в том,
+        // чего сделать нельзя (сверять цифры не с кем).
+        if contact?.isBot == true { return (L10n.t("бот · ключ из журнала", "bot · key from the log", "bot · chiave dal registro"), GasAppColor.accent) }
         return (L10n.t("не сверен", "not verified", "non verificato"), GasAppColor.textTertiary)
     }
 
@@ -1105,6 +1108,7 @@ struct ChatScreen: View {
             keyChanged: snap.contact?.keyChanged == true,
             replaced: snap.contact?.replaced == true,
             keyConfirmed: snap.contact?.keyConfirmed == true,
+            isBot: snap.contact?.isBot == true,
             request: snap.request == .incoming,
             blocked: snap.blocked
         )

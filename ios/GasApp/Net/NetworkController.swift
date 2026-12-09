@@ -83,10 +83,10 @@ final class NetworkController: @unchecked Sendable {
             pathWasDown = true
             // 🔋 Сети нет вовсе — приём и очередь не стучатся в пустоту:
             // вернувшаяся сеть разбудит их сама (ниже).
-            Task { @MainActor in Inbox.shared.deviceOnline = false }
+            Task { @MainActor in Inbox.shared.setDeviceOnline(false) }
             return
         }
-        Task { @MainActor in Inbox.shared.deviceOnline = true }
+        Task { @MainActor in Inbox.shared.setDeviceOnline(true) }
         let signature = path.availableInterfaces
             .map { "\($0.type)-\($0.name)" }
             .joined(separator: ",")

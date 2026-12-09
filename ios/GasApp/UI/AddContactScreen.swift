@@ -19,6 +19,9 @@ struct AddContactScreen: View {
     }
 
     @State private var link = ""
+    @State private var botName = ""
+    @State private var botError: String?
+    @State private var addingBot = false
     @State private var error: String?
     @State private var working = false
     @State private var ownLink: String?
@@ -56,6 +59,29 @@ struct AddContactScreen: View {
 
                 if let error {
                     Banner(title: L10n.t("Не получилось", "Didn’t work", "Non ha funzionato"), message: error, tone: .error)
+                }
+
+                // 🔴 Боту написать было нечем: QR он не покажет, ссылку не
+                // пришлёт, а имя упиралось в «сверьте код безопасности»
+                // с программой. Здесь — по имени; что это значит для
+                // безопасности, сказано прямо под полем.
+                Card {
+                    Text(L10n.t("Написать боту", "Message a bot", "Scrivere a un bot"))
+                        .font(GasFont.text(17, .bold))
+                        .foregroundStyle(GasAppColor.textPrimary)
+                    Text(L10n.t("Бот — программа, а не человек: его имя кончается на bot. Сверить код безопасности с ним не с кем, поэтому ключ берётся у сервера при первом обращении и дальше сторожится журналом ключей — сменится, и приложение предупредит.",
+                                "A bot is a program, not a person: its name ends with bot. There is nobody to compare a safety number with, so the key is taken from the server on first contact and then watched in the key log — if it changes, the app warns you.",
+                                "Un bot è un programma, non una persona: il suo nome finisce con bot. Non c’è nessuno con cui confrontare il numero di sicurezza, quindi la chiave viene presa dal server al primo contatto e poi sorvegliata dal registro delle chiavi: se cambia, l’app ti avvisa."))
+                        .font(GasFont.text(14)).foregroundStyle(GasAppColor.textSecondary)
+                    HStack(spacing: 10) {
+                        Text("@").foregroundStyle(GasAppColor.textTertiary)
+                        Field(title: L10n.t("Имя бота", "Bot name", "Nome del bot"), text: $botName, placeholder: L10n.t("имя_bot", "name_bot", "nome_bot"))
+                    }
+                    OutlineButton(title: L10n.t("Открыть переписку", "Open the chat", "Apri la chat"),
+                                  isEnabled: !botName.isEmpty && !addingBot) { addBot() }
+                    if let botError {
+                        Text(botError).font(GasFont.caption).foregroundStyle(GasAppColor.error)
+                    }
                 }
 
                 Card {
@@ -103,6 +129,38 @@ struct AddContactScreen: View {
         }) {
             ownLink = ContactLinks.webLink(from: own.0)
             ownQR = own.1
+        }
+    }
+
+    /// Бот по имени: контакт, чат и право писать — сразу
+    /// (`Messenger.addBotByName`). Сетевой вызов: ключ называет сервер.
+    private func addBot() {
+        guard let messenger = try? CoreStore.shared.current() else { return }
+        let name = botName.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "@", with: "")
+        addingBot = true
+        botError = nil
+        Task {
+            defer { addingBot = false }
+            do {
+                let contact = try await Background.run {
+                    try messenger.addBotByName(username: name, nowMillis: CoreStore.nowMillis)
+                }
+                Inbox.shared.touch()
+                onAdded(contact.username ?? name, contact.chatId)
+            } catch FfiError.InvalidArgument {
+                botError = L10n.t("Имя бота кончается на bot — например, gas_bot.",
+                                  "A bot name ends with bot — for example, gas_bot.",
+                                  "Il nome di un bot finisce con bot, per esempio gas_bot.")
+            } catch FfiError.IdentityChanged {
+                botError = L10n.t("Сервер называет для этого имени другой ключ. Откройте переписку и выберите ключ.",
+                                  "The server names a different key for this name. Open the chat and choose the key.",
+                                  "Il server indica una chiave diversa per questo nome. Apri la chat e scegli la chiave.")
+            } catch {
+                botError = L10n.t("Такого бота нет — или нет связи с сервером.",
+                                  "No such bot — or no connection to the server.",
+                                  "Nessun bot con questo nome, oppure manca la connessione al server.")
+            }
         }
     }
 

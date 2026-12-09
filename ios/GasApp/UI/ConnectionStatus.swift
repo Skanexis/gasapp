@@ -29,6 +29,10 @@ final class ConnectionStatus {
         case direct
         /// Маршрут открыт, а сервер не отвечает.
         case offline
+        /// У телефона нет сети вовсе — Wi-Fi и мобильная выключены или
+        /// вне зоны. Об этом система говорит сразу, и ждать сбоя
+        /// запроса, чтобы это показать, незачем.
+        case noNetwork
         /// Часы телефона сбиты — сервер отвергает запросы.
         case clockWrong
     }
@@ -61,12 +65,27 @@ final class ConnectionStatus {
         ticker = nil
     }
 
+    /// Сервер молчит: приём получил ошибку **и** сокет уведомлений не
+    /// открыт.
+    ///
+    /// 🔴 Прежде хватало одной ошибки приёма. Сокет при этом мог быть
+    /// открыт — то есть сервер отвечал прямо сейчас, — а полоса
+    /// говорила «Нет связи» до следующего удачного опроса: с открытым
+    /// сокетом он бывает через 30 с.
+    private var serverSilent: Bool {
+        Inbox.shared.lastError != nil && !NotificationSocket.shared.connected
+    }
+
     func refresh() {
         let network = NetworkController.shared
         let tor = network.torStatus
         let next: State
         if ClockCheck.off {
             next = .clockWrong
+        } else if !Inbox.shared.deviceOnline {
+            // Сети нет у самого телефона: это известно сразу (NWPathMonitor),
+            // и ни Tor, ни сервер тут ни при чём.
+            next = .noNetwork
         } else {
             switch network.currentMode {
             case .tor?:
@@ -74,7 +93,7 @@ final class ConnectionStatus {
                     next = network.isSearchingBridges ? .searchingBridges
                         : tor.stalled ? .stalled(percent: Int(tor.percent))
                         : .connecting(percent: Int(tor.percent), bridges: tor.bridges)
-                } else if Inbox.shared.lastError != nil {
+                } else if serverSilent {
                     next = .offline
                 } else if wasConnecting {
                     next = .justConnected(bridges: tor.bridges)
@@ -82,9 +101,9 @@ final class ConnectionStatus {
                     next = .quiet
                 }
             case .direct?:
-                next = Inbox.shared.lastError != nil ? .offline : .direct
+                next = serverSilent ? .offline : .direct
             case .socks5?:
-                next = Inbox.shared.lastError != nil ? .offline : .quiet
+                next = serverSilent ? .offline : .quiet
             case nil:
                 next = .quiet
             }
@@ -158,6 +177,9 @@ struct ConnectionStrip: View {
                         action(L10n.t("Повторить", "Retry", "Riprova"), tint: GasAppColor.error)
                     }
                 }
+            case .noNetwork:
+                strip(tint: GasAppColor.error, background: GasAppColor.errorDim, icon: "wifi.slash",
+                      text: L10n.t("Нет сети на телефоне", "The phone has no network", "Il telefono non ha rete"))
             case .clockWrong:
                 strip(tint: GasAppColor.warn, background: GasAppColor.warnDim, icon: "clock.badge.exclamationmark",
                       text: L10n.t("Неверное время на телефоне — включите «Автоматически»", "Phone clock is wrong — set it to automatic", "Orologio errato: impostalo su automatico"))
@@ -228,6 +250,7 @@ struct ConnectionBadge: View {
             case .searchingBridges: return (L10n.t("Ищем мост", "Finding bridge", "Cerco bridge"), GasAppColor.accent)
             case .direct: return (L10n.t("Напрямую", "Direct", "Diretta"), GasAppColor.warn)
             case .offline: return (L10n.t("Нет связи", "Offline", "Offline"), GasAppColor.error)
+            case .noNetwork: return (L10n.t("Нет сети", "No network", "Nessuna rete"), GasAppColor.error)
             case .clockWrong: return (L10n.t("Часы", "Clock", "Orologio"), GasAppColor.warn)
             }
         }()

@@ -83,6 +83,8 @@
     <string name="mark_verified">Отметить как сверенный</string>
     <string name="clear_verified">Снять отметку</string>
     <string name="safety_number_peer">Сверка с %1$s</string>
+    <string name="safety_number_bot">%1$s — бот, программа. Сверять цифры не с кем: его ключ закреплён при первом обращении и сторожится журналом ключей.</string>
+    <string name="safety_peer_outdated">У %1$s приложение старой версии — в нём ещё нет второй половины ключа, без которой код не посчитать. Попросите обновиться.</string>
     <string name="security_score">%1$d/%2$d</string>
     <string name="chat_verified_state">✓ Верифицирован</string>
     <string name="chat_unverified_state">Ключ не сверен — сверить</string>
@@ -648,6 +650,7 @@
     <string name="onboarding_add_bridge">Tor заблокирован? Добавить мост</string>
     <string name="onboarding_bridges_title">Мосты Tor</string>
     <string name="chat_kt_state">Ключ проверен журналом ключей — для полной уверенности сверьте лично</string>
+    <string name="chat_bot_state">Бот · ключ из журнала: сверять код не с кем</string>
     <string name="security_event_kt_foreign_key_for_own_name">Сервер показывал под вашим именем чужой ключ. Собеседники могли писать не вам — предупредите их лично</string>
     <string name="security_event_kt_log_forked">Журнал ключей сервера не совпал с тем, что он показывал раньше</string>
     <string name="security_event_kt_peer_log_differs">Собеседник видит другой журнал ключей сервера, чем вы. Сервер, возможно, показывает одному из вас подделку — сверьте safety number лично</string>

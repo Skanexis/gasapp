@@ -18,7 +18,23 @@ final class Inbox {
 
     /// Растёт при каждом новом приёме: экраны перечитывают данные.
     private(set) var revision = 0
+    /// Последняя ошибка приёма; `nil` — сервер отвечает.
+    /// Пишется через [`Inbox.setLastError`].
     private(set) var lastError: String?
+
+    /// Пишет ошибку приёма и сразу перечитывает полосу подключения.
+    ///
+    /// Прежде полоса узнавала об этом своим опросом (раз в 1–3 с) и ещё
+    /// пару секунд показывала прошлое: «иногда говорит, что соединения
+    /// нет, а когда нет — что есть».
+    ///
+    /// ⚠️ Не `didSet`: класс `@Observable`, а макрос заводит свои
+    /// акцессоры, и наблюдатель свойства с ними не уживается.
+    private func setLastError(_ value: String?) {
+        guard lastError != value else { return }
+        lastError = value
+        ConnectionStatus.shared.refresh()
+    }
     /// Сервер требует новую версию приложения (ответ `426`): переписка
     /// стоит, пока человек не обновится — сообщения ждут на сервере.
     private(set) var mustUpdate = false
@@ -39,7 +55,19 @@ final class Inbox {
 
     /// Есть ли у телефона сеть вообще (`NetworkController`, NWPathMonitor).
     /// Нет — опрос не идёт: вернувшаяся сеть зовёт `hurry()` сама.
-    var deviceOnline = true
+    ///
+    /// Это самый быстрый и самый точный признак «связи нет»: о нём
+    /// система говорит сразу, не дожидаясь, пока запрос упрётся
+    /// в таймаут. Пишется через [`Inbox.setDeviceOnline`].
+    private(set) var deviceOnline = true
+
+    /// Сеть у телефона появилась или пропала (`NWPathMonitor`): полоса
+    /// подключения узнаёт об этом сразу, а не со следующего опроса.
+    func setDeviceOnline(_ value: Bool) {
+        guard deviceOnline != value else { return }
+        deviceOnline = value
+        ConnectionStatus.shared.refresh()
+    }
 
     /// Пауза, пока сети нет вовсе: страховка на случай, если монитор
     /// пути промолчит о возвращении.
@@ -180,8 +208,8 @@ final class Inbox {
         // всё равно не ушёл бы (маршрут закрыт).
         if network.isConnectingTor {
             let percent = network.torStatus.percent
-            lastError = L10n.t("Подключение к Tor… \(percent)%", "Connecting to Tor… \(percent)%",
-                               "Connessione a Tor… \(percent)%")
+            setLastError(L10n.t("Подключение к Tor… \(percent)%", "Connecting to Tor… \(percent)%",
+                                "Connessione a Tor… \(percent)%"))
             return
         }
         do {
@@ -190,7 +218,7 @@ final class Inbox {
             }
             network.requestSucceeded()
             failuresInRow = 0
-            lastError = nil
+            setLastError(nil)
             // Сервер отвечает — очередь отправки в путь (если что-то ждёт).
             Outbox.shared.kick()
             // Сеть есть — дошёл ли токен уведомлений до сервера.
@@ -226,7 +254,7 @@ final class Inbox {
             // вернувшаяся сеть разбудит приём сама (`NetworkController`).
             if !deviceOnline {
                 interval = Self.offlineInterval
-                lastError = L10n.t("Нет связи с сервером", "No connection", "Nessuna connessione")
+                setLastError(L10n.t("Нет связи с сервером", "No connection", "Nessuna connessione"))
                 return
             }
             // Один сбой через Tor — обычное дело (цепочка перестроилась):
@@ -242,9 +270,9 @@ final class Inbox {
             // когда связь уже вернулась. Дальше — реже: при действительно
             // недоступном сервере поток повторов не нужен ни батарее, ни ему.
             interval = failuresInRow < 6 ? Self.chatInterval : min(Self.errorInterval, interval * 1.5)
-            lastError = ClockCheck.off
+            setLastError(ClockCheck.off
                 ? L10n.t("Неверное время на телефоне", "Phone clock is wrong", "L’orologio del telefono è sbagliato")
-                : L10n.t("Нет связи с сервером", "No connection", "Nessuna connessione")
+                : L10n.t("Нет связи с сервером", "No connection", "Nessuna connessione"))
         }
     }
 
@@ -347,10 +375,7 @@ final class Inbox {
     func serverReachable() {
         failuresInRow = 0
         Outbox.shared.kick()
-        if lastError != nil {
-            lastError = nil
-            ConnectionStatus.shared.refresh()
-        }
+        setLastError(nil)
     }
 
     /// Счётчик «прочитано»: чат открыли — значки списка и вкладки гаснут.

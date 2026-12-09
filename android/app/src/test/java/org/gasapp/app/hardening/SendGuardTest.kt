@@ -43,6 +43,31 @@ class SendGuardTest {
         assertEquals(Mode.REPLACED, SendGuard.decide(keyChanged = false, replaced = true, keyConfirmed = false))
     }
 
+    /**
+     * 🔐 Боту пишут без личной сверки: у программы нет ни экрана, ни
+     * голоса, и сверять код безопасности не с кем. Смена ключа бота —
+     * по-прежнему выбор человека, блокировка — тоже.
+     */
+    @Test
+    fun a_bot_needs_no_personal_check() {
+        assertEquals(
+            Mode.OPEN,
+            SendGuard.decide(keyChanged = false, replaced = false, keyConfirmed = false, isBot = true),
+        )
+        assertEquals(
+            Mode.CHOOSE_KEY,
+            SendGuard.decide(keyChanged = true, replaced = false, keyConfirmed = false, isBot = true),
+        )
+        assertEquals(
+            Mode.REPLACED,
+            SendGuard.decide(keyChanged = false, replaced = true, keyConfirmed = false, isBot = true),
+        )
+        assertEquals(
+            Mode.BLOCKED,
+            SendGuard.decide(keyChanged = false, replaced = false, keyConfirmed = false, isBot = true, blocked = true),
+        )
+    }
+
     /** 🔐 Непринятый запрос закрыт до согласия — даже при сверенном ключе. */
     @Test
     fun an_incoming_request_waits_for_consent() {

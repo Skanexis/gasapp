@@ -49,6 +49,22 @@ const OUTBOX_NETWORK_ATTEMPTS: u32 = 6;
 /// одно тело запроса, и оно с запасом меньше предела сервера.
 const OUTBOX_SERIES_BYTES: usize = 256 * 1024;
 
+/// Сколько серий в одну переписку бывает в пути одновременно.
+///
+/// ⚡ Было по одной. Через Tor круг занимает секунды, и всё, что человек
+/// написал, пока первая серия в пути, ждало её: собеседник получал
+/// сообщения пачками, хотя писали их по одному («если писать много,
+/// сообщения отправляются пачками»). Теперь вторая уходит сразу,
+/// по своей цепочке.
+///
+/// Больше двух не нужно: это уже две цепочки Tor на одну переписку,
+/// а шифрование серий всё равно идёт по порядку под замком ядра.
+///
+/// 🔐 Порядок у собеседника не страдает: сообщения показываются по
+/// времени отправителя, а ратчет и так обязан принимать конверты не по
+/// порядку — сервер вправе переставить их сам.
+pub(crate) const CHAT_SERIES_PARALLEL: usize = 2;
+
 /// Итог прохода по очереди.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct OutboxReport {
@@ -190,6 +206,12 @@ impl<T: Transport> Client<T> {
                 report.remaining = report.remaining.saturating_add(1);
                 continue;
             }
+            // Уже отдано серии, что сейчас в пути (`flush_outbox_peer`):
+            // отправить его ещё раз значило бы дубль у собеседника.
+            if self.message_in_flight(&message.id) {
+                report.remaining = report.remaining.saturating_add(1);
+                continue;
+            }
             // В эту переписку уже доставляет другой (`flush_outbox_peer`).
             let Some(_busy) = self.claim_chat(&message.chat_id) else {
                 stopped.insert(message.chat_id);
@@ -295,11 +317,16 @@ impl<T: Transport> Client<T> {
             report.remaining = 1;
             return Ok(report);
         };
+        // Из очереди — то, чего нет в другой серии, что сейчас в пути:
+        // иначе два прохода отправили бы одно сообщение дважды.
+        // Выбор и пометка — под замком ядра, который доставка уступает
+        // только после них (`client::yielding`).
         let queue: Vec<_> = self
             .storage
             .queued_outgoing(OUTBOX_BATCH)?
             .into_iter()
             .filter(|message| message.chat_id == chat_id)
+            .filter(|message| !self.message_in_flight(&message.id))
             .collect();
         if queue.is_empty() {
             return Ok(report);
@@ -318,6 +345,7 @@ impl<T: Transport> Client<T> {
         let series = queue.get(..take).unwrap_or_default();
         let waiting = u32::try_from(queue.len().saturating_sub(take)).unwrap_or(u32::MAX);
         report.remaining = waiting;
+        let _in_flight = self.hold_in_flight(series);
 
         let outcomes =
             match self.deliver_texts(&peer_username, &chat_id, series, &identity, now, rng) {
@@ -494,13 +522,40 @@ impl<T: Transport> Client<T> {
         Ok(results)
     }
 
-    /// Занять переписку для доставки; `None` — в неё уже доставляют.
+    /// Занять место под серию в переписку; `None` — в пути уже
+    /// [`CHAT_SERIES_PARALLEL`].
     fn claim_chat(&self, chat: &ChatId) -> Option<ChatBusy<'_>> {
         let mut busy = self.outbox_busy.lock().ok()?;
-        busy.insert(*chat).then(|| ChatBusy {
+        let running = busy.entry(*chat).or_insert(0);
+        if *running >= CHAT_SERIES_PARALLEL {
+            return None;
+        }
+        *running = running.saturating_add(1);
+
+        Some(ChatBusy {
             busy: &self.outbox_busy,
             chat: *chat,
         })
+    }
+
+    /// Отдано ли сообщение серии, которая сейчас в пути.
+    fn message_in_flight(&self, id: &MessageId) -> bool {
+        self.outbox_inflight
+            .lock()
+            .is_ok_and(|in_flight| in_flight.contains(id))
+    }
+
+    /// Помечает серию «в пути» до конца доставки.
+    fn hold_in_flight(&self, series: &[QueuedMessage]) -> InFlight<'_> {
+        let ids: Vec<MessageId> = series.iter().map(|message| message.id).collect();
+        if let Ok(mut in_flight) = self.outbox_inflight.lock() {
+            in_flight.extend(ids.iter().copied());
+        }
+
+        InFlight {
+            in_flight: &self.outbox_inflight,
+            ids,
+        }
     }
 
     /// «Повторить» у не ушедшего текста: снова в очередь, тем же
@@ -612,14 +667,37 @@ impl<T: Transport> Client<T> {
 
 /// Освобождает переписку после доставки — и при ошибке тоже.
 struct ChatBusy<'a> {
-    busy: &'a std::sync::Mutex<HashSet<ChatId>>,
+    busy: &'a std::sync::Mutex<HashMap<ChatId, usize>>,
     chat: ChatId,
 }
 
 impl Drop for ChatBusy<'_> {
     fn drop(&mut self) {
         if let Ok(mut busy) = self.busy.lock() {
-            busy.remove(&self.chat);
+            let done = busy.get_mut(&self.chat).is_none_or(|running| {
+                *running = running.saturating_sub(1);
+                *running == 0
+            });
+            if done {
+                busy.remove(&self.chat);
+            }
+        }
+    }
+}
+
+/// Снимает пометку «в пути» с серии — и при ошибке тоже: иначе её
+/// сообщения остались бы в очереди невидимыми для следующих проходов.
+struct InFlight<'a> {
+    in_flight: &'a std::sync::Mutex<HashSet<MessageId>>,
+    ids: Vec<MessageId>,
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut in_flight) = self.in_flight.lock() {
+            for id in &self.ids {
+                in_flight.remove(id);
+            }
         }
     }
 }
@@ -630,5 +708,75 @@ struct OutboxRunning<'a>(&'a std::sync::atomic::AtomicBool);
 impl Drop for OutboxRunning<'_> {
     fn drop(&mut self) {
         self.0.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gasapp_net::client::{HttpRequest, HttpResponse};
+    use gasapp_storage::Storage;
+
+    /// Транспорт без сети: занятость переписки сети не касается.
+    struct NoNetwork;
+
+    impl Transport for NoNetwork {
+        fn execute(&self, _request: &HttpRequest) -> Result<HttpResponse> {
+            Err(GasAppError::Network)
+        }
+    }
+
+    fn open_client() -> (Client<NoNetwork>, tempfile::TempDir) {
+        let directory = tempfile::tempdir().expect("каталог");
+        let path = directory
+            .path()
+            .join("gasapp.db")
+            .to_string_lossy()
+            .into_owned();
+        let storage = Storage::new(&path, &[0x5Au8; 32]).expect("база");
+
+        (Client::new(NoNetwork, storage), directory)
+    }
+
+    /// ⚡ В одну переписку бывает две серии в пути — вторая не ждёт
+    /// круга первой через Tor; третья ждёт.
+    #[test]
+    fn a_chat_takes_two_series_at_a_time() {
+        let (client, _dir) = open_client();
+        let chat = ChatId::from_uuid(uuid::Uuid::from_u128(7));
+
+        let first = client.claim_chat(&chat).expect("первая");
+        let second = client.claim_chat(&chat).expect("вторая");
+        assert!(client.claim_chat(&chat).is_none(), "третья ждёт");
+
+        drop(second);
+        let third = client.claim_chat(&chat).expect("место освободилось");
+
+        drop(first);
+        drop(third);
+        assert!(client.claim_chat(&chat).is_some(), "переписка свободна");
+    }
+
+    /// 🔐 Сообщение, отданное серии, второй серии не достаётся: иначе
+    /// параллельные проходы отправили бы его дважды.
+    #[test]
+    fn a_message_in_flight_is_not_taken_twice() {
+        let (client, _dir) = open_client();
+        let message = QueuedMessage {
+            id: MessageId::from_uuid(uuid::Uuid::from_u128(11)),
+            chat_id: ChatId::from_uuid(uuid::Uuid::from_u128(7)),
+            text: "привет".to_owned(),
+            reply_to: None,
+            timestamp: Timestamp::from_millis(0),
+        };
+
+        assert!(!client.message_in_flight(&message.id));
+        {
+            let _held = client.hold_in_flight(std::slice::from_ref(&message));
+            assert!(client.message_in_flight(&message.id));
+        }
+        // Доставка кончилась — сообщение снова видно очереди (сбой сети
+        // вернул бы его в неё же).
+        assert!(!client.message_in_flight(&message.id));
     }
 }

@@ -85,6 +85,12 @@ final class SendModeTests: XCTestCase {
         XCTAssertEqual(SendMode.decide(keyChanged: false, replaced: false, keyConfirmed: false, request: true), .request)
         XCTAssertEqual(SendMode.decide(keyChanged: false, replaced: false, keyConfirmed: false), .confirmKey)
         XCTAssertEqual(SendMode.decide(keyChanged: false, replaced: false, keyConfirmed: true), .open)
+        // 🔐 Боту пишут без личной сверки: сверять цифры не с кем.
+        // Смена ключа бота — по-прежнему выбор ключа человеком.
+        XCTAssertEqual(SendMode.decide(keyChanged: false, replaced: false, keyConfirmed: false, isBot: true), .open)
+        XCTAssertEqual(SendMode.decide(keyChanged: true, replaced: false, keyConfirmed: false, isBot: true), .chooseKey)
+        XCTAssertEqual(SendMode.decide(keyChanged: false, replaced: true, keyConfirmed: false, isBot: true), .replaced)
+        XCTAssertEqual(SendMode.decide(keyChanged: false, replaced: false, keyConfirmed: false, isBot: true, blocked: true), .blocked)
     }
 }
 

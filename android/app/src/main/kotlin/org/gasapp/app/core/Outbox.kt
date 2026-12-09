@@ -51,7 +51,22 @@ object Outbox {
     /** Растёт, когда очередь что-то доставила или пометила «не отправлено». */
     val revision: StateFlow<Int> = _revision
 
-    private var running = false
+    /**
+     * Сколько проходов идёт сейчас.
+     *
+     * ⚡ Прежде проход был строго один: пока первое сообщение летело
+     * через Tor (секунды), написанное следом ждало его конца и уходило
+     * с ним одной серией — собеседник получал пачку. Теперь второй
+     * проход уходит сразу; ядро держит в переписке не больше двух серий
+     * в пути и одно сообщение двум не отдаёт (`CHAT_SERIES_PARALLEL`).
+     */
+    private var running = 0
+
+    /**
+     * Больше двух — это уже две цепочки Tor на одну переписку, а дальше
+     * выигрыша нет: шифрование всё равно идёт по порядку под замком ядра.
+     */
+    private const val MAX_DRAINS = 2
     private var again = false
     private var retry: Job? = null
 
@@ -69,11 +84,11 @@ object Outbox {
     private fun start() {
         retry?.cancel()
         retry = null
-        if (running) {
+        if (running >= MAX_DRAINS) {
             again = true
             return
         }
-        running = true
+        running++
         AppScope.launch { drain() }
     }
 
@@ -107,7 +122,7 @@ object Outbox {
                 followUp = !report.offline && report.remaining > 0u
             } while (again)
         } finally {
-            running = false
+            running--
         }
         // 🔋 Сети нет вовсе — повторять незачем: вернувшаяся сеть зовёт
         // kick() сама (NetworkWatch).

@@ -206,6 +206,13 @@ struct BotsScreen: View {
 
     @ViewBuilder
     private func botActions(_ bot: FfiBot) -> some View {
+        // Написать своему боту — отсюда: иначе переписку с ним открыть
+        // нечем (QR он не покажет, ссылку не пришлёт).
+        if !bot.pending {
+            Button { model.pendingMention = bot.username } label: {
+                Label(L10n.t("Написать", "Message", "Scrivi"), systemImage: "bubble.left.and.text.bubble.right")
+            }
+        }
         if bot.tokenSaved {
             Button { pinFor = .show(bot) } label: {
                 Label(L10n.t("Показать токен", "Show token", "Mostra token"), systemImage: "eye")

@@ -91,6 +91,22 @@ pub fn bot_username(raw: &str) -> Result<String> {
     }
 }
 
+/// Бот ли это — по имени: у бота оно кончается на `bot`.
+///
+/// 🔐 Одно правило на ядро и оба приложения: интерфейс не держит своей
+/// копии (`CONTRIBUTING.md`, правило про имена). От этого зависит, что
+/// показывает экран сверки: с ботом сверять код не с кем.
+///
+/// ⚠️ На этом держится и доверие ключу бота при первом обращении
+/// (`Client::add_bot_by_name`). Держится оно потому, что имя на `bot`
+/// сервер отдаёт только ботам: человеку с таким именем он отказывает
+/// в регистрации (`/v1/accounts/register`), и назваться ботом,
+/// чтобы обойти сверку, нельзя.
+#[must_use]
+pub fn is_bot_name(raw: &str) -> bool {
+    bot_username(raw).is_ok()
+}
+
 /// Разбирает строку `gasapp-bot:<имя>:<токен>`.
 fn parse_token(token: &str) -> Result<(String, String)> {
     let rest = token
@@ -328,6 +344,17 @@ mod tests {
         assert!(bot_username("helper").is_err());
         assert!(bot_username("bot").is_err());
         assert!(bot_username("хелперbot").is_err());
+    }
+
+    /// Признак бота — то же правило, что у имени: интерфейс решает по
+    /// нему, предлагать ли сверку кода безопасности.
+    #[test]
+    fn bots_are_recognised_by_name() {
+        assert!(is_bot_name("gas_bot"));
+        assert!(is_bot_name("@Gas_Bot"));
+        assert!(!is_bot_name("babbason"));
+        assert!(!is_bot_name("bot"));
+        assert!(!is_bot_name("robot_"));
     }
 
     #[test]

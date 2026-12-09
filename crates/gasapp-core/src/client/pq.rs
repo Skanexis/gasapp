@@ -23,7 +23,7 @@ use gasapp_protocol::{Fingerprint, SafetyNumber};
 use gasapp_types::{AccountId, GasAppError, PublicKeyBytes, Result, Timestamp};
 use rand_core::RngCore;
 
-use super::{hex, peer_account, unhex, Client};
+use super::{hex, parse_public_key, peer_account, unhex, Client};
 
 impl<T: Transport> Client<T> {
     /// Своя пост-квантовая половина; заводится при первом обращении.
@@ -131,6 +131,69 @@ impl<T: Transport> Client<T> {
             }
             None => self.storage.set_contact_pq_hash(account, &hash),
         }
+    }
+
+    /// Добирает пост-квантовые половины контактов, у которых её ещё нет.
+    ///
+    /// 🔴 Прежде её добирал экран сверки — в тот самый миг, когда человек
+    /// его открыл: круг через Tor, и при любом сбое вместо цифр
+    /// «код пока не удалось получить». У контактов, заведённых до
+    /// пост-квантовой половины или из входящего сообщения старого
+    /// клиента, экран не работал вовсе.
+    ///
+    /// Теперь это делается заранее, в окне обслуживания (замок ядра
+    /// отпускается на время запроса), и код безопасности показывается
+    /// без сети — мгновенно.
+    ///
+    /// Возвращает, скольким контактам половина добрана. Сбой по одному
+    /// контакту не мешает остальным: следующий проход попробует снова.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Storage`] — список контактов не прочитался.
+    pub fn fill_missing_contact_pq(&self, now: Timestamp, limit: usize) -> Result<usize> {
+        // 🔐 Окно обслуживания: на время каждого запроса платформа
+        // отпускает замок ядра — иначе этот добор держал бы его все свои
+        // круги через Tor и стал бы той самой задержкой, от которой
+        // он избавляет. Проверки от этого не меняются: ответ сверяется
+        // с известным ключом и записывается уже после него.
+        let _window = super::yielding::maintenance_window();
+        let mut filled = 0;
+        for row in self.storage.list_contacts(u32::MAX)? {
+            if filled >= limit {
+                break;
+            }
+            // Заменённый ключ не трогаем: имя ведёт уже к другому,
+            // и discovery по нему ответил бы про новый.
+            if row.replaced {
+                continue;
+            }
+            let Some(name) = row.username.clone() else {
+                continue;
+            };
+            if self.storage.contact_pq_hash(&row.account_id)?.is_some() {
+                continue;
+            }
+            let Ok(identity) = row.identity_key.as_slice().try_into().map(PublicKeyBytes::new)
+            else {
+                continue;
+            };
+            // Этот контакт — не тот ключ, что сервер называет для имени
+            // (смена ключа): половину добирать нечему, решает человек.
+            let Ok(found) = self.discover_for_receipt(&name, now) else {
+                continue;
+            };
+            if parse_public_key(&found.identity_key).ok() != Some(identity) {
+                continue;
+            }
+            // 🔐 Проверки те же, что на экране сверки: привязка к
+            // классическому ключу и совпадение с запомненным хешем.
+            if self.verified_peer_pq(&found, &identity, now).is_ok() {
+                filled = filled.saturating_add(1);
+            }
+        }
+
+        Ok(filled)
     }
 
     /// Safety number по гибридным отпечаткам: классический ключ ‖ хеш

@@ -63,6 +63,8 @@
     <string name="mark_verified">Segna come confrontato</string>
     <string name="clear_verified">Rimuovi il segno</string>
     <string name="safety_number_peer">Confronto con %1$s</string>
+    <string name="safety_number_bot">%1$s è un bot, un programma. Non c’è nessuno con cui confrontare le cifre: la sua chiave è fissata al primo contatto e sorvegliata dal registro delle chiavi.</string>
+    <string name="safety_peer_outdated">%1$s ha una versione dell’app senza la seconda metà della chiave, necessaria per il codice. Chiedigli di aggiornare.</string>
     <string name="security_score">%1$d/%2$d</string>
     <string name="chat_verified_state">✓ Verificato</string>
     <string name="chat_unverified_state">Non verificato: confronta il numero di sicurezza</string>
@@ -511,6 +513,7 @@ Non hai GasApp? Il link ti mostra dove scaricarla.</string>
     <string name="onboarding_add_bridge">Tor bloccato? Aggiungi un bridge</string>
     <string name="onboarding_bridges_title">Bridge di Tor</string>
     <string name="chat_kt_state">Chiave verificata dal registro delle chiavi: confrontala di persona per una certezza totale</string>
+    <string name="chat_bot_state">Bot · chiave dal registro: non c’è nessuno con cui confrontare un codice</string>
     <string name="security_event_kt_foreign_key_for_own_name">Il server ha mostrato una chiave diversa sotto il tuo nome. I tuoi contatti potrebbero essere stati indirizzati a qualcun altro: avvisali di persona</string>
     <string name="security_event_kt_log_forked">Il registro delle chiavi del server non corrispondeva a quanto mostrato prima</string>
     <string name="security_event_kt_peer_log_differs">Un contatto vede un registro delle chiavi del server diverso dal tuo. Il server potrebbe mostrarne uno falso a uno di voi: confrontate i numeri di sicurezza di persona</string>

@@ -361,6 +361,11 @@ pub struct FfiContact {
     pub key_confirmed: bool,
     /// Подтверждён только журналом ключей — без личной сверки.
     pub kt_confirmed: bool,
+    /// Это бот — программа, а не человек (имя на `bot`).
+    ///
+    /// ⚠️ Сверить код безопасности с ботом не с кем. Экран сверки
+    /// обязан сказать это, а не предлагать сверку, которой не бывает.
+    pub is_bot: bool,
 }
 
 /// Найденное сообщение вместе с его чатом.
@@ -514,6 +519,10 @@ const YIELD_TO_SENDS: std::time::Duration = std::time::Duration::from_secs(20);
 /// Сколько кругов доставки в переписку за один зов [`Messenger::flush_outbox`]
 /// (круг — серия до 16 сообщений): больше уйдёт следующим зовом.
 const OUTBOX_ROUNDS: usize = 32;
+
+/// Скольким контактам за один проход обслуживания добирается
+/// пост-квантовая половина ключа (каждая — запрос через Tor).
+const PQ_FILL_PER_MAINTENANCE: usize = 4;
 
 /// Как часто обслуживание сверяет своё имя с журналом ключей: не на
 /// каждый вход в приложение — проверка ходит в сеть под замком ядра, и
@@ -823,15 +832,19 @@ impl Messenger {
     /// следует в фоновом потоке. Повторное письмо на тот же адрес
     /// сервер отправит не раньше чем через минуту.
     ///
+    /// ⚡ Без замка ядра — как discovery: запрос кода не трогает ни
+    /// сессий, ни очереди, ни хранилища, он только считает
+    /// proof-of-work и ходит на сервер. Прежде замок держался всё это
+    /// время: по замерам — до 32 секунд, в которые в приложении не шло
+    /// ничего, ни приём, ни отправка.
+    ///
     /// # Errors
     ///
     /// [`FfiError::InvalidEmail`] — строка не похожа на адрес;
     /// [`FfiError::Core`] — сервер недоступен, письмо запрошено слишком
     /// рано либо сервер не смог его отправить.
     pub fn request_email_code(&self, email: String) -> Result<(), FfiError> {
-        let client = self.client()?;
-
-        guard(|| client.request_email_code(&email))
+        guard(|| self.client.request_email_code(&email))
     }
 
     /// Регистрирует новый аккаунт.
@@ -1727,6 +1740,32 @@ impl Messenger {
         Ok(contact_to_ffi(&contact))
     }
 
+    /// Заводит бота по имени и открывает с ним переписку.
+    ///
+    /// 🔴 Прежде боту нельзя было написать вовсе: контакт заводился
+    /// только по QR или ссылке собеседника, а у бота нет ни того, ни
+    /// другого — экран чата упирался в «сверьте код безопасности»
+    /// с программой. Ключ бота называет сервер и сторожит журнал
+    /// ключей (`Client::add_bot_by_name`).
+    ///
+    /// Сетевой вызов.
+    ///
+    /// # Errors
+    ///
+    /// [`FfiError::Core`] с [`GasAppError::InvalidUsername`] — имя не
+    /// кончается на `bot`; [`FfiError::Core`] — имени нет или нет связи;
+    /// [`FfiError::IdentityChanged`] — сервер называет другой ключ.
+    pub fn add_bot_by_name(
+        &self,
+        username: String,
+        now_millis: i64,
+    ) -> Result<FfiContact, FfiError> {
+        let client = self.client()?;
+        let contact =
+            guard(|| client.add_bot_by_name(&username, Timestamp::from_millis(now_millis)))?;
+        Ok(contact_to_ffi(&contact))
+    }
+
     /// Добавляет контакт по ссылке или QR без сети — чат открывается
     /// сразу; затем — [`Messenger::add_contact_from_link`] в фоне: сверка
     /// имени с сервером. Без сетевого замка: не ждёт идущего приёма.
@@ -1808,10 +1847,19 @@ impl Messenger {
                 .unwrap_or_default();
             // Вне замка ядра: discovery и запись половины ключа собеседника
             // сессий не касаются, а через Tor запрос не ждёт за приёмом.
-            return guard(|| {
+            return match guard(|| {
                 self.client
                     .safety_number_fetching(&account, Timestamp::from_millis(now))
-            });
+            }) {
+                // 🔴 Прежде и то, и другое приходило экрану одним
+                // `Core`, и он говорил про «перебой сети Tor»: человеку
+                // предлагали повторить там, где повтор не помогал
+                // никогда (у собеседника приложение старше
+                // пост-квантовой половины).
+                Err(FfiError::Core(GasAppError::Uninitialized)) => Err(FfiError::PeerOutdated),
+                Err(FfiError::Core(GasAppError::Network)) => Err(FfiError::Network),
+                other => other,
+            };
         }
         local
     }
@@ -2065,6 +2113,16 @@ impl Messenger {
                 *at = Some(now_millis);
             }
         }
+
+        // Пост-квантовые половины контактов, у которых её ещё нет, —
+        // заранее: экран сверки показывает код без сети (прежде он
+        // спрашивал сервер при открытии и при сбое Tor не показывал
+        // ничего). Несколько за проход: каждая — круг через Tor.
+        let _ = guard(|| {
+            client
+                .fill_missing_contact_pq(now, PQ_FILL_PER_MAINTENANCE)
+                .map(|_| ())
+        });
 
         Ok(FfiPreKeyMaintenance {
             rotated_signed: report.rotated_signed,
@@ -2655,6 +2713,7 @@ fn contact_to_ffi(contact: &gasapp_core::client::Contact) -> FfiContact {
         replaced: contact.replaced,
         key_confirmed: contact.key_confirmed,
         kt_confirmed: contact.kt_confirmed,
+        is_bot: contact.is_bot,
     }
 }
 

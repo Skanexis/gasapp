@@ -77,7 +77,7 @@ mod web_app;
 mod yielding;
 
 pub use blocks::ReportOutcome;
-pub use bots::{bot_username, BotInfo, BOT_SUFFIX, BOT_TOKEN_PREFIX};
+pub use bots::{bot_username, is_bot_name, BotInfo, BOT_SUFFIX, BOT_TOKEN_PREFIX};
 pub use channel_closed::{ChannelJoinRequestInfo, ChannelMember, PendingChannelJoin};
 pub use channels::{
     AccountRestriction, Channel, ChannelAdminInfo, ChannelAttachment, ChannelEntry, ChannelPreview,
@@ -209,6 +209,15 @@ pub struct Contact {
     /// Ключ подтверждён только журналом ключей (§9.7) — без личной
     /// сверки. Интерфейс показывает это отдельно: личная сверка сильнее.
     pub kt_confirmed: bool,
+    /// Это бот — программа, а не человек (имя кончается на `bot`,
+    /// см. [`bots::bot_username`]).
+    ///
+    /// ⚠️ Сверить код безопасности с ботом не с кем: у него нет экрана
+    /// и нет человека, который прочитал бы цифры вслух. Ключ бота
+    /// закрепляется при первом обращении и дальше сторожится журналом
+    /// ключей — интерфейс обязан говорить это прямо, а не предлагать
+    /// сверку, которой не бывает.
+    pub is_bot: bool,
 }
 
 /// Найденное сообщение вместе с чатом, которому оно принадлежит.
@@ -390,10 +399,20 @@ pub struct Client<T: Transport> {
     /// прохода сразу (доставка уступает замок ядра) отправили бы одно
     /// сообщение дважды.
     outbox_running: std::sync::atomic::AtomicBool,
-    /// Переписки, в которые сейчас идёт доставка из очереди: в каждую —
-    /// одна за раз (порядок сообщений и без двойной отправки), разные —
-    /// параллельно ([`Client::flush_outbox_peer`]).
-    outbox_busy: Mutex<HashSet<ChatId>>,
+    /// Сколько серий сейчас в пути в каждую переписку: не больше
+    /// [`outbox::CHAT_SERIES_PARALLEL`] ([`Client::flush_outbox_peer`]).
+    ///
+    /// ⚡ Прежде здесь было «занято/свободно»: в переписку шла одна серия
+    /// за раз, и написанное, пока она в пути, ждало её конца — через Tor
+    /// это секунды, и сообщения приходили собеседнику пачками. Теперь
+    /// вторая серия уходит, не дожидаясь первой; какие сообщения в ней,
+    /// решает [`Client::outbox_inflight`], так что дважды не уходит
+    /// ничего.
+    outbox_busy: Mutex<HashMap<ChatId, usize>>,
+    /// Сообщения, уже отданные серии, что сейчас в пути: следующая серия
+    /// их не берёт. Только в памяти — приложение закрылось, и всё
+    /// неотправленное снова просто стоит в очереди.
+    outbox_inflight: Mutex<HashSet<MessageId>>,
     /// Открытый ключ улик к жалобам, вшитый сборкой
     /// ([`Client::pin_report_evidence_key`]); `None` — сборка его не знает.
     evidence_pin: Mutex<Option<[u8; 32]>>,
@@ -485,7 +504,8 @@ impl<T: Transport> Client<T> {
             outbox_attempts: Mutex::new(HashMap::new()),
             history_running: std::sync::atomic::AtomicBool::new(false),
             outbox_running: std::sync::atomic::AtomicBool::new(false),
-            outbox_busy: Mutex::new(HashSet::new()),
+            outbox_busy: Mutex::new(HashMap::new()),
+            outbox_inflight: Mutex::new(HashSet::new()),
             evidence_pin: Mutex::new(None),
             linking: linking::LinkState::default(),
             cached_sends: Mutex::new(HashSet::new()),
@@ -2889,13 +2909,14 @@ impl<T: Transport> Client<T> {
         Ok(Contact {
             account_id,
             identity: link.identity,
-            username: hint,
+            username: hint.clone(),
             chat_id: Some(chat_id),
             verified: false,
             key_changed: false,
             replaced: false,
             key_confirmed: true,
             kt_confirmed: false,
+            is_bot: hint.as_deref().is_some_and(bots::is_bot_name),
         })
     }
 
@@ -3062,13 +3083,14 @@ impl<T: Transport> Client<T> {
         Ok(Contact {
             account_id,
             identity: link.identity,
-            username,
+            username: username.clone(),
             chat_id: Some(chat_id),
             verified: false,
             key_changed,
             replaced: false,
             key_confirmed: true,
             kt_confirmed: false,
+            is_bot: username.as_deref().is_some_and(bots::is_bot_name),
         })
     }
 
@@ -3085,6 +3107,60 @@ impl<T: Transport> Client<T> {
     ///
     /// Как у [`Client::discover_contact`].
     pub fn add_contact_by_mention(&self, name: &str, now: Timestamp) -> Result<Contact> {
+        // Имя бота — тот же путь, но в журнале безопасности это другое
+        // событие: ключ программы закрепляется не так, как ключ
+        // человека, которого можно переспросить (`add_bot_by_name`).
+        let event = if bots::is_bot_name(name) {
+            "bot_added_by_name"
+        } else {
+            "contact_confirmed_by_mention"
+        };
+
+        self.add_contact_trusting_server(name, event, now)
+    }
+
+    /// Заводит бота по имени и разрешает писать ему сразу.
+    ///
+    /// # Почему по имени, когда людей так добавлять нельзя
+    ///
+    /// 🔴 Прежде написать боту было **нечем**: контакт заводился только
+    /// по QR или ссылке собеседника, а у бота нет ни телефона, чтобы
+    /// показать QR, ни человека, который прислал бы ссылку. Имя бота
+    /// приходило из объявления его владельца — и упиралось в экран, где
+    /// предлагалось «сверить код безопасности» с программой.
+    ///
+    /// # 🔐 Чем это держится
+    ///
+    /// Ключ бота называет сервер — доверие при первом использовании, как
+    /// у нажатого `@имя` ([`Client::add_contact_by_mention`]). Дальше его
+    /// сторожит журнал ключей: подменить ключ бота одному человеку, не
+    /// показав подмену всем, сервер не может, а смена ключа известного
+    /// имени — по-прежнему [`GasAppError::IdentityChanged`] и запрет
+    /// отправки до решения человека. Событие пишется в журнал
+    /// безопасности.
+    ///
+    /// ⚠️ Это слабее личной сверки, и иначе с ботом быть не может:
+    /// сверять цифры не с кем. Интерфейс обязан сказать это прямо.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::InvalidUsername`] — имя не на `bot`;
+    /// прочее — как у [`Client::discover_contact`].
+    pub fn add_bot_by_name(&self, raw: &str, now: Timestamp) -> Result<Contact> {
+        let name = bots::bot_username(raw)?;
+
+        self.add_contact_trusting_server(&name, "bot_added_by_name", now)
+    }
+
+    /// Общее для [`Client::add_contact_by_mention`] и
+    /// [`Client::add_bot_by_name`]: найти по имени, закрепить названный
+    /// сервером ключ и записать в журнал безопасности, чем именно.
+    fn add_contact_trusting_server(
+        &self,
+        name: &str,
+        event: &str,
+        now: Timestamp,
+    ) -> Result<Contact> {
         let mut contact = self.discover_contact(name, now)?;
         if contact.key_changed || contact.replaced {
             return Ok(contact);
@@ -3092,8 +3168,7 @@ impl<T: Transport> Client<T> {
         if !contact.key_confirmed && !contact.verified {
             self.storage
                 .mark_contact_confirmed_by_link(&contact.account_id)?;
-            self.storage
-                .log_security_event("contact_confirmed_by_mention", None, now)?;
+            self.storage.log_security_event(event, None, now)?;
             contact.key_confirmed = true;
         }
         if let Some(chat_id) = contact.chat_id {
@@ -3156,6 +3231,16 @@ impl<T: Transport> Client<T> {
                 if self.kt_verify_contact(name, &advertised, pq, now)? == KtVerdict::Verified {
                     self.storage.mark_contact_confirmed_by_kt(&account)?;
                 }
+            }
+            // Бот моложе суток журналом ещё не подтверждается, а сверить
+            // код безопасности с программой не с кем: ключ закрепляется
+            // при первом обращении — здесь, чтобы экран чата сразу дал
+            // писать, а не требовал сверки, которой не бывает (то же
+            // решение, что в `check_advertised_identity`).
+            if bots::is_bot_name(name) {
+                self.storage.mark_contact_confirmed_by_link(&account)?;
+                self.storage
+                    .log_security_event("bot_key_pinned_on_first_contact", None, now)?;
             }
         }
 
@@ -3846,6 +3931,30 @@ impl<T: Transport> Client<T> {
             }
         }
 
+        // …или это бот, и ключ у имени один — названный сейчас.
+        //
+        // 🔴 Прежде боту нельзя было ни написать, ни ответить: сверить
+        // код безопасности не с кем (у программы нет ни экрана, ни
+        // голоса), ссылки и QR она не присылает, а журнал ключей
+        // подтверждает ключ лишь через сутки после появления. Только
+        // что созданный бот был недостижим, и экран чата требовал
+        // сверки, которой не бывает.
+        //
+        // 🔐 Ключ закрепляется при первом обращении (как у нажатого
+        // `@имя`) и дальше сторожится журналом: показать одному
+        // человеку другой ключ бота, не показав подмену всем — и
+        // владельцу бота, который следит за своим именем, — сервер не
+        // может. Смена ключа известного имени сюда уже не доходит:
+        // выше `bind_advertised_identity` вернул бы `IdentityChanged`.
+        if bots::is_bot_name(name) {
+            self.storage
+                .mark_contact_confirmed_by_link(&peer_account(advertised))?;
+            self.storage
+                .log_security_event("bot_key_pinned_on_first_contact", None, now)?;
+
+            return Ok(());
+        }
+
         Err(GasAppError::PeerUnconfirmed)
     }
 
@@ -4029,6 +4138,7 @@ impl<T: Transport> Client<T> {
                             .try_into()
                             .map_err(|_| GasAppError::Malformed)?,
                     ),
+                    is_bot: row.username.as_deref().is_some_and(bots::is_bot_name),
                     username: row.username,
                     chat_id: row.chat_id,
                     verified: row.verified,

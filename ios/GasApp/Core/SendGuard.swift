@@ -24,7 +24,7 @@ enum SendMode: Equatable {
     case replaced
 
     static func decide(
-        keyChanged: Bool, replaced: Bool, keyConfirmed: Bool,
+        keyChanged: Bool, replaced: Bool, keyConfirmed: Bool, isBot: Bool = false,
         request: Bool = false, blocked: Bool = false
     ) -> SendMode {
         // Блокировка — решение человека, оно важнее всего.
@@ -34,7 +34,13 @@ enum SendMode: Equatable {
         // Сначала согласие, потом сверка: сверять ключ с тем, с кем
         // человек не собирается разговаривать, незачем.
         if request { return .request }
-        if !keyConfirmed { return .confirmKey }
+        // 🔐 Бот — программа: предложить «сверьте код безопасности
+        // с @gas_bot» значит перекрыть переписку требованием, которое
+        // выполнить не может никто. Ключ бота закреплён при первом
+        // обращении и сторожится журналом ключей
+        // (`Client::add_bot_by_name`); смена ключа — по-прежнему
+        // `chooseKey` выше.
+        if !keyConfirmed { return isBot ? .open : .confirmKey }
         return .open
     }
 }

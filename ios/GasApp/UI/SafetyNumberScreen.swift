@@ -21,6 +21,8 @@ struct SafetyNumberScreen: View {
     @State private var result: (String, Banner.Tone)?
     @State private var loading = true
     @State private var loadError: String?
+    /// Поможет ли «Повторить»: при старом приложении у собеседника — нет.
+    @State private var retryHelps = true
     @Environment(\.dismiss) private var dismiss
 
     private var name: String { contact.username ?? L10n.t("собеседник", "contact", "contatto") }
@@ -28,7 +30,11 @@ struct SafetyNumberScreen: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 16) {
-                Text(L10n.t("Сравните этот код с кодом на телефоне \(name). Совпадает — между вами никого нет.",
+                Text(contact.isBot
+                     ? L10n.t("\(name) — бот, программа. Сверить цифры не с кем: его ключ закреплён при первом обращении и дальше сторожится журналом ключей.",
+                              "\(name) is a bot — a program. There is nobody to compare digits with: its key is pinned on first contact and watched in the key log.",
+                              "\(name) è un bot, un programma. Non c’è nessuno con cui confrontare le cifre: la sua chiave è fissata al primo contatto e sorvegliata dal registro delle chiavi.")
+                     : L10n.t("Сравните этот код с кодом на телефоне \(name). Совпадает — между вами никого нет.",
                             "Compare this code with the one on \(name)’s phone. If they match, nobody is in between.", "Confronta questo codice con quello sul telefono di \(name). Se coincidono, non c’è nessuno in mezzo."))
                     .font(GasFont.text(15)).foregroundStyle(GasAppColor.textSecondary)
                     .multilineTextAlignment(.center)
@@ -40,7 +46,9 @@ struct SafetyNumberScreen: View {
                         ProgressView().tint(GasAppColor.accent).frame(height: 240)
                     } else if let loadError {
                         Banner(title: L10n.t("Код не получен", "No code yet", "Codice non disponibile"), message: loadError, tone: .warn)
-                        OutlineButton(title: L10n.t("Повторить", "Try again", "Riprova")) { Task { await load() } }
+                        if retryHelps {
+                            OutlineButton(title: L10n.t("Повторить", "Try again", "Riprova")) { Task { await load() } }
+                        }
                     }
                     if let qr {
                         QRView(matrix: qr)
@@ -75,29 +83,31 @@ struct SafetyNumberScreen: View {
                 }
 
                 // Как сверять — по шагам: прежде было непонятно, что
-                // делать второму человеку.
-                VStack(alignment: .leading, spacing: 12) {
-                    step(1, L10n.t("Попросите \(name) открыть этот же экран: чат с вами → имя вверху → «Код безопасности».",
-                                   "Ask \(name) to open this same screen: the chat with you → name at the top → “Safety number”.",
-                                   "Chiedi a \(name) di aprire questa stessa schermata: chat con te → nome in alto → «Numero di sicurezza»."))
-                    step(2, L10n.t("Отсканируйте QR на его телефоне — или сравните цифры вслух.",
-                                   "Scan the QR on their phone — or compare the digits out loud.",
-                                   "Scansiona il QR sul suo telefono, oppure confronta le cifre a voce."))
+                // делать второму человеку. У бота шагов нет: сверять не с кем.
+                if !contact.isBot {
+                    VStack(alignment: .leading, spacing: 12) {
+                        step(1, L10n.t("Попросите \(name) открыть этот же экран: чат с вами → имя вверху → «Код безопасности».",
+                                       "Ask \(name) to open this same screen: the chat with you → name at the top → “Safety number”.",
+                                       "Chiedi a \(name) di aprire questa stessa schermata: chat con te → nome in alto → «Numero di sicurezza»."))
+                        step(2, L10n.t("Отсканируйте QR на его телефоне — или сравните цифры вслух.",
+                                       "Scan the QR on their phone — or compare the digits out loud.",
+                                       "Scansiona il QR sul suo telefono, oppure confronta le cifre a voce."))
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 4)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 4)
 
                 // 🔐 Сканировать и отмечать — только когда код есть. Прежде
                 // кнопки стояли и при ошибке: «Коды совпадают — отметить»
                 // ставило отметку, не показав ни одной цифры, а скан
                 // против пустого кода кричал «Это может быть подмена».
                 VStack(spacing: 10) {
-                    if !digits.isEmpty {
+                    if !digits.isEmpty, !contact.isBot {
                         OutlineButton(title: L10n.t("Сканировать код собеседника", "Scan their code", "Scansiona il suo codice")) { scanning = true }
                     }
                     if verified {
                         OutlineButton(title: L10n.t("Снять отметку", "Clear verification", "Annulla verifica")) { setVerified(false) }
-                    } else if !digits.isEmpty {
+                    } else if !digits.isEmpty, !contact.isBot {
                         GoldButton(title: L10n.t("Коды совпадают — отметить", "Codes match — mark verified", "I codici coincidono: segna come verificato")) { setVerified(true) }
                     }
                 }
@@ -153,6 +163,7 @@ struct SafetyNumberScreen: View {
         verified = contact.verified
         loading = true
         loadError = nil
+        retryHelps = true
         do {
             let fetch: () async throws -> (String, FfiQrMatrix) = {
                 try await Background.run { () -> (String, FfiQrMatrix) in
@@ -180,9 +191,16 @@ struct SafetyNumberScreen: View {
             loadError = L10n.t("Сервер называет для \(name) другой ключ. Не пишите важного, пока не сверитесь лично.",
                                "The server names a different key for \(name). Don’t send anything important until you verify in person.",
                                "Il server indica una chiave diversa per \(name). Non inviare nulla di importante finché non verifichi di persona.")
+        } catch FfiError.PeerOutdated {
+            // 🔴 Прежде и это выглядело как «перебой сети Tor», и человек
+            // жал «Повторить» снова и снова: половины ключа у собеседника
+            // нет, и повтор не поможет, пока он не обновится.
+            loadError = L10n.t("У \(name) приложение старой версии — в нём ещё нет второй половины ключа, без которой код не посчитать. Попросите обновиться.",
+                               "\(name) has an older app version without the second half of the key, which the code needs. Ask them to update.",
+                               "\(name) ha una versione dell’app senza la seconda metà della chiave, necessaria per il codice. Chiedigli di aggiornare.")
+            retryHelps = false
         } catch {
-            // Не «нет связи» на всё подряд: сюда попадает и сбой круга
-            // через Tor, и старое приложение у собеседника.
+            // Сюда остаётся сбой сети: повтор здесь и правда помогает.
             loadError = L10n.t("Код пока не удалось получить — сеть через Tor могла ответить с перебоем. Повторите через несколько секунд.",
                                "Couldn’t get the code yet — the Tor network may have hiccupped. Try again in a few seconds.",
                                "Non è stato ancora possibile ottenere il codice: la rete Tor potrebbe aver avuto un intoppo. Riprova tra qualche secondo.")

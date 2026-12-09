@@ -23,7 +23,22 @@ final class NotificationSocket {
     static let shared = NotificationSocket()
 
     /// Сокет открыт: опрос можно реже — о новом скажет сервер.
-    private(set) var connected = false
+    ///
+    /// Полоса подключения узнаёт об этом сразу (`ConnectionStatus`):
+    /// открытый сокет — это и есть «связь есть», а его обрыв — первое,
+    /// что о пропаже связи известно. Прежде полоса ждала опроса приёма
+    /// (до 30 с с открытым сокетом) и успевала соврать в обе стороны.
+    private(set) var connected = false {
+        didSet {
+            guard connected != oldValue else { return }
+            ConnectionStatus.shared.refresh()
+            // Сокет оборвался: сервер мог пропасть, а мог и нет —
+            // спросить сейчас, а не через полминуты опроса. Так полоса
+            // показывает правду через один круг, а не «связь есть» ещё
+            // полминуты после пропажи.
+            if !connected { Inbox.shared.hurry() }
+        }
+    }
     /// Сервер присылает сами конверты (пришла хоть одна пачка).
     private var pushing = false
 

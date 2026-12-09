@@ -63,6 +63,7 @@ object SendGuard {
      * @param replaced ключ этого контакта заменён
      * @param keyConfirmed ключ подтверждён вне сервера — сверкой safety
      *   number или ссылкой/QR самого собеседника
+     * @param isBot собеседник — бот (программа): сверять код не с кем
      * @param request переписка — непринятый входящий запрос
      * @param blocked собеседник заблокирован
      *
@@ -73,6 +74,7 @@ object SendGuard {
         keyChanged: Boolean,
         replaced: Boolean,
         keyConfirmed: Boolean,
+        isBot: Boolean = false,
         request: Boolean = false,
         blocked: Boolean = false,
     ): Mode = when {
@@ -84,7 +86,12 @@ object SendGuard {
         // Сначала согласие, потом сверка: сверять ключ с тем, с кем
         // человек не собирается разговаривать, незачем.
         request -> Mode.REQUEST
-        !keyConfirmed -> Mode.CONFIRM_KEY
+        // 🔐 Бот — программа: «сверьте код безопасности» с ней значит
+        // перекрыть переписку требованием, которого не выполнить (у
+        // программы нет ни экрана, ни голоса). Ключ бота закрепляется
+        // при первом обращении и сторожится журналом ключей
+        // (`Client::add_bot_by_name`); смена ключа — CHOOSE_KEY выше.
+        !keyConfirmed -> if (isBot) Mode.OPEN else Mode.CONFIRM_KEY
         else -> Mode.OPEN
     }
 }
