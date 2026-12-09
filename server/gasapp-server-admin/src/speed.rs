@@ -49,11 +49,11 @@ impl Filter {
     }
 }
 
-/// Адрес страницы с периодом и версией.
-fn link(hours: i32, app: Option<&str>) -> String {
+/// Адрес страницы или выгрузки с этим периодом и версией.
+fn link(page: &str, hours: i32, app: Option<&str>) -> String {
     match app {
-        Some(app) => format!("/speed?hours={hours}&amp;app={}", escape(app)),
-        None => format!("/speed?hours={hours}"),
+        Some(app) => format!("{page}?hours={hours}&amp;app={}", escape(app)),
+        None => format!("{page}?hours={hours}"),
     }
 }
 
@@ -79,6 +79,8 @@ const fn tone(p90: u32) -> &'static str {
 
 /// Страница целиком.
 #[must_use]
+// Полосы фильтров, кнопки и таблицы: одна разметка.
+#[allow(clippy::too_many_lines)]
 pub fn html(rows: &[StageSummary], versions: &[String], filter: &Filter) -> String {
     let mut html = String::from("<div class=\"d-flex flex-wrap gap-2 mb-3\">");
     for (hours, label) in PERIODS {
@@ -90,7 +92,7 @@ pub fn html(rows: &[StageSummary], versions: &[String], filter: &Filter) -> Stri
         let _ = write!(
             html,
             "<a class=\"btn btn-sm{active}\" href=\"{}\">{label}</a>",
-            link(hours, filter.app.as_deref())
+            link("/speed", hours, filter.app.as_deref())
         );
     }
     html.push_str("<span class=\"mx-2\"></span>");
@@ -102,7 +104,7 @@ pub fn html(rows: &[StageSummary], versions: &[String], filter: &Filter) -> Stri
     let _ = write!(
         html,
         "<a class=\"btn btn-sm{all}\" href=\"{}\">All versions</a>",
-        link(filter.hours, None)
+        link("/speed", filter.hours, None)
     );
     for version in versions {
         let active = if filter.app.as_deref() == Some(version.as_str()) {
@@ -113,11 +115,30 @@ pub fn html(rows: &[StageSummary], versions: &[String], filter: &Filter) -> Stri
         let _ = write!(
             html,
             "<a class=\"btn btn-sm{active}\" href=\"{}\">{}</a>",
-            link(filter.hours, Some(version)),
+            link("/speed", filter.hours, Some(version)),
             escape(version)
         );
     }
     html.push_str("</div>");
+
+    let app = filter.app.as_deref();
+    html.push_str(&crate::export::buttons(&[
+        (
+            "diagnostics.txt",
+            "download",
+            link("/export/diagnostics.txt", filter.hours, app),
+        ),
+        (
+            "speed.csv",
+            "download",
+            link("/export/speed.csv", filter.hours, app),
+        ),
+        (
+            "diagnostics.json",
+            "download",
+            link("/export/diagnostics.json", filter.hours, app),
+        ),
+    ]));
 
     if rows.is_empty() {
         html.push_str(

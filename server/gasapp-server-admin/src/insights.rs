@@ -417,36 +417,124 @@ pub async fn channels(
 /// Запись журнала действий оператора — без имён (как отчёт о прозрачности).
 #[derive(Debug, Clone)]
 pub struct JournalRow {
+    /// Номер записи (`action_id`): по нему видно, не потерялось ли
+    /// решение между двумя выгрузками. О том, кого решение касалось, он
+    /// не говорит ничего.
+    pub id: i64,
     pub hour: String,
     pub action: String,
     pub reason: String,
     pub reporters: i32,
 }
 
-/// Последние действия оператора.
+/// Виды решений, которые пишет модерация (миграции 0015, 0024, 0031), и
+/// как они называются на странице.
+///
+/// ⚠️ Список ровно тот, что разрешает `admin_actions_action_check`:
+/// фильтр по виду сверяется с ним, и неизвестное имя дальше не идёт.
+pub const JOURNAL_ACTIONS: [(&str, &str); 7] = [
+    ("account_deleted", "Account deleted"),
+    ("account_blocked", "Account blocked"),
+    ("account_frozen", "Account frozen"),
+    ("restriction_lifted", "Restriction lifted"),
+    ("reports_dismissed", "Reports dismissed"),
+    ("channel_deleted", "Channel deleted"),
+    ("channel_reports_dismissed", "Channel reports dismissed"),
+];
+
+/// Периоды журнала, сутки.
+pub const JOURNAL_PERIODS: [(i32, &str); 4] =
+    [(1, "24 h"), (7, "7 d"), (30, "30 d"), (3_650, "All")];
+
+/// Строк журнала за раз.
+pub const JOURNAL_LIMIT: i64 = 500;
+
+/// Что показать в журнале: период и вид решения (`None` — все).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JournalFilter {
+    /// Период, сутки.
+    pub days: i32,
+    /// Вид решения.
+    pub action: Option<String>,
+}
+
+impl JournalFilter {
+    /// Из строки запроса; негодное — умолчание (30 суток, все виды).
+    #[must_use]
+    pub fn parse(days: Option<i32>, action: Option<&str>) -> Self {
+        let days = days
+            .filter(|days| JOURNAL_PERIODS.iter().any(|(period, _)| period == days))
+            .unwrap_or(30);
+        let action = action
+            .filter(|name| JOURNAL_ACTIONS.iter().any(|(known, _)| known == name))
+            .map(str::to_owned);
+        Self { days, action }
+    }
+
+    /// Адрес с этим периодом и видом; `page` — страница или путь выгрузки.
+    #[must_use]
+    pub fn link(&self, page: &str, days: i32, action: Option<&str>) -> String {
+        match action {
+            Some(action) => format!("{page}?days={days}&amp;action={}", escape(action)),
+            None => format!("{page}?days={days}"),
+        }
+    }
+}
+
+/// Решения модерации за период, новые первыми.
 ///
 /// # Errors
 ///
 /// Ошибка базы.
-pub async fn journal(pool: &PgPool) -> Result<Vec<JournalRow>, sqlx::Error> {
-    let rows: Vec<(String, String, String, i32)> = sqlx::query_as(
-        "SELECT to_char(created_at, 'YYYY-MM-DD HH24:00'), action, reason, reporters
+pub async fn journal(
+    pool: &PgPool,
+    filter: &JournalFilter,
+) -> Result<Vec<JournalRow>, sqlx::Error> {
+    let rows: Vec<(i64, String, String, String, i32)> = sqlx::query_as(
+        "SELECT action_id, to_char(created_at, 'YYYY-MM-DD HH24:00'), action, reason, reporters
            FROM admin_actions
+          WHERE created_at >= now() - make_interval(days => $1::int)
+            AND ($2::TEXT IS NULL OR action = $2)
           ORDER BY action_id DESC
-          LIMIT 200",
+          LIMIT $3",
     )
+    .bind(filter.days)
+    .bind(filter.action.as_deref())
+    .bind(JOURNAL_LIMIT)
     .fetch_all(pool)
     .await?;
 
     Ok(rows
         .into_iter()
-        .map(|(hour, action, reason, reporters)| JournalRow {
+        .map(|(id, hour, action, reason, reporters)| JournalRow {
+            id,
             hour,
             action,
             reason,
             reporters,
         })
         .collect())
+}
+
+/// Сколько решений какого вида за период — больше первыми.
+///
+/// Считается по всему периоду, а не по показанным строкам: иначе предел
+/// в [`JOURNAL_LIMIT`] выдавал бы за «всё» первую страницу.
+///
+/// # Errors
+///
+/// Ошибка базы.
+pub async fn journal_counts(pool: &PgPool, days: i32) -> Result<Vec<(String, i64)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT action, count(*)
+           FROM admin_actions
+          WHERE created_at >= now() - make_interval(days => $1::int)
+          GROUP BY action
+          ORDER BY count(*) DESC, action",
+    )
+    .bind(days)
+    .fetch_all(pool)
+    .await
 }
 
 /// Здоровье базы.
@@ -1111,13 +1199,102 @@ pub fn channels_html(
 
 /// Страница журнала.
 #[must_use]
-pub fn journal_html(rows: &[JournalRow], reason_label: fn(&str) -> String) -> String {
-    let mut html = String::from(
+// Полоса фильтров, кнопки выгрузки и список: одна разметка.
+#[allow(clippy::too_many_lines)]
+pub fn journal_html(
+    rows: &[JournalRow],
+    counts: &[(String, i64)],
+    filter: &JournalFilter,
+    reason_label: fn(&str) -> String,
+) -> String {
+    let total: i64 = counts.iter().map(|(_, count)| *count).sum();
+    let mut html = String::from("<div class=\"d-flex flex-wrap gap-2 mb-3\">");
+    for (days, label) in JOURNAL_PERIODS {
+        let active = if days == filter.days {
+            " btn-primary"
+        } else {
+            " btn-outline-secondary"
+        };
+        let _ = write!(
+            html,
+            "<a class=\"btn btn-sm{active}\" href=\"{}\">{label}</a>",
+            filter.link("/journal", days, filter.action.as_deref())
+        );
+    }
+    html.push_str("<span class=\"mx-2\"></span>");
+    let all = if filter.action.is_none() {
+        " btn-primary"
+    } else {
+        " btn-outline-secondary"
+    };
+    let _ = write!(
+        html,
+        "<a class=\"btn btn-sm{all}\" href=\"{}\">All kinds</a>",
+        filter.link("/journal", filter.days, None)
+    );
+    // Только те виды, что в этом периоде есть, плюс выбранный: кнопка,
+    // за которой ноль записей, лишь уводит со страницы.
+    for (action, label) in JOURNAL_ACTIONS {
+        let count = counts
+            .iter()
+            .find(|(name, _)| name == action)
+            .map_or(0, |(_, count)| *count);
+        let chosen = filter.action.as_deref() == Some(action);
+        if count == 0 && !chosen {
+            continue;
+        }
+        let active = if chosen {
+            " btn-primary"
+        } else {
+            " btn-outline-secondary"
+        };
+        let _ = write!(
+            html,
+            "<a class=\"btn btn-sm{active}\" href=\"{}\">{label} <span class=\"num\">{count}</span></a>",
+            filter.link("/journal", filter.days, Some(action))
+        );
+    }
+    html.push_str("</div>");
+
+    html.push_str(&crate::export::buttons(&[
+        (
+            "journal.csv",
+            "download",
+            filter.link("/export/journal.csv", filter.days, filter.action.as_deref()),
+        ),
+        (
+            "diagnostics.txt",
+            "download",
+            filter.link(
+                "/export/diagnostics.txt",
+                filter.days,
+                filter.action.as_deref(),
+            ),
+        ),
+        (
+            "diagnostics.json",
+            "download",
+            filter.link(
+                "/export/diagnostics.json",
+                filter.days,
+                filter.action.as_deref(),
+            ),
+        ),
+    ]));
+
+    let _ = write!(
+        html,
         "<div class=\"card\"><div class=\"card-header\"><div><h3 class=\"card-title\">Moderation decisions</h3>\
-         <div class=\"card-subtitle text-secondary\">Recorded without the account name, to the hour — the records the transparency report is built from.</div></div></div>",
+         <div class=\"card-subtitle text-secondary\">Recorded without the account name, to the hour — the records the transparency report is built from. \
+         The number is the record's own, so you can tell a new decision from one you have already seen.</div></div>\
+         <span class=\"ms-auto text-secondary small num\">{total} in {} d</span></div>",
+        filter.days
     );
     if rows.is_empty() {
-        html.push_str("<div class=\"empty\"><p class=\"empty-title\">No moderation actions yet</p></div></div>");
+        html.push_str(
+            "<div class=\"empty\"><p class=\"empty-title\">No moderation actions in this window</p>\
+             <p class=\"empty-subtitle text-secondary\">Pick a longer period, or clear the kind filter.</p></div></div>",
+        );
         return html;
     }
     html.push_str("<div class=\"list-group list-group-flush\">");
@@ -1136,17 +1313,27 @@ pub fn journal_html(rows: &[JournalRow], reason_label: fn(&str) -> String) -> St
             html,
             "<div class=\"list-group-item\"><div class=\"row align-items-center\">\
              <div class=\"col-auto\"><span class=\"stat-tile tone-{tone}\">{}</span></div>\
-             <div class=\"col\"><div class=\"fw-medium\">{}</div><div class=\"text-secondary small\">Reason: {} · {} reporter{}</div></div>\
+             <div class=\"col\"><div class=\"fw-medium\">{} <span class=\"text-secondary small num\">#{}</span></div>\
+             <div class=\"text-secondary small\">Reason: {} · {} reporter{}</div></div>\
              <div class=\"col-auto text-secondary small num\">{} UTC</div></div></div>",
             icon(glyph),
             escape(action),
+            row.id,
             escape(&reason_label(&row.reason)),
             row.reporters,
             if row.reporters == 1 { "" } else { "s" },
             escape(&row.hour),
         );
     }
-    html.push_str("</div></div>");
+    html.push_str("</div>");
+    if i64::try_from(rows.len()).unwrap_or(i64::MAX) >= JOURNAL_LIMIT {
+        let _ = write!(
+            html,
+            "<div class=\"card-footer text-secondary small\">Showing the newest {JOURNAL_LIMIT} decisions of this period. \
+             The exports above carry the same {JOURNAL_LIMIT}; for the whole history pick a shorter period and walk back.</div>"
+        );
+    }
+    html.push_str("</div>");
     html
 }
 
@@ -1157,7 +1344,20 @@ pub fn health_html(h: &Health, bytes: fn(i64) -> String) -> String {
         Some(hours) if hours >= 72 => "warn",
         _ => "ok",
     };
-    let mut html = String::from("<div class=\"row row-cards mb-4\">");
+    // Эта же страница целиком, вместе со скоростью и журналом, — файлом.
+    let mut html = crate::export::buttons(&[
+        (
+            "diagnostics.txt",
+            "download",
+            "/export/diagnostics.txt".to_owned(),
+        ),
+        (
+            "diagnostics.json",
+            "download",
+            "/export/diagnostics.json".to_owned(),
+        ),
+    ]);
+    html.push_str("<div class=\"row row-cards mb-4\">");
     html.push_str(&stat(
         "database",
         "ok",

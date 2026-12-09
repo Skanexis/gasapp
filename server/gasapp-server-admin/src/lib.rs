@@ -32,6 +32,7 @@
 
 pub mod auth;
 pub mod cases;
+pub mod export;
 mod icons;
 pub mod insights;
 pub mod moderation;
@@ -83,6 +84,12 @@ pub fn router(state: Arc<AdminState>) -> Router {
         .route("/health", get(health_page))
         .route("/speed", get(speed_page))
         .route("/transparency", get(transparency_page))
+        // Выгрузка диагностики (`export`): те же числа, что на
+        // страницах, одним файлом — читать, пересылать, разбирать.
+        .route("/export/diagnostics.txt", get(export_digest))
+        .route("/export/diagnostics.json", get(export_json))
+        .route("/export/speed.csv", get(export_speed_csv))
+        .route("/export/journal.csv", get(export_journal_csv))
         .route("/accounts/:id/delete", post(delete_account))
         .route("/accounts/:id/dismiss", post(dismiss_reports))
         .route("/channels/:id/delete", post(delete_channel))
@@ -362,18 +369,153 @@ fn reason_label(code: &str) -> String {
     Reason::parse(code).map_or_else(|| code.to_owned(), |reason| reason.label().to_owned())
 }
 
-async fn journal_page(State(state): State<Arc<AdminState>>, headers: HeaderMap) -> Response {
+/// Что показать в журнале: период (сутки) и вид решения.
+#[derive(Deserialize)]
+struct JournalQuery {
+    days: Option<i32>,
+    action: Option<String>,
+}
+
+async fn journal_page(
+    State(state): State<Arc<AdminState>>,
+    headers: HeaderMap,
+    Query(query): Query<JournalQuery>,
+) -> Response {
     let Some((_, csrf)) = session(&state, &headers) else {
         return Redirect::to("/login").into_response();
     };
-    match insights::journal(&state.pool).await {
-        Ok(rows) => Html(layout(
+    let filter = insights::JournalFilter::parse(query.days, query.action.as_deref());
+    let found = async {
+        let rows = insights::journal(&state.pool, &filter).await?;
+        let counts = insights::journal_counts(&state.pool, filter.days).await?;
+        Ok::<_, sqlx::Error>((rows, counts))
+    }
+    .await;
+    match found {
+        Ok((rows, counts)) => Html(layout(
             "Journal",
             &csrf,
-            &insights::journal_html(&rows, reason_label),
+            &insights::journal_html(&rows, &counts, &filter, reason_label),
         ))
         .into_response(),
         Err(error) => database_error(&error),
+    }
+}
+
+// ---------------------------------------------------------------------
+// Выгрузка
+
+/// Период замеров, версия приложения, период и вид решений модерации —
+/// всё, что сужает выгрузку. Чего нет в запросе, берётся по умолчанию
+/// (сутки замеров, 30 суток журнала, все версии и виды).
+#[derive(Deserialize)]
+struct ExportQuery {
+    hours: Option<i32>,
+    app: Option<String>,
+    days: Option<i32>,
+    action: Option<String>,
+}
+
+/// Ответ файлом: браузер сохраняет его, а не показывает.
+fn download(name: &str, mime: &'static str, body: String) -> Response {
+    (
+        [
+            (axum::http::header::CONTENT_TYPE, mime.to_owned()),
+            (
+                axum::http::header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{name}\""),
+            ),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+/// Собирает выгрузку по запросу — или объясняет сбой как страницы.
+async fn gather(state: &AdminState, query: &ExportQuery) -> Result<export::Diagnostics, Response> {
+    let speed = speed::Filter::parse(query.hours, query.app.as_deref());
+    let journal = insights::JournalFilter::parse(query.days, query.action.as_deref());
+    export::collect(&state.pool, &speed, &journal)
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "админ-центр: ошибка базы");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Html("<p>Database error. See the control center logs.</p>".to_owned()),
+            )
+                .into_response()
+        })
+}
+
+async fn export_digest(
+    State(state): State<Arc<AdminState>>,
+    headers: HeaderMap,
+    Query(query): Query<ExportQuery>,
+) -> Response {
+    if session(&state, &headers).is_none() {
+        return Redirect::to("/login").into_response();
+    }
+    match gather(&state, &query).await {
+        Ok(data) => download(
+            &format!("gasapp-diagnostics-{}.txt", data.date),
+            "text/plain; charset=utf-8",
+            export::digest(&data),
+        ),
+        Err(response) => response,
+    }
+}
+
+async fn export_json(
+    State(state): State<Arc<AdminState>>,
+    headers: HeaderMap,
+    Query(query): Query<ExportQuery>,
+) -> Response {
+    if session(&state, &headers).is_none() {
+        return Redirect::to("/login").into_response();
+    }
+    match gather(&state, &query).await {
+        Ok(data) => download(
+            &format!("gasapp-diagnostics-{}.json", data.date),
+            "application/json; charset=utf-8",
+            export::json(&data),
+        ),
+        Err(response) => response,
+    }
+}
+
+async fn export_speed_csv(
+    State(state): State<Arc<AdminState>>,
+    headers: HeaderMap,
+    Query(query): Query<ExportQuery>,
+) -> Response {
+    if session(&state, &headers).is_none() {
+        return Redirect::to("/login").into_response();
+    }
+    match gather(&state, &query).await {
+        Ok(data) => download(
+            &format!("gasapp-speed-{}.csv", data.date),
+            "text/csv; charset=utf-8",
+            export::speed_csv(&data),
+        ),
+        Err(response) => response,
+    }
+}
+
+async fn export_journal_csv(
+    State(state): State<Arc<AdminState>>,
+    headers: HeaderMap,
+    Query(query): Query<ExportQuery>,
+) -> Response {
+    if session(&state, &headers).is_none() {
+        return Redirect::to("/login").into_response();
+    }
+    match gather(&state, &query).await {
+        Ok(data) => download(
+            &format!("gasapp-journal-{}.csv", data.date),
+            "text/csv; charset=utf-8",
+            export::journal_csv(&data),
+        ),
+        Err(response) => response,
     }
 }
 
@@ -969,7 +1111,7 @@ fn login_html(error: Option<&str>) -> String {
 }
 
 /// Размер в МБ или ГБ с одним знаком после запятой — целочисленно.
-fn bytes(size: i64) -> String {
+pub(crate) fn bytes(size: i64) -> String {
     const MIB: i64 = 1024 * 1024;
     const GIB: i64 = 1024 * MIB;
 
@@ -1558,6 +1700,7 @@ mod tests {
             ],
         };
         let journal = vec![insights::JournalRow {
+            id: 212,
             hour: "2026-11-12 21:00".into(),
             action: "account_deleted".into(),
             reason: "spam".into(),
@@ -1621,7 +1764,12 @@ mod tests {
                 layout(
                     "Journal",
                     "c",
-                    &insights::journal_html(&journal, reason_label),
+                    &insights::journal_html(
+                        &journal,
+                        &[("account_deleted".to_owned(), 4)],
+                        &insights::JournalFilter::parse(None, None),
+                        reason_label,
+                    ),
                 ),
             ),
             (
