@@ -191,6 +191,10 @@ final class AppModel {
         // приложение не пишет и не играет (аудит 2026-11-28).
         VoiceRecorder.shared.discard()
         VoicePlayer.shared.stop()
+        // 🔐 Хранилище своих сайтов мини-приложений (магазин в памяти) и
+        // вход Tor для сайтов — только до блокировки (`WebAppStores`).
+        WebAppStores.forget()
+        Background.detach { closeTorWebPort() }
         CoreStore.shared.close()
         phase = CoreStore.shared.hasAccount ? .locked : .onboarding
     }
@@ -203,6 +207,8 @@ final class AppModel {
         VoiceRecorder.shared.discard()
         VoicePlayer.shared.stop()
         Inbox.shared.stop()
+        WebAppStores.forget()
+        Background.detach { closeTorWebPort() }
         CoreStore.shared.wipe()
         phase = .onboarding
     }

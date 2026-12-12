@@ -1067,6 +1067,11 @@ struct ChatScreen: View {
                                        replyTo: message.replyTo,
                                        reactions: message.reactions.map { ReactionCell(emoji: $0.emoji, mine: $0.mine) }))
             }
+            // ⚡ В переписке кнопка мини-приложения: Tor заранее прогревает
+            // onion-сайты из сборки, и окно откроется на готовой цепочке.
+            if page.contains(where: { $0.buttons.contains(where: { $0.contains(where: { $0.isWebApp }) }) }) {
+                torWarmSites()
+            }
             return Snapshot(chatId: chat, contact: found, rows: rows,
                             lastIncoming: page.last(where: { !$0.message.outgoing })?.message.messageId,
                             request: request, blocked: blocked, pinned: pinned)

@@ -39,6 +39,7 @@ mod direct;
 mod front;
 mod meek;
 pub mod moat;
+mod sites;
 pub mod socks;
 pub mod webtunnel;
 
@@ -266,6 +267,9 @@ pub struct EmbeddedTor {
     web: std::sync::Mutex<Option<WebSession>>,
     /// Куда пускает вход для сайтов (`TorSettings::sites`).
     sites: Arc<Allowlist>,
+    /// Onion-сайты из сборки: общая изоляция и заранее открытый поток
+    /// ([`EmbeddedTor::warm_sites`]).
+    site_warm: Arc<sites::Sites<DataStream>>,
     /// `Option` — чтобы [`Drop`] мог остановить рантайм с таймаутом.
     runtime: Option<Runtime>,
 }
@@ -436,6 +440,10 @@ impl EmbeddedTor {
             warm,
             front: front.is_some(),
             web: std::sync::Mutex::new(None),
+            site_warm: Arc::new(sites::Sites::new(
+                settings.sites.onion_targets(),
+                Instant::now(),
+            )),
             sites: Arc::new(settings.sites),
             runtime: Some(runtime),
         })
@@ -471,6 +479,7 @@ impl EmbeddedTor {
     /// Не ждёт: зовётся из потока платформы.
     pub fn network_changed(&self) {
         self.warm.reset();
+        self.site_warm.reset();
     }
 
     /// Приложение на экране (`true`) или свёрнуто. 🔋 Свёрнутому — малый
@@ -478,6 +487,30 @@ impl EmbeddedTor {
     /// потока; вернули — запас добирается сразу. Не ждёт.
     pub fn set_foreground(&self, foreground: bool) {
         self.warm.set_background(!foreground);
+        if !foreground {
+            self.site_warm.cool();
+        }
+    }
+
+    /// Скоро откроют мини-приложение: на экране чат с его кнопкой либо
+    /// открывается само окно. Onion-сайты из сборки (`TorSettings::sites`)
+    /// прогреваются **той изоляцией, которой потом пойдут страницы**, и
+    /// [`sites::SITE_HOT_FOR`] к каждому держится поток, открытый заранее.
+    /// Окно открывается на готовой цепочке встречи, а первое соединение
+    /// страницы начинается сразу с TLS. Подробнее и 🔐 — в `sites.rs`.
+    ///
+    /// Повторная подсказка только продлевает срок. Не ждёт.
+    pub fn warm_sites(&self) {
+        let Some(runtime) = self.runtime.as_ref() else {
+            return;
+        };
+        for key in self.site_warm.arm(Instant::now()) {
+            runtime.spawn(keep_site(
+                Arc::clone(&self.client),
+                Arc::clone(&self.site_warm),
+                key,
+            ));
+        }
     }
 
     /// Адрес и порт, по которым платформа говорит с сервером через мост
@@ -524,19 +557,16 @@ impl EmbeddedTor {
         let check = credentials
             .as_ref()
             .map(|(user, pass)| Arc::new(socks::Credentials::new(user, pass)));
-        // ⚡ Прогрев onion-сервисов сайтов — именно здесь, а не при запуске
-        // Tor: вход для сайтов открывается ровно тогда, когда мини-приложение
-        // собираются открыть. Первая встреча с сервисом — дескриптор и
-        // цепочки встречи; без прогрева их ждала бы сама страница.
-        for (host, port) in self.sites.onion_targets() {
-            runtime.spawn(warm_onion(Arc::clone(&self.client), host, port));
-        }
+        // ⚡ Прогрев onion-сайтов из сборки — той изоляцией, которой пойдут
+        // страницы (`sites.rs`). Обычно он уже начат подсказкой из чата.
+        self.warm_sites();
 
         let task = runtime.spawn(bridge::serve(
             listener,
             Arc::new(WebArti {
                 client: Arc::clone(&self.client),
                 isolation: std::sync::Mutex::new(std::collections::HashMap::new()),
+                sites: Arc::clone(&self.site_warm),
             }),
             Arc::clone(&self.sites),
             check,
@@ -781,6 +811,42 @@ async fn warm_onion<R: tor_rtcompat::Runtime>(client: Arc<TorClient<R>>, host: S
     if let Err(error) = client.connect_with_prefs((host, port), &prefs).await {
         // Не страшно: настоящий запрос попробует сам.
         tracing::debug!(kind = ?error.kind(), "tor: onion warm-up failed");
+    }
+}
+
+/// Сколько ждать заранее открываемого потока к onion-сайту: первая
+/// встреча с сервисом (дескриптор, точка входа, цепочка встречи) через
+/// медленную сеть бывает долгой.
+const SITE_CONNECT_TIMEOUT: Duration = Duration::from_mins(1);
+
+/// Держит открытый поток к onion-сайту из сборки, пока в силе подсказка
+/// ([`EmbeddedTor::warm_sites`]). Первый поток заодно строит цепочку
+/// встречи изоляцией сайта, и страницы приходят на готовую.
+async fn keep_site<R: tor_rtcompat::Runtime>(
+    client: Arc<TorClient<R>>,
+    sites: Arc<sites::Sites<DataStream>>,
+    key: sites::Key,
+) {
+    loop {
+        match sites.step(&key, Instant::now()) {
+            sites::Step::Stop => return,
+            sites::Step::Wait(pause) => tokio::time::sleep(pause).await,
+            sites::Step::Open(token, epoch) => {
+                let mut prefs = StreamPrefs::new();
+                prefs.set_isolation(token);
+                prefs.connect_to_onion_services(BoolOrAuto::Explicit(true));
+                let connect = client.connect_with_prefs((key.0.as_str(), key.1), &prefs);
+                match tokio::time::timeout(SITE_CONNECT_TIMEOUT, connect).await {
+                    Ok(Ok(stream)) => sites.opened(&key, epoch, stream, Instant::now()),
+                    Ok(Err(error)) => {
+                        // Не страшно: страница попробует сама.
+                        tracing::debug!(kind = ?error.kind(), "tor: site warm-up failed");
+                        tokio::time::sleep(RETRY_FIRST).await;
+                    }
+                    Err(_) => tracing::debug!("tor: site warm-up timed out"),
+                }
+            }
+        }
     }
 }
 
@@ -1542,9 +1608,14 @@ impl<R: tor_rtcompat::Runtime> Connector for Arti<R> {
 /// Arti, то есть своя цепочка, на всё время, пока вход открыт. Страница
 /// одного сайта делает много соединений — им одна цепочка; разные сайты
 /// по выходному узлу посетителя не свяжут.
+///
+/// Onion-сайт из сборки идёт изоляцией сайта, общей с прогревом и
+/// переживающей закрытие окна, и первым берёт заранее открытый поток
+/// (`sites.rs`).
 struct WebArti<R: tor_rtcompat::Runtime> {
     client: Arc<TorClient<R>>,
     isolation: std::sync::Mutex<std::collections::HashMap<String, IsolationToken>>,
+    sites: Arc<sites::Sites<DataStream>>,
 }
 
 impl<R: tor_rtcompat::Runtime> Connector for WebArti<R> {
@@ -1553,17 +1624,26 @@ impl<R: tor_rtcompat::Runtime> Connector for WebArti<R> {
     fn connect(&self, target: &Target) -> impl Future<Output = io::Result<DataStream>> + Send {
         let client = Arc::clone(&self.client);
         let host = target.host.to_ascii_lowercase();
-        let token = self.isolation.lock().map_or_else(
-            |_| IsolationToken::new(),
-            |mut map| *map.entry(host.clone()).or_insert_with(IsolationToken::new),
-        );
+        let port = target.port;
+        let site = (host, port);
+        let now = Instant::now();
+        let ready = self.sites.take_hot(&site, now);
+        let token = self.sites.token(&site, now).unwrap_or_else(|| {
+            self.isolation.lock().map_or_else(
+                |_| IsolationToken::new(),
+                |mut map| *map.entry(site.0.clone()).or_insert_with(IsolationToken::new),
+            )
+        });
+        let (host, port) = site;
         let mut prefs = StreamPrefs::new();
         prefs.set_isolation(token);
         if host.rsplit('.').next() == Some("onion") {
             prefs.connect_to_onion_services(BoolOrAuto::Explicit(true));
         }
-        let port = target.port;
         async move {
+            if let Some(stream) = ready {
+                return Ok(stream);
+            }
             client
                 .connect_with_prefs((host, port), &prefs)
                 .await

@@ -74,6 +74,22 @@ pub fn tor_network_changed() {
     }
 }
 
+/// Скоро откроют мини-приложение: на экране переписка с его кнопкой.
+/// Встроенный Tor прогревает onion-сайты из сборки (магазин GAS) той
+/// изоляцией, которой пойдут страницы, и пару минут держит к ним поток
+/// открытым: окно открывается на готовой цепочке встречи
+/// ([`EmbeddedTor::warm_sites`]). Встроенный Tor не запущен или в сборке
+/// нет onion-сайтов — ничего. Не ждёт: замок занят — подсказка
+/// пропускается.
+#[uniffi::export]
+pub fn tor_warm_sites() {
+    if let Ok(running) = TOR.try_lock() {
+        if let Some(tor) = running.as_ref() {
+            tor.warm_sites();
+        }
+    }
+}
+
 /// Мост прямого подключения процесса (`gasapp_tor::DirectFront`).
 static DIRECT: Mutex<Option<DirectFront>> = Mutex::new(None);
 

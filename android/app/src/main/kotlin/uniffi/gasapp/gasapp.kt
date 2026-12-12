@@ -656,8 +656,27 @@ internal open class UniffiForeignFutureStructVoid(
 internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
     fun callback(`callbackData`: Long,`result`: UniffiForeignFutureStructVoid.UniffiByValue,)
 }
+internal interface UniffiCallbackInterfaceConnectionListenerMethod0 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`state`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
 internal interface UniffiCallbackInterfaceHttpTransportMethod0 : com.sun.jna.Callback {
-    fun callback(`uniffiHandle`: Long,`method`: RustBuffer.ByValue,`path`: RustBuffer.ByValue,`body`: RustBuffer.ByValue,`binaryBody`: RustBuffer.ByValue,`headers`: RustBuffer.ByValue,`anonymous`: Byte,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
+    fun callback(`uniffiHandle`: Long,`method`: RustBuffer.ByValue,`path`: RustBuffer.ByValue,`body`: RustBuffer.ByValue,`binaryBody`: RustBuffer.ByValue,`headers`: RustBuffer.ByValue,`anonymous`: Byte,`group`: Int,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+@Structure.FieldOrder("changed", "uniffiFree")
+internal open class UniffiVTableCallbackInterfaceConnectionListener(
+    @JvmField internal var `changed`: UniffiCallbackInterfaceConnectionListenerMethod0? = null,
+    @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+) : Structure() {
+    class UniffiByValue(
+        `changed`: UniffiCallbackInterfaceConnectionListenerMethod0? = null,
+        `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+    ): UniffiVTableCallbackInterfaceConnectionListener(`changed`,`uniffiFree`,), Structure.ByValue
+
+   internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceConnectionListener) {
+        `changed` = other.`changed`
+        `uniffiFree` = other.`uniffiFree`
+    }
+
 }
 @Structure.FieldOrder("execute", "uniffiFree")
 internal open class UniffiVTableCallbackInterfaceHttpTransport(
@@ -675,6 +694,32 @@ internal open class UniffiVTableCallbackInterfaceHttpTransport(
     }
 
 }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
@@ -1245,6 +1290,22 @@ fun uniffi_gasapp_checksum_func_close_tor_web_port(
 ): Short
 fun uniffi_gasapp_checksum_func_compute_fingerprint(
 ): Short
+fun uniffi_gasapp_checksum_func_connection_forget_listener(
+): Short
+fun uniffi_gasapp_checksum_func_connection_listen(
+): Short
+fun uniffi_gasapp_checksum_func_connection_report_clock(
+): Short
+fun uniffi_gasapp_checksum_func_connection_report_mode(
+): Short
+fun uniffi_gasapp_checksum_func_connection_report_network(
+): Short
+fun uniffi_gasapp_checksum_func_connection_report_searching_bridges(
+): Short
+fun uniffi_gasapp_checksum_func_connection_report_socket(
+): Short
+fun uniffi_gasapp_checksum_func_connection_state(
+): Short
 fun uniffi_gasapp_checksum_func_contact_link_qr(
 ): Short
 fun uniffi_gasapp_checksum_func_contact_link_uri(
@@ -1291,9 +1352,7 @@ fun uniffi_gasapp_checksum_func_parse_attachment_descriptor(
 ): Short
 fun uniffi_gasapp_checksum_func_parse_contact_link(
 ): Short
-fun uniffi_gasapp_checksum_func_perf_report(
-): Short
-fun uniffi_gasapp_checksum_func_perf_reset(
+fun uniffi_gasapp_checksum_func_perf_app_event(
 ): Short
 fun uniffi_gasapp_checksum_func_protocol_version(
 ): Short
@@ -1311,6 +1370,8 @@ fun uniffi_gasapp_checksum_func_tor_app_foreground(
 ): Short
 fun uniffi_gasapp_checksum_func_tor_network_changed(
 ): Short
+fun uniffi_gasapp_checksum_func_tor_warm_sites(
+): Short
 fun uniffi_gasapp_checksum_func_update_required(
 ): Short
 fun uniffi_gasapp_checksum_func_validate_proxy(
@@ -1324,6 +1385,8 @@ fun uniffi_gasapp_checksum_method_httptransport_execute(
 fun uniffi_gasapp_checksum_method_messenger_accept_chat(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_account_restriction(
+): Short
+fun uniffi_gasapp_checksum_method_messenger_add_bot_by_name(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_add_channel_admin(
 ): Short
@@ -1493,6 +1556,8 @@ fun uniffi_gasapp_checksum_method_messenger_messages(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_next_message_expiry(
 ): Short
+fun uniffi_gasapp_checksum_method_messenger_note_app_active(
+): Short
 fun uniffi_gasapp_checksum_method_messenger_on_background(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_open_vault_file(
@@ -1551,6 +1616,8 @@ fun uniffi_gasapp_checksum_method_messenger_recover_account(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_refresh_premium(
 ): Short
+fun uniffi_gasapp_checksum_method_messenger_refresh_premium_now(
+): Short
 fun uniffi_gasapp_checksum_method_messenger_register(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_register_notify_token(
@@ -1606,6 +1673,8 @@ fun uniffi_gasapp_checksum_method_messenger_send_attachment(
 fun uniffi_gasapp_checksum_method_messenger_send_delivery_receipts(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_send_message(
+): Short
+fun uniffi_gasapp_checksum_method_messenger_send_perf_report(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_send_reaction(
 ): Short
@@ -1689,6 +1758,8 @@ fun uniffi_gasapp_checksum_method_messenger_web_app_launch(
 ): Short
 fun uniffi_gasapp_checksum_constructor_messenger_open(
 ): Short
+fun uniffi_gasapp_checksum_method_connectionlistener_changed(
+): Short
 fun ffi_gasapp_uniffi_contract_version(
 ): Int
 
@@ -1728,6 +1799,7 @@ internal interface UniffiLib : Library {
             // No need to check the contract version and checksums, since 
             // we already did that with `IntegrityCheckingUniffiLib` above.
             uniffiCallbackInterfaceHttpTransport.register(lib)
+            uniffiCallbackInterfaceConnectionListener.register(lib)
             // Loading of library with integrity check done.
             lib
         }
@@ -1745,7 +1817,7 @@ fun uniffi_gasapp_fn_free_httptransport(`ptr`: Pointer,uniffi_out_err: UniffiRus
 ): Unit
 fun uniffi_gasapp_fn_init_callback_vtable_httptransport(`vtable`: UniffiVTableCallbackInterfaceHttpTransport,
 ): Unit
-fun uniffi_gasapp_fn_method_httptransport_execute(`ptr`: Pointer,`method`: RustBuffer.ByValue,`path`: RustBuffer.ByValue,`body`: RustBuffer.ByValue,`binaryBody`: RustBuffer.ByValue,`headers`: RustBuffer.ByValue,`anonymous`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+fun uniffi_gasapp_fn_method_httptransport_execute(`ptr`: Pointer,`method`: RustBuffer.ByValue,`path`: RustBuffer.ByValue,`body`: RustBuffer.ByValue,`binaryBody`: RustBuffer.ByValue,`headers`: RustBuffer.ByValue,`anonymous`: Byte,`group`: Int,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_gasapp_fn_clone_messenger(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): Pointer
@@ -1756,6 +1828,8 @@ fun uniffi_gasapp_fn_constructor_messenger_open(`databasePath`: RustBuffer.ByVal
 fun uniffi_gasapp_fn_method_messenger_accept_chat(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_gasapp_fn_method_messenger_account_restriction(`ptr`: Pointer,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_gasapp_fn_method_messenger_add_bot_by_name(`ptr`: Pointer,`username`: RustBuffer.ByValue,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_gasapp_fn_method_messenger_add_channel_admin(`ptr`: Pointer,`channelId`: RustBuffer.ByValue,`request`: RustBuffer.ByValue,`label`: RustBuffer.ByValue,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
@@ -1925,6 +1999,8 @@ fun uniffi_gasapp_fn_method_messenger_messages(`ptr`: Pointer,`chatId`: RustBuff
 ): RustBuffer.ByValue
 fun uniffi_gasapp_fn_method_messenger_next_message_expiry(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_gasapp_fn_method_messenger_note_app_active(`ptr`: Pointer,`active`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
 fun uniffi_gasapp_fn_method_messenger_on_background(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_gasapp_fn_method_messenger_open_vault_file(`ptr`: Pointer,`fileId`: RustBuffer.ByValue,`ciphertext`: RustBuffer.ByValue,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -1983,6 +2059,8 @@ fun uniffi_gasapp_fn_method_messenger_recover_account(`ptr`: Pointer,`recoveryKe
 ): RustBuffer.ByValue
 fun uniffi_gasapp_fn_method_messenger_refresh_premium(`ptr`: Pointer,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): Byte
+fun uniffi_gasapp_fn_method_messenger_refresh_premium_now(`ptr`: Pointer,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): Byte
 fun uniffi_gasapp_fn_method_messenger_register(`ptr`: Pointer,`username`: RustBuffer.ByValue,`email`: RustBuffer.ByValue,`emailCode`: RustBuffer.ByValue,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_gasapp_fn_method_messenger_register_notify_token(`ptr`: Pointer,`token`: RustBuffer.ByValue,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -2039,6 +2117,8 @@ fun uniffi_gasapp_fn_method_messenger_send_delivery_receipts(`ptr`: Pointer,`now
 ): Int
 fun uniffi_gasapp_fn_method_messenger_send_message(`ptr`: Pointer,`peerUsername`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_gasapp_fn_method_messenger_send_perf_report(`ptr`: Pointer,`appVersion`: RustBuffer.ByValue,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): Byte
 fun uniffi_gasapp_fn_method_messenger_send_reaction(`ptr`: Pointer,`peerUsername`: RustBuffer.ByValue,`targetMessageId`: RustBuffer.ByValue,`emoji`: RustBuffer.ByValue,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_gasapp_fn_method_messenger_send_read_receipt(`ptr`: Pointer,`peerUsername`: RustBuffer.ByValue,`untilMessageId`: RustBuffer.ByValue,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -2119,6 +2199,8 @@ fun uniffi_gasapp_fn_method_messenger_vault_files(`ptr`: Pointer,`limit`: Int,`n
 ): RustBuffer.ByValue
 fun uniffi_gasapp_fn_method_messenger_web_app_launch(`ptr`: Pointer,`messageIdText`: RustBuffer.ByValue,`row`: Int,`column`: Int,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_gasapp_fn_init_callback_vtable_connectionlistener(`vtable`: UniffiVTableCallbackInterfaceConnectionListener,
+): Unit
 fun uniffi_gasapp_fn_func_can_send_to_contact(`identityChanged`: Byte,`wasVerified`: Byte,uniffi_out_err: UniffiRustCallStatus, 
 ): Byte
 fun uniffi_gasapp_fn_func_canonical_channel_handle(`text`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2142,6 +2224,22 @@ fun uniffi_gasapp_fn_func_check_recovery_key_group(`text`: RustBuffer.ByValue,`i
 fun uniffi_gasapp_fn_func_close_tor_web_port(uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_gasapp_fn_func_compute_fingerprint(`identityKey`: RustBuffer.ByValue,`identifier`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_gasapp_fn_func_connection_forget_listener(uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_gasapp_fn_func_connection_listen(`listener`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_gasapp_fn_func_connection_report_clock(`off`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_gasapp_fn_func_connection_report_mode(`mode`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_gasapp_fn_func_connection_report_network(`available`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_gasapp_fn_func_connection_report_searching_bridges(`searching`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_gasapp_fn_func_connection_report_socket(`open`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_gasapp_fn_func_connection_state(uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_gasapp_fn_func_contact_link_qr(`uri`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
@@ -2189,9 +2287,7 @@ fun uniffi_gasapp_fn_func_parse_attachment_descriptor(`descriptor`: RustBuffer.B
 ): RustBuffer.ByValue
 fun uniffi_gasapp_fn_func_parse_contact_link(`uri`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
-fun uniffi_gasapp_fn_func_perf_report(uniffi_out_err: UniffiRustCallStatus, 
-): RustBuffer.ByValue
-fun uniffi_gasapp_fn_func_perf_reset(uniffi_out_err: UniffiRustCallStatus, 
+fun uniffi_gasapp_fn_func_perf_app_event(`event`: RustBuffer.ByValue,`value`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_gasapp_fn_func_protocol_version(uniffi_out_err: UniffiRustCallStatus, 
 ): Byte
@@ -2208,6 +2304,8 @@ fun uniffi_gasapp_fn_func_stop_embedded_tor(uniffi_out_err: UniffiRustCallStatus
 fun uniffi_gasapp_fn_func_tor_app_foreground(`foreground`: Byte,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_gasapp_fn_func_tor_network_changed(uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_gasapp_fn_func_tor_warm_sites(uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_gasapp_fn_func_update_required(uniffi_out_err: UniffiRustCallStatus, 
 ): Byte
@@ -2379,6 +2477,30 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_gasapp_checksum_func_compute_fingerprint() != 15000.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_gasapp_checksum_func_connection_forget_listener() != 31225.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_gasapp_checksum_func_connection_listen() != 28817.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_gasapp_checksum_func_connection_report_clock() != 43348.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_gasapp_checksum_func_connection_report_mode() != 36735.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_gasapp_checksum_func_connection_report_network() != 42125.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_gasapp_checksum_func_connection_report_searching_bridges() != 54096.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_gasapp_checksum_func_connection_report_socket() != 53667.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_gasapp_checksum_func_connection_state() != 10257.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_gasapp_checksum_func_contact_link_qr() != 30547.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2448,10 +2570,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_gasapp_checksum_func_parse_contact_link() != 26208.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_gasapp_checksum_func_perf_report() != 37494.toShort()) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if (lib.uniffi_gasapp_checksum_func_perf_reset() != 17935.toShort()) {
+    if (lib.uniffi_gasapp_checksum_func_perf_app_event() != 29907.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_func_protocol_version() != 3686.toShort()) {
@@ -2478,6 +2597,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_gasapp_checksum_func_tor_network_changed() != 61095.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_gasapp_checksum_func_tor_warm_sites() != 63521.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_gasapp_checksum_func_update_required() != 42322.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2490,13 +2612,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_gasapp_checksum_func_validate_tor_bridges() != 55106.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_gasapp_checksum_method_httptransport_execute() != 62108.toShort()) {
+    if (lib.uniffi_gasapp_checksum_method_httptransport_execute() != 56549.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_method_messenger_accept_chat() != 61119.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_method_messenger_account_restriction() != 23893.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_gasapp_checksum_method_messenger_add_bot_by_name() != 6580.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_method_messenger_add_channel_admin() != 62145.toShort()) {
@@ -2751,6 +2876,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_gasapp_checksum_method_messenger_next_message_expiry() != 54213.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_gasapp_checksum_method_messenger_note_app_active() != 22741.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_gasapp_checksum_method_messenger_on_background() != 3955.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2835,7 +2963,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_gasapp_checksum_method_messenger_recover_account() != 12588.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_gasapp_checksum_method_messenger_refresh_premium() != 8947.toShort()) {
+    if (lib.uniffi_gasapp_checksum_method_messenger_refresh_premium() != 19378.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_gasapp_checksum_method_messenger_refresh_premium_now() != 32236.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_method_messenger_register() != 49579.toShort()) {
@@ -2871,7 +3002,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_gasapp_checksum_method_messenger_request_channel_join() != 58751.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_gasapp_checksum_method_messenger_request_email_code() != 49108.toShort()) {
+    if (lib.uniffi_gasapp_checksum_method_messenger_request_email_code() != 12123.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_method_messenger_restore_backup() != 45011.toShort()) {
@@ -2920,6 +3051,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_method_messenger_send_message() != 9231.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_gasapp_checksum_method_messenger_send_perf_report() != 19860.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_method_messenger_send_reaction() != 45676.toShort()) {
@@ -3043,6 +3177,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_constructor_messenger_open() != 14448.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_gasapp_checksum_method_connectionlistener_changed() != 7628.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
 }
@@ -3547,11 +3684,16 @@ public interface HttpTransport {
     /**
      * Выполняет запрос.
      *
+     * `group` — группа изоляции (`gasapp_net::client::HttpRequest::group`).
+     * Анонимные запросы с одним номером платформа обязана вести одной
+     * цепочкой Tor: имя хоста моста `g<номер>.<фронт>` и одна общая
+     * сессия. Номер `0` — каждый запрос своей цепочкой, как прежде.
+     *
      * # Errors
      *
      * [`FfiTransportError::Network`] при сбое соединения.
      */
-    fun `execute`(`method`: kotlin.String, `path`: kotlin.String, `body`: kotlin.String?, `binaryBody`: kotlin.ByteArray?, `headers`: List<FfiHeader>, `anonymous`: kotlin.Boolean): FfiHttpResponse
+    fun `execute`(`method`: kotlin.String, `path`: kotlin.String, `body`: kotlin.String?, `binaryBody`: kotlin.ByteArray?, `headers`: List<FfiHeader>, `anonymous`: kotlin.Boolean, `group`: kotlin.UInt): FfiHttpResponse
     
     companion object
 }
@@ -3652,16 +3794,21 @@ open class HttpTransportImpl: Disposable, AutoCloseable, HttpTransport
     /**
      * Выполняет запрос.
      *
+     * `group` — группа изоляции (`gasapp_net::client::HttpRequest::group`).
+     * Анонимные запросы с одним номером платформа обязана вести одной
+     * цепочкой Tor: имя хоста моста `g<номер>.<фронт>` и одна общая
+     * сессия. Номер `0` — каждый запрос своей цепочкой, как прежде.
+     *
      * # Errors
      *
      * [`FfiTransportError::Network`] при сбое соединения.
      */
-    @Throws(FfiTransportException::class)override fun `execute`(`method`: kotlin.String, `path`: kotlin.String, `body`: kotlin.String?, `binaryBody`: kotlin.ByteArray?, `headers`: List<FfiHeader>, `anonymous`: kotlin.Boolean): FfiHttpResponse {
+    @Throws(FfiTransportException::class)override fun `execute`(`method`: kotlin.String, `path`: kotlin.String, `body`: kotlin.String?, `binaryBody`: kotlin.ByteArray?, `headers`: List<FfiHeader>, `anonymous`: kotlin.Boolean, `group`: kotlin.UInt): FfiHttpResponse {
             return FfiConverterTypeFfiHttpResponse.lift(
     callWithPointer {
     uniffiRustCallWithError(FfiTransportException) { _status ->
     UniffiLib.INSTANCE.uniffi_gasapp_fn_method_httptransport_execute(
-        it, FfiConverterString.lower(`method`),FfiConverterString.lower(`path`),FfiConverterOptionalString.lower(`body`),FfiConverterOptionalByteArray.lower(`binaryBody`),FfiConverterSequenceTypeFfiHeader.lower(`headers`),FfiConverterBoolean.lower(`anonymous`),_status)
+        it, FfiConverterString.lower(`method`),FfiConverterString.lower(`path`),FfiConverterOptionalString.lower(`body`),FfiConverterOptionalByteArray.lower(`binaryBody`),FfiConverterSequenceTypeFfiHeader.lower(`headers`),FfiConverterBoolean.lower(`anonymous`),FfiConverterUInt.lower(`group`),_status)
 }
     }
     )
@@ -3680,7 +3827,7 @@ open class HttpTransportImpl: Disposable, AutoCloseable, HttpTransport
 // Put the implementation in an object so we don't pollute the top-level namespace
 internal object uniffiCallbackInterfaceHttpTransport {
     internal object `execute`: UniffiCallbackInterfaceHttpTransportMethod0 {
-        override fun callback(`uniffiHandle`: Long,`method`: RustBuffer.ByValue,`path`: RustBuffer.ByValue,`body`: RustBuffer.ByValue,`binaryBody`: RustBuffer.ByValue,`headers`: RustBuffer.ByValue,`anonymous`: Byte,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
+        override fun callback(`uniffiHandle`: Long,`method`: RustBuffer.ByValue,`path`: RustBuffer.ByValue,`body`: RustBuffer.ByValue,`binaryBody`: RustBuffer.ByValue,`headers`: RustBuffer.ByValue,`anonymous`: Byte,`group`: Int,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
             val uniffiObj = FfiConverterTypeHttpTransport.handleMap.get(uniffiHandle)
             val makeCall = { ->
                 uniffiObj.`execute`(
@@ -3690,6 +3837,7 @@ internal object uniffiCallbackInterfaceHttpTransport {
                     FfiConverterOptionalByteArray.lift(`binaryBody`),
                     FfiConverterSequenceTypeFfiHeader.lift(`headers`),
                     FfiConverterBoolean.lift(`anonymous`),
+                    FfiConverterUInt.lift(`group`),
                 )
             }
             val writeReturn = { value: FfiHttpResponse -> uniffiOutReturn.setValue(FfiConverterTypeFfiHttpResponse.lower(value)) }
@@ -3874,6 +4022,25 @@ public interface MessengerInterface {
      * [`FfiError::Core`] — сервер недоступен либо аккаунта нет.
      */
     fun `accountRestriction`(`nowMillis`: kotlin.Long): FfiAccountRestriction?
+    
+    /**
+     * Заводит бота по имени и открывает с ним переписку.
+     *
+     * 🔴 Прежде боту нельзя было написать вовсе: контакт заводился
+     * только по QR или ссылке собеседника, а у бота нет ни того, ни
+     * другого — экран чата упирался в «сверьте код безопасности»
+     * с программой. Ключ бота называет сервер и сторожит журнал
+     * ключей (`Client::add_bot_by_name`).
+     *
+     * Сетевой вызов.
+     *
+     * # Errors
+     *
+     * [`FfiError::Core`] с [`GasAppError::InvalidUsername`] — имя не
+     * кончается на `bot`; [`FfiError::Core`] — имени нет или нет связи;
+     * [`FfiError::IdentityChanged`] — сервер называет другой ключ.
+     */
+    fun `addBotByName`(`username`: kotlin.String, `nowMillis`: kotlin.Long): FfiContact
     
     /**
      * Назначает администратора своего канала по его заявке. Сетевой
@@ -4851,6 +5018,20 @@ public interface MessengerInterface {
     fun `nextMessageExpiry`(): kotlin.Long?
     
     /**
+     * Приложение на экране (`true`) или свёрнуто (`false`) — для
+     * мониторинга ([`crate::health`]).
+     *
+     * Свёрнутое приложение система вправе снять когда угодно, и это не
+     * сбой; снятое с экрана — сбой, и его надо видеть. Звать из
+     * фонового потока: пишет в базу.
+     *
+     * # Errors
+     *
+     * Не возвращает ошибок: сбой записи мониторинга работе не мешает.
+     */
+    fun `noteAppActive`(`active`: kotlin.Boolean)
+    
+    /**
      * 🔐 Сообщает ядру об уходе приложения в фон.
      *
      * Vault закрывается немедленно, не дожидаясь таймаута: в фоне
@@ -5164,13 +5345,25 @@ public interface MessengerInterface {
     fun `recoverAccount`(`recoveryKey`: kotlin.String, `links`: List<kotlin.ByteArray>, `nowMillis`: kotlin.Long): FfiRecoveredAccount
     
     /**
-     * Спрашивает сервер, есть ли у аккаунта премиум. Сетевой вызов.
+     * Есть ли у аккаунта премиум. Сетевой вызов, но ответ не старше
+     * двух минут берётся сохранённым: открывать вкладку каналов и
+     * вкладку ботов не значит каждый раз ждать круг через Tor.
      *
      * # Errors
      *
      * [`FfiError::Core`] — сервер недоступен либо аккаунта нет.
      */
     fun `refreshPremium`(`nowMillis`: kotlin.Long): kotlin.Boolean
+    
+    /**
+     * То же, но обязательно спросив сервер — для «потянуть, чтобы
+     * обновить»: премиум могли выдать минуту назад.
+     *
+     * # Errors
+     *
+     * [`FfiError::Core`] — сервер недоступен либо аккаунта нет.
+     */
+    fun `refreshPremiumNow`(`nowMillis`: kotlin.Long): kotlin.Boolean
     
     /**
      * Регистрирует новый аккаунт.
@@ -5341,6 +5534,12 @@ public interface MessengerInterface {
      * Операция долгая: включает подбор proof-of-work. Вызывать её
      * следует в фоновом потоке. Повторное письмо на тот же адрес
      * сервер отправит не раньше чем через минуту.
+     *
+     * ⚡ Без замка ядра — как discovery: запрос кода не трогает ни
+     * сессий, ни очереди, ни хранилища, он только считает
+     * proof-of-work и ходит на сервер. Прежде замок держался всё это
+     * время: по замерам — до 32 секунд, в которые в приложении не шло
+     * ничего, ни приём, ни отправка.
      *
      * # Errors
      *
@@ -5538,6 +5737,21 @@ public interface MessengerInterface {
      * подписи в prekey bundle не сходятся с identity-ключом владельца.
      */
     fun `sendMessage`(`peerUsername`: kotlin.String, `text`: kotlin.String, `nowMillis`: kotlin.Long): kotlin.String
+    
+    /**
+     * Отправить накопленные замеры скорости на сервер мониторинга —
+     * одной анонимной сводкой (см. описание модуля). Звать раз в
+     * несколько минут и при уходе в фон, из фонового потока: это сетевой
+     * запрос, но без замка ядра.
+     *
+     * Возвращает, ушла ли сводка. Нечего слать или сбор выключен — `false`.
+     *
+     * # Errors
+     *
+     * [`FfiError::Core`] — сеть недоступна (замеры остаются до следующего
+     * раза).
+     */
+    fun `sendPerfReport`(`appVersion`: kotlin.String, `nowMillis`: kotlin.Long): kotlin.Boolean
     
     /**
      * Отправляет реакцию на сообщение.
@@ -6124,6 +6338,36 @@ open class Messenger: Disposable, AutoCloseable, MessengerInterface
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.INSTANCE.uniffi_gasapp_fn_method_messenger_account_restriction(
         it, FfiConverterLong.lower(`nowMillis`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Заводит бота по имени и открывает с ним переписку.
+     *
+     * 🔴 Прежде боту нельзя было написать вовсе: контакт заводился
+     * только по QR или ссылке собеседника, а у бота нет ни того, ни
+     * другого — экран чата упирался в «сверьте код безопасности»
+     * с программой. Ключ бота называет сервер и сторожит журнал
+     * ключей (`Client::add_bot_by_name`).
+     *
+     * Сетевой вызов.
+     *
+     * # Errors
+     *
+     * [`FfiError::Core`] с [`GasAppError::InvalidUsername`] — имя не
+     * кончается на `bot`; [`FfiError::Core`] — имени нет или нет связи;
+     * [`FfiError::IdentityChanged`] — сервер называет другой ключ.
+     */
+    @Throws(FfiException::class)override fun `addBotByName`(`username`: kotlin.String, `nowMillis`: kotlin.Long): FfiContact {
+            return FfiConverterTypeFfiContact.lift(
+    callWithPointer {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_method_messenger_add_bot_by_name(
+        it, FfiConverterString.lower(`username`),FfiConverterLong.lower(`nowMillis`),_status)
 }
     }
     )
@@ -8013,6 +8257,30 @@ open class Messenger: Disposable, AutoCloseable, MessengerInterface
 
     
     /**
+     * Приложение на экране (`true`) или свёрнуто (`false`) — для
+     * мониторинга ([`crate::health`]).
+     *
+     * Свёрнутое приложение система вправе снять когда угодно, и это не
+     * сбой; снятое с экрана — сбой, и его надо видеть. Звать из
+     * фонового потока: пишет в базу.
+     *
+     * # Errors
+     *
+     * Не возвращает ошибок: сбой записи мониторинга работе не мешает.
+     */
+    @Throws(FfiException::class)override fun `noteAppActive`(`active`: kotlin.Boolean)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_method_messenger_note_app_active(
+        it, FfiConverterBoolean.lower(`active`),_status)
+}
+    }
+    
+    
+
+    
+    /**
      * 🔐 Сообщает ядру об уходе приложения в фон.
      *
      * Vault закрывается немедленно, не дожидаясь таймаута: в фоне
@@ -8630,7 +8898,9 @@ open class Messenger: Disposable, AutoCloseable, MessengerInterface
 
     
     /**
-     * Спрашивает сервер, есть ли у аккаунта премиум. Сетевой вызов.
+     * Есть ли у аккаунта премиум. Сетевой вызов, но ответ не старше
+     * двух минут берётся сохранённым: открывать вкладку каналов и
+     * вкладку ботов не значит каждый раз ждать круг через Tor.
      *
      * # Errors
      *
@@ -8641,6 +8911,27 @@ open class Messenger: Disposable, AutoCloseable, MessengerInterface
     callWithPointer {
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.INSTANCE.uniffi_gasapp_fn_method_messenger_refresh_premium(
+        it, FfiConverterLong.lower(`nowMillis`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * То же, но обязательно спросив сервер — для «потянуть, чтобы
+     * обновить»: премиум могли выдать минуту назад.
+     *
+     * # Errors
+     *
+     * [`FfiError::Core`] — сервер недоступен либо аккаунта нет.
+     */
+    @Throws(FfiException::class)override fun `refreshPremiumNow`(`nowMillis`: kotlin.Long): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithPointer {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_method_messenger_refresh_premium_now(
         it, FfiConverterLong.lower(`nowMillis`),_status)
 }
     }
@@ -8932,6 +9223,12 @@ open class Messenger: Disposable, AutoCloseable, MessengerInterface
      * Операция долгая: включает подбор proof-of-work. Вызывать её
      * следует в фоновом потоке. Повторное письмо на тот же адрес
      * сервер отправит не раньше чем через минуту.
+     *
+     * ⚡ Без замка ядра — как discovery: запрос кода не трогает ни
+     * сессий, ни очереди, ни хранилища, он только считает
+     * proof-of-work и ходит на сервер. Прежде замок держался всё это
+     * время: по замерам — до 32 секунд, в которые в приложении не шло
+     * ничего, ни приём, ни отправка.
      *
      * # Errors
      *
@@ -9304,6 +9601,32 @@ open class Messenger: Disposable, AutoCloseable, MessengerInterface
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.INSTANCE.uniffi_gasapp_fn_method_messenger_send_message(
         it, FfiConverterString.lower(`peerUsername`),FfiConverterString.lower(`text`),FfiConverterLong.lower(`nowMillis`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Отправить накопленные замеры скорости на сервер мониторинга —
+     * одной анонимной сводкой (см. описание модуля). Звать раз в
+     * несколько минут и при уходе в фон, из фонового потока: это сетевой
+     * запрос, но без замка ядра.
+     *
+     * Возвращает, ушла ли сводка. Нечего слать или сбор выключен — `false`.
+     *
+     * # Errors
+     *
+     * [`FfiError::Core`] — сеть недоступна (замеры остаются до следующего
+     * раза).
+     */
+    @Throws(FfiException::class)override fun `sendPerfReport`(`appVersion`: kotlin.String, `nowMillis`: kotlin.Long): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithPointer {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_method_messenger_send_perf_report(
+        it, FfiConverterString.lower(`appVersion`),FfiConverterLong.lower(`nowMillis`),_status)
 }
     }
     )
@@ -11736,7 +12059,14 @@ data class FfiContact (
     /**
      * Подтверждён только журналом ключей — без личной сверки.
      */
-    var `ktConfirmed`: kotlin.Boolean
+    var `ktConfirmed`: kotlin.Boolean, 
+    /**
+     * Это бот — программа, а не человек (имя на `bot`).
+     *
+     * ⚠️ Сверить код безопасности с ботом не с кем. Экран сверки
+     * обязан сказать это, а не предлагать сверку, которой не бывает.
+     */
+    var `isBot`: kotlin.Boolean
 ) {
     
     companion object
@@ -11757,6 +12087,7 @@ public object FfiConverterTypeFfiContact: FfiConverterRustBuffer<FfiContact> {
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -11769,7 +12100,8 @@ public object FfiConverterTypeFfiContact: FfiConverterRustBuffer<FfiContact> {
             FfiConverterBoolean.allocationSize(value.`keyChanged`) +
             FfiConverterBoolean.allocationSize(value.`replaced`) +
             FfiConverterBoolean.allocationSize(value.`keyConfirmed`) +
-            FfiConverterBoolean.allocationSize(value.`ktConfirmed`)
+            FfiConverterBoolean.allocationSize(value.`ktConfirmed`) +
+            FfiConverterBoolean.allocationSize(value.`isBot`)
     )
 
     override fun write(value: FfiContact, buf: ByteBuffer) {
@@ -11782,6 +12114,7 @@ public object FfiConverterTypeFfiContact: FfiConverterRustBuffer<FfiContact> {
             FfiConverterBoolean.write(value.`replaced`, buf)
             FfiConverterBoolean.write(value.`keyConfirmed`, buf)
             FfiConverterBoolean.write(value.`ktConfirmed`, buf)
+            FfiConverterBoolean.write(value.`isBot`, buf)
     }
 }
 
@@ -12407,68 +12740,6 @@ public object FfiConverterTypeFfiPendingRegistration: FfiConverterRustBuffer<Ffi
     override fun write(value: FfiPendingRegistration, buf: ByteBuffer) {
             FfiConverterString.write(value.`username`, buf)
             FfiConverterString.write(value.`email`, buf)
-    }
-}
-
-
-
-/**
- * Сводка этапа для экрана «Скорость».
- */
-data class FfiPerfStage (
-    /**
-     * Этап: `net POST /v1/sealed/messages/batch`, `lock wait (send)`…
-     */
-    var `name`: kotlin.String, 
-    /**
-     * Замеров за жизнь процесса.
-     */
-    var `count`: kotlin.ULong, 
-    /**
-     * Медиана последних замеров, мс.
-     */
-    var `medianMs`: kotlin.UInt, 
-    /**
-     * 90-й перцентиль последних замеров, мс.
-     */
-    var `p90Ms`: kotlin.UInt, 
-    /**
-     * Максимум последних замеров, мс.
-     */
-    var `maxMs`: kotlin.UInt
-) {
-    
-    companion object
-}
-
-/**
- * @suppress
- */
-public object FfiConverterTypeFfiPerfStage: FfiConverterRustBuffer<FfiPerfStage> {
-    override fun read(buf: ByteBuffer): FfiPerfStage {
-        return FfiPerfStage(
-            FfiConverterString.read(buf),
-            FfiConverterULong.read(buf),
-            FfiConverterUInt.read(buf),
-            FfiConverterUInt.read(buf),
-            FfiConverterUInt.read(buf),
-        )
-    }
-
-    override fun allocationSize(value: FfiPerfStage) = (
-            FfiConverterString.allocationSize(value.`name`) +
-            FfiConverterULong.allocationSize(value.`count`) +
-            FfiConverterUInt.allocationSize(value.`medianMs`) +
-            FfiConverterUInt.allocationSize(value.`p90Ms`) +
-            FfiConverterUInt.allocationSize(value.`maxMs`)
-    )
-
-    override fun write(value: FfiPerfStage, buf: ByteBuffer) {
-            FfiConverterString.write(value.`name`, buf)
-            FfiConverterULong.write(value.`count`, buf)
-            FfiConverterUInt.write(value.`medianMs`, buf)
-            FfiConverterUInt.write(value.`p90Ms`, buf)
-            FfiConverterUInt.write(value.`maxMs`, buf)
     }
 }
 
@@ -13178,6 +13449,20 @@ data class FfiTorSettings (
      */
     var `serverOnion`: kotlin.String?, 
     /**
+     * Onion-адреса сайтов мини-приложений: строки
+     * `домен=адрес.onion:порт` (например,
+     * `shop.gasapp.eu=….onion:443`). Пусто — сайты идут через
+     * выходной узел, как прежде.
+     *
+     * ⚡ Свой сайт через onion — четыре узла вместо шести: мини-приложение
+     * открывается заметно быстрее.
+     *
+     * 🔐 Задаётся сборкой, не сервером и не страницей: страница не
+     * может увести свой домен на чужой onion-сервис, а TLS и проверка
+     * сертификата остаются на домене.
+     */
+    var `siteOnions`: List<kotlin.String>, 
+    /**
      * Пины TLS сервера — base64 от SHA-256 SPKI, как в конфиге сборки
      * (`GASAPP_PINS`). Два и больше — TLS до сервера ведёт мост
      * (`FfiTorStatus::front_host`), и он открывается заранее, вместе с
@@ -13209,6 +13494,7 @@ public object FfiConverterTypeFfiTorSettings: FfiConverterRustBuffer<FfiTorSetti
             FfiConverterSequenceString.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterSequenceString.read(buf),
+            FfiConverterSequenceString.read(buf),
             FfiConverterOptionalLong.read(buf),
         )
     }
@@ -13221,6 +13507,7 @@ public object FfiConverterTypeFfiTorSettings: FfiConverterRustBuffer<FfiTorSetti
             FfiConverterUShort.allocationSize(value.`serverPort`) +
             FfiConverterSequenceString.allocationSize(value.`bridges`) +
             FfiConverterOptionalString.allocationSize(value.`serverOnion`) +
+            FfiConverterSequenceString.allocationSize(value.`siteOnions`) +
             FfiConverterSequenceString.allocationSize(value.`pins`) +
             FfiConverterOptionalLong.allocationSize(value.`pinsExpireMillis`)
     )
@@ -13233,6 +13520,7 @@ public object FfiConverterTypeFfiTorSettings: FfiConverterRustBuffer<FfiTorSetti
             FfiConverterUShort.write(value.`serverPort`, buf)
             FfiConverterSequenceString.write(value.`bridges`, buf)
             FfiConverterOptionalString.write(value.`serverOnion`, buf)
+            FfiConverterSequenceString.write(value.`siteOnions`, buf)
             FfiConverterSequenceString.write(value.`pins`, buf)
             FfiConverterOptionalLong.write(value.`pinsExpireMillis`, buf)
     }
@@ -13510,6 +13798,88 @@ public object FfiConverterTypeFfiWebAppLaunch: FfiConverterRustBuffer<FfiWebAppL
 
 
 /**
+ * Что приложение сообщает о себе, кроме длительностей своих этапов.
+ *
+ * Перечисление, а не строка: имена этапов уходят на сервер, и свободный
+ * текст от платформы там не нужен — 🔐 словарь здесь, в ядре, и платформа
+ * выбирает из него.
+ */
+
+enum class FfiAppEvent {
+    
+    /**
+     * Приложение вернулось на экран; значение — сколько было свёрнуто, мс.
+     */
+    RESUMED,
+    /**
+     * Сокет уведомлений открылся; значение — сколько его открывали, мс.
+     */
+    SOCKET_UP,
+    /**
+     * Сокет оборвался; значение — сколько он прожил, мс.
+     */
+    SOCKET_DOWN,
+    /**
+     * Сервер прислал конверты сам, по сокету; значение — сколько их.
+     */
+    SOCKET_PUSH,
+    /**
+     * Память приложения; значение — мегабайты.
+     */
+    MEMORY_USED,
+    /**
+     * Сколько памяти остаётся до предела системы; значение — мегабайты.
+     */
+    MEMORY_LEFT,
+    /**
+     * Переписка открылась; значение — сколько прошло от касания
+     * до сообщений на экране, мс.
+     */
+    CHAT_OPENED,
+    /**
+     * Список чатов показан; значение — сколько прошло от
+     * появления экрана до списка на нём, мс.
+     */
+    CHATS_OPENED,
+    /**
+     * Принятое сообщение показано; значение — сколько прошло
+     * от прихода конверта до его текста на экране, мс. Это то самое
+     * «моментально или нет», что видит человек: сеть, расшифровка
+     * и перерисовка вместе.
+     */
+    MESSAGE_SHOWN,
+    /**
+     * Вход по PIN; значение — сколько заняло открытие хранилища
+     * (растяжка ключа и база), мс. Растяжка медленна нарочно —
+     * замер показывает, когда к ней прибавилось что-то ещё.
+     */
+    UNLOCKED;
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiAppEvent: FfiConverterRustBuffer<FfiAppEvent> {
+    override fun read(buf: ByteBuffer) = try {
+        FfiAppEvent.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: FfiAppEvent) = 4UL
+
+    override fun write(value: FfiAppEvent, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
  * Вложения: голосовые, фото, видео, документы.
  */
 
@@ -13735,6 +14105,24 @@ sealed class FfiException(message: String): kotlin.Exception(message) {
         class PeerUnconfirmed(message: String) : FfiException(message)
         
     /**
+     * Сервер недоступен: запрос не прошёл.
+     *
+     * Своим вариантом, а не текстом внутри [`FfiError::Core`]: экран
+     * обязан отличать «нет связи» от «эта проверка здесь невозможна» —
+     * иначе он предлагает «повторить через несколько секунд» тому,
+     * у кого повтор не поможет никогда (экран сверки говорил так
+     * и при старом приложении у собеседника).
+     */
+        class Network(message: String) : FfiException(message)
+        
+    /**
+     * У собеседника нет пост-квантовой половины ключа: его приложение
+     * старше неё. Сверить код безопасности не с чем, пока он не
+     * обновится.
+     */
+        class PeerOutdated(message: String) : FfiException(message)
+        
+    /**
      * Входные данные не прошли валидацию на границе.
      */
         class InvalidArgument(message: String) : FfiException(message)
@@ -13800,14 +14188,16 @@ public object FfiConverterTypeFfiError : FfiConverterRustBuffer<FfiException> {
             1 -> FfiException.Core(FfiConverterString.read(buf))
             2 -> FfiException.IdentityChanged(FfiConverterString.read(buf))
             3 -> FfiException.PeerUnconfirmed(FfiConverterString.read(buf))
-            4 -> FfiException.InvalidArgument(FfiConverterString.read(buf))
-            5 -> FfiException.UsernameTaken(FfiConverterString.read(buf))
-            6 -> FfiException.InvalidEmail(FfiConverterString.read(buf))
-            7 -> FfiException.EmailCodeRejected(FfiConverterString.read(buf))
-            8 -> FfiException.EmailTaken(FfiConverterString.read(buf))
-            9 -> FfiException.PremiumRequired(FfiConverterString.read(buf))
-            10 -> FfiException.AccountRestricted(FfiConverterString.read(buf))
-            11 -> FfiException.Panic(FfiConverterString.read(buf))
+            4 -> FfiException.Network(FfiConverterString.read(buf))
+            5 -> FfiException.PeerOutdated(FfiConverterString.read(buf))
+            6 -> FfiException.InvalidArgument(FfiConverterString.read(buf))
+            7 -> FfiException.UsernameTaken(FfiConverterString.read(buf))
+            8 -> FfiException.InvalidEmail(FfiConverterString.read(buf))
+            9 -> FfiException.EmailCodeRejected(FfiConverterString.read(buf))
+            10 -> FfiException.EmailTaken(FfiConverterString.read(buf))
+            11 -> FfiException.PremiumRequired(FfiConverterString.read(buf))
+            12 -> FfiException.AccountRestricted(FfiConverterString.read(buf))
+            13 -> FfiException.Panic(FfiConverterString.read(buf))
             else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
         }
         
@@ -13831,42 +14221,267 @@ public object FfiConverterTypeFfiError : FfiConverterRustBuffer<FfiException> {
                 buf.putInt(3)
                 Unit
             }
-            is FfiException.InvalidArgument -> {
+            is FfiException.Network -> {
                 buf.putInt(4)
                 Unit
             }
-            is FfiException.UsernameTaken -> {
+            is FfiException.PeerOutdated -> {
                 buf.putInt(5)
                 Unit
             }
-            is FfiException.InvalidEmail -> {
+            is FfiException.InvalidArgument -> {
                 buf.putInt(6)
                 Unit
             }
-            is FfiException.EmailCodeRejected -> {
+            is FfiException.UsernameTaken -> {
                 buf.putInt(7)
                 Unit
             }
-            is FfiException.EmailTaken -> {
+            is FfiException.InvalidEmail -> {
                 buf.putInt(8)
                 Unit
             }
-            is FfiException.PremiumRequired -> {
+            is FfiException.EmailCodeRejected -> {
                 buf.putInt(9)
                 Unit
             }
-            is FfiException.AccountRestricted -> {
+            is FfiException.EmailTaken -> {
                 buf.putInt(10)
                 Unit
             }
-            is FfiException.Panic -> {
+            is FfiException.PremiumRequired -> {
                 buf.putInt(11)
+                Unit
+            }
+            is FfiException.AccountRestricted -> {
+                buf.putInt(12)
+                Unit
+            }
+            is FfiException.Panic -> {
+                buf.putInt(13)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
     }
 
 }
+
+
+
+/**
+ * Что показывать человеку.
+ */
+sealed class FfiLink {
+    
+    /**
+     * Ничего не известно: база ещё не открыта, режим не выбран.
+     */
+    object Idle : FfiLink()
+    
+    
+    /**
+     * Встроенный Tor подключается.
+     */
+    data class Connecting(
+        /**
+         * Готовность, 0–100.
+         */
+        val `percent`: kotlin.UByte, 
+        /**
+         * Через мосты.
+         */
+        val `bridges`: kotlin.Boolean) : FfiLink() {
+        companion object
+    }
+    
+    /**
+     * Приложение само подбирает мост: Tor в этой сети заблокирован.
+     */
+    object SearchingBridges : FfiLink()
+    
+    
+    /**
+     * Подключение к Tor застряло.
+     */
+    data class Stalled(
+        /**
+         * На каком проценте.
+         */
+        val `percent`: kotlin.UByte) : FfiLink() {
+        companion object
+    }
+    
+    /**
+     * Связь есть.
+     */
+    data class Ready(
+        /**
+         * Через встроенный Tor (иначе — напрямую либо своим прокси).
+         */
+        val `tor`: kotlin.Boolean, 
+        /**
+         * Через мосты.
+         */
+        val `bridges`: kotlin.Boolean, 
+        /**
+         * Сервер виден напрямую: он знает адрес телефона.
+         */
+        val `direct`: kotlin.Boolean) : FfiLink() {
+        companion object
+    }
+    
+    /**
+     * Маршрут открыт, а сервер не отвечает.
+     */
+    object ServerSilent : FfiLink()
+    
+    
+    /**
+     * У телефона нет сети вовсе.
+     */
+    object NoNetwork : FfiLink()
+    
+    
+    /**
+     * Часы телефона сбиты: сервер отвергает запросы.
+     */
+    object ClockWrong : FfiLink()
+    
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiLink : FfiConverterRustBuffer<FfiLink>{
+    override fun read(buf: ByteBuffer): FfiLink {
+        return when(buf.getInt()) {
+            1 -> FfiLink.Idle
+            2 -> FfiLink.Connecting(
+                FfiConverterUByte.read(buf),
+                FfiConverterBoolean.read(buf),
+                )
+            3 -> FfiLink.SearchingBridges
+            4 -> FfiLink.Stalled(
+                FfiConverterUByte.read(buf),
+                )
+            5 -> FfiLink.Ready(
+                FfiConverterBoolean.read(buf),
+                FfiConverterBoolean.read(buf),
+                FfiConverterBoolean.read(buf),
+                )
+            6 -> FfiLink.ServerSilent
+            7 -> FfiLink.NoNetwork
+            8 -> FfiLink.ClockWrong
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: FfiLink) = when(value) {
+        is FfiLink.Idle -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is FfiLink.Connecting -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterUByte.allocationSize(value.`percent`)
+                + FfiConverterBoolean.allocationSize(value.`bridges`)
+            )
+        }
+        is FfiLink.SearchingBridges -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is FfiLink.Stalled -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterUByte.allocationSize(value.`percent`)
+            )
+        }
+        is FfiLink.Ready -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterBoolean.allocationSize(value.`tor`)
+                + FfiConverterBoolean.allocationSize(value.`bridges`)
+                + FfiConverterBoolean.allocationSize(value.`direct`)
+            )
+        }
+        is FfiLink.ServerSilent -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is FfiLink.NoNetwork -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is FfiLink.ClockWrong -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+    }
+
+    override fun write(value: FfiLink, buf: ByteBuffer) {
+        when(value) {
+            is FfiLink.Idle -> {
+                buf.putInt(1)
+                Unit
+            }
+            is FfiLink.Connecting -> {
+                buf.putInt(2)
+                FfiConverterUByte.write(value.`percent`, buf)
+                FfiConverterBoolean.write(value.`bridges`, buf)
+                Unit
+            }
+            is FfiLink.SearchingBridges -> {
+                buf.putInt(3)
+                Unit
+            }
+            is FfiLink.Stalled -> {
+                buf.putInt(4)
+                FfiConverterUByte.write(value.`percent`, buf)
+                Unit
+            }
+            is FfiLink.Ready -> {
+                buf.putInt(5)
+                FfiConverterBoolean.write(value.`tor`, buf)
+                FfiConverterBoolean.write(value.`bridges`, buf)
+                FfiConverterBoolean.write(value.`direct`, buf)
+                Unit
+            }
+            is FfiLink.ServerSilent -> {
+                buf.putInt(6)
+                Unit
+            }
+            is FfiLink.NoNetwork -> {
+                buf.putInt(7)
+                Unit
+            }
+            is FfiLink.ClockWrong -> {
+                buf.putInt(8)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
 
 
 
@@ -14226,6 +14841,68 @@ public object FfiConverterTypeSecurityAlertKind : FfiConverterRustBuffer<Securit
 
 
 
+
+/**
+ * Кому сообщать об изменении состояния.
+ *
+ * Платформа ставит одного слушателя на всё приложение и больше ничего
+ * не опрашивает.
+ */
+public interface ConnectionListener {
+    
+    /**
+     * Состояние изменилось.
+     */
+    fun `changed`(`state`: FfiLink)
+    
+    companion object
+}
+
+
+
+// Put the implementation in an object so we don't pollute the top-level namespace
+internal object uniffiCallbackInterfaceConnectionListener {
+    internal object `changed`: UniffiCallbackInterfaceConnectionListenerMethod0 {
+        override fun callback(`uniffiHandle`: Long,`state`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeConnectionListener.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`changed`(
+                    FfiConverterTypeFfiLink.lift(`state`),
+                )
+            }
+            val writeReturn = { _: Unit -> Unit }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+
+    internal object uniffiFree: UniffiCallbackInterfaceFree {
+        override fun callback(handle: Long) {
+            FfiConverterTypeConnectionListener.handleMap.remove(handle)
+        }
+    }
+
+    internal var vtable = UniffiVTableCallbackInterfaceConnectionListener.UniffiByValue(
+        `changed`,
+        uniffiFree,
+    )
+
+    // Registers the foreign callback with the Rust side.
+    // This method is generated for each callback interface.
+    internal fun register(lib: UniffiLib) {
+        lib.uniffi_gasapp_fn_init_callback_vtable_connectionlistener(vtable)
+    }
+}
+
+/**
+ * The ffiConverter which transforms the Callbacks in to handles to pass to Rust.
+ *
+ * @suppress
+ */
+public object FfiConverterTypeConnectionListener: FfiConverterCallbackInterface<ConnectionListener>()
+
+
+
+
 /**
  * @suppress
  */
@@ -14539,6 +15216,38 @@ public object FfiConverterOptionalTypeFfiSocketAcks: FfiConverterRustBuffer<FfiS
         } else {
             buf.put(1)
             FfiConverterTypeFfiSocketAcks.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeFfiProxy: FfiConverterRustBuffer<FfiProxy?> {
+    override fun read(buf: ByteBuffer): FfiProxy? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeFfiProxy.read(buf)
+    }
+
+    override fun allocationSize(value: FfiProxy?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeFfiProxy.allocationSize(value)
+        }
+    }
+
+    override fun write(value: FfiProxy?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeFfiProxy.write(value, buf)
         }
     }
 }
@@ -15309,34 +16018,6 @@ public object FfiConverterSequenceTypeFfiPendingChannelJoin: FfiConverterRustBuf
 /**
  * @suppress
  */
-public object FfiConverterSequenceTypeFfiPerfStage: FfiConverterRustBuffer<List<FfiPerfStage>> {
-    override fun read(buf: ByteBuffer): List<FfiPerfStage> {
-        val len = buf.getInt()
-        return List<FfiPerfStage>(len) {
-            FfiConverterTypeFfiPerfStage.read(buf)
-        }
-    }
-
-    override fun allocationSize(value: List<FfiPerfStage>): ULong {
-        val sizeForLength = 4UL
-        val sizeForItems = value.map { FfiConverterTypeFfiPerfStage.allocationSize(it) }.sum()
-        return sizeForLength + sizeForItems
-    }
-
-    override fun write(value: List<FfiPerfStage>, buf: ByteBuffer) {
-        buf.putInt(value.size)
-        value.iterator().forEach {
-            FfiConverterTypeFfiPerfStage.write(it, buf)
-        }
-    }
-}
-
-
-
-
-/**
- * @suppress
- */
 public object FfiConverterSequenceTypeFfiReaction: FfiConverterRustBuffer<List<FfiReaction>> {
     override fun read(buf: ByteBuffer): List<FfiReaction> {
         val len = buf.getInt()
@@ -15703,6 +16384,102 @@ public object FfiConverterSequenceSequenceTypeFfiMessageButton: FfiConverterRust
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.INSTANCE.uniffi_gasapp_fn_func_compute_fingerprint(
         FfiConverterByteArray.lower(`identityKey`),FfiConverterByteArray.lower(`identifier`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Снимает слушателя (интерфейс ушёл с экрана).
+         */ fun `connectionForgetListener`()
+        = 
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_func_connection_forget_listener(
+        _status)
+}
+    
+    
+
+        /**
+         * Ставит слушателя изменений и поднимает наблюдателя.
+         *
+         * Слушатель один: второй вызов заменяет первого (приложение
+         * переподписывается при перезапуске интерфейса).
+         */ fun `connectionListen`(`listener`: ConnectionListener)
+        = 
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_func_connection_listen(
+        FfiConverterTypeConnectionListener.lower(`listener`),_status)
+}
+    
+    
+
+        /**
+         * Платформа сообщает, что часы телефона сбиты.
+         */ fun `connectionReportClock`(`off`: kotlin.Boolean)
+        = 
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_func_connection_report_clock(
+        FfiConverterBoolean.lower(`off`),_status)
+}
+    
+    
+
+        /**
+         * Платформа сообщает выбранный режим сети.
+         */ fun `connectionReportMode`(`mode`: FfiProxy?)
+        = 
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_func_connection_report_mode(
+        FfiConverterOptionalTypeFfiProxy.lower(`mode`),_status)
+}
+    
+    
+
+        /**
+         * Платформа сообщает, есть ли сеть у телефона.
+         */ fun `connectionReportNetwork`(`available`: kotlin.Boolean)
+        = 
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_func_connection_report_network(
+        FfiConverterBoolean.lower(`available`),_status)
+}
+    
+    
+
+        /**
+         * Платформа сообщает, что идёт подбор моста.
+         */ fun `connectionReportSearchingBridges`(`searching`: kotlin.Boolean)
+        = 
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_func_connection_report_searching_bridges(
+        FfiConverterBoolean.lower(`searching`),_status)
+}
+    
+    
+
+        /**
+         * Платформа сообщает, открыт ли сокет уведомлений. Открытый сокет —
+         * самое прямое свидетельство связи: сервер отвечает прямо сейчас.
+         */ fun `connectionReportSocket`(`open`: kotlin.Boolean)
+        = 
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_func_connection_report_socket(
+        FfiConverterBoolean.lower(`open`),_status)
+}
+    
+    
+
+        /**
+         * Текущее состояние связи.
+         *
+         * Считается из уже известного и не ждёт ни сети, ни замка ядра:
+         * интерфейс может звать это откуда угодно.
+         */ fun `connectionState`(): FfiLink {
+            return FfiConverterTypeFfiLink.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_func_connection_state(
+        _status)
 }
     )
     }
@@ -16187,24 +16964,16 @@ public object FfiConverterSequenceSequenceTypeFfiMessageButton: FfiConverterRust
     
 
         /**
-         * Сводка по всем этапам, самые долгие (по 90-му перцентилю) — первыми.
-         */ fun `perfReport`(): List<FfiPerfStage> {
-            return FfiConverterSequenceTypeFfiPerfStage.lift(
-    uniffiRustCall() { _status ->
-    UniffiLib.INSTANCE.uniffi_gasapp_fn_func_perf_report(
-        _status)
-}
-    )
-    }
-    
-
-        /**
-         * Начать замер с чистого листа.
-         */ fun `perfReset`()
+         * Событие приложения — в ту же сводку, что замеры скорости.
+         *
+         * Зовётся платформой из любого потока; в базу не пишет и замка ядра не
+         * берёт, поэтому годится и для обработчика сокета, и для момента
+         * сворачивания.
+         */ fun `perfAppEvent`(`event`: FfiAppEvent, `value`: kotlin.ULong)
         = 
     uniffiRustCall() { _status ->
-    UniffiLib.INSTANCE.uniffi_gasapp_fn_func_perf_reset(
-        _status)
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_func_perf_app_event(
+        FfiConverterTypeFfiAppEvent.lower(`event`),FfiConverterULong.lower(`value`),_status)
 }
     
     
@@ -16341,6 +17110,23 @@ public object FfiConverterSequenceSequenceTypeFfiMessageButton: FfiConverterRust
         = 
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_gasapp_fn_func_tor_network_changed(
+        _status)
+}
+    
+    
+
+        /**
+         * Скоро откроют мини-приложение: на экране переписка с его кнопкой.
+         * Встроенный Tor прогревает onion-сайты из сборки (магазин GAS) той
+         * изоляцией, которой пойдут страницы, и пару минут держит к ним поток
+         * открытым: окно открывается на готовой цепочке встречи
+         * ([`EmbeddedTor::warm_sites`]). Встроенный Tor не запущен или в сборке
+         * нет onion-сайтов — ничего. Не ждёт: замок занят — подсказка
+         * пропускается.
+         */ fun `torWarmSites`()
+        = 
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_func_tor_warm_sites(
         _status)
 }
     

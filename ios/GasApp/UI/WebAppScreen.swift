@@ -15,6 +15,56 @@ struct WebAppTarget: Identifiable {
     let messageId: String
 }
 
+/// ⚡ Хранилище сайтов мини-приложений, чей onion-адрес задан сборкой
+/// (`SITE_ONIONS`, магазин GAS): одно на сайт и путь сети, пока приложение
+/// не заперто. Повторное открытие берёт страницу, скрипты и картинки из
+/// HTTP-кеша в памяти и живое соединение, а не тянет их заново через
+/// Tor.
+///
+/// 🔐 Хранилище по-прежнему временное (`nonPersistent`): на диск не
+/// пишется и стирается при блокировке и стирании аккаунта. Свой сайт и
+/// так узнаёт человека по подписанным данным запуска. Чужим сайтам —
+/// своё хранилище на каждое окно, как прежде.
+@MainActor
+enum WebAppStores {
+    private static var stores: [String: WKWebsiteDataStore] = [:]
+
+    /// Домены сайтов с onion-адресом из сборки.
+    private static let ownHosts: Set<String> = Set(AppConfig.siteOnions.compactMap { entry in
+        entry.split(separator: "=").first.map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+    })
+
+    /// Свой ли сайт (onion-адрес из сборки).
+    static func isOwn(_ url: URL) -> Bool {
+        url.host.map { ownHosts.contains($0.lowercased()) } ?? false
+    }
+
+    /// Хранилище окна. `route` — путь сети (Tor и порт входа, прокси,
+    /// напрямую): сменился путь — новое хранилище, прежнее забывается.
+    static func store(for url: URL, proxy: ProxyConfiguration?, route: String) -> WKWebsiteDataStore {
+        guard let host = url.host?.lowercased(), ownHosts.contains(host) else {
+            return fresh(proxy)
+        }
+        let key = host + "|" + route
+        if let store = stores[key] { return store }
+        stores = stores.filter { !$0.key.hasPrefix(host + "|") }
+        let store = fresh(proxy)
+        stores[key] = store
+        return store
+    }
+
+    /// 🔐 Забыть всё: приложение заперто или стёрто.
+    static func forget() {
+        stores.removeAll()
+    }
+
+    private static func fresh(_ proxy: ProxyConfiguration?) -> WKWebsiteDataStore {
+        let store = WKWebsiteDataStore.nonPersistent()
+        if let proxy { store.proxyConfigurations = [proxy] }
+        return store
+    }
+}
+
 /// Мини-приложение: сайт бота внутри GasApp (как Web Apps в Telegram).
 ///
 /// 🔐 Что получает страница: подписанные данные запуска
@@ -26,7 +76,9 @@ struct WebAppTarget: Identifiable {
 /// 🔐 Сеть: в режиме Tor — через встроенный Tor (свой вход для сайтов,
 /// у каждого сайта своя цепочка); в режиме SOCKS5 — через прокси
 /// человека. Вход не открылся — страница не грузится напрямую.
-/// Хранилище сайта — временное: закрыли — куки и данные стёрты.
+/// Хранилище сайта — временное: закрыли — куки и данные стёрты. Свой
+/// сайт с onion-адресом из сборки держит его до блокировки
+/// ([`WebAppStores`]).
 struct WebAppScreen: View {
     let target: WebAppTarget
     @Environment(\.dismiss) private var dismiss
@@ -34,6 +86,8 @@ struct WebAppScreen: View {
     @State private var loading = true
     @State private var failure: String?
     @State private var proxy: ProxyConfiguration?
+    /// Путь сети страницы — ключ хранилища своего сайта ([`WebAppStores`]).
+    @State private var route = ""
     @State private var ready = false
     @State private var pendingLink: URL?
     @State private var toast: String?
@@ -58,7 +112,7 @@ struct WebAppScreen: View {
                     }
                     .padding(32)
                 } else if ready {
-                    WebAppView(target: target, proxy: proxy, reloadToken: reloadToken,
+                    WebAppView(target: target, proxy: proxy, route: route, reloadToken: reloadToken,
                                onTitle: { title = $0 },
                                onLoading: { loading = $0 },
                                onClose: { dismiss() },
@@ -135,7 +189,10 @@ struct WebAppScreen: View {
             }
         }
         .task { await prepare() }
-        .onDisappear { closeTorWebPort() }
+        // Вход Tor своего сайта (с паролем) остаётся открытым до блокировки:
+        // тот же порт — то же хранилище и живое соединение ([`WebAppStores`]).
+        // Чужому сайту вход закрывается сразу.
+        .onDisappear { if !WebAppStores.isOwn(target.url) { closeTorWebPort() } }
     }
 
     /// Сеть страницы: Tor — свой вход для сайтов, SOCKS5 — прокси человека.
@@ -144,12 +201,14 @@ struct WebAppScreen: View {
         switch NetworkController.shared.currentMode ?? .direct {
         case .direct:
             proxy = nil
+            route = "direct"
         case let .socks5(host, port):
             guard let nwPort = NWEndpoint.Port(rawValue: port) else {
                 failure = L10n.t("Прокси настроен неверно", "The proxy is misconfigured", "Il proxy è configurato male")
                 return
             }
             proxy = ProxyConfiguration(socksv5Proxy: .hostPort(host: NWEndpoint.Host(host), port: nwPort))
+            route = "socks5|\(host)|\(port)"
         case .tor:
             // 🔐 Вход Tor не открылся — не грузить напрямую: сайт увидел бы
             // адрес человека, выбравшего Tor.
@@ -165,6 +224,9 @@ struct WebAppScreen: View {
                 configuration.applyCredential(username: user, password: pass)
             }
             proxy = configuration
+            // Логин входа случаен на каждый вход: тот же номер порта у
+            // нового входа (Tor перезапущен) не возьмёт старое хранилище.
+            route = "tor|\(web.port)|\(web.username ?? "")"
         }
         ready = true
     }
@@ -210,6 +272,7 @@ struct WebAppScreen: View {
 struct WebAppView: UIViewRepresentable {
     let target: WebAppTarget
     let proxy: ProxyConfiguration?
+    let route: String
     let reloadToken: Int
     let onTitle: (String) -> Void
     let onLoading: (Bool) -> Void
@@ -221,10 +284,9 @@ struct WebAppView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
-        // 🔐 Временное хранилище: куки и данные сайта не переживают окно.
-        let store = WKWebsiteDataStore.nonPersistent()
-        if let proxy { store.proxyConfigurations = [proxy] }
-        configuration.websiteDataStore = store
+        // 🔐 Временное хранилище: куки и данные сайта не переживают окно
+        // (свой сайт из сборки — блокировку, `WebAppStores`).
+        configuration.websiteDataStore = WebAppStores.store(for: target.url, proxy: proxy, route: route)
         configuration.allowsInlineMediaPlayback = true
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         let controller = WKUserContentController()

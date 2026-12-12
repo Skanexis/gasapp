@@ -1430,6 +1430,11 @@ class ChatActivity : AppCompatActivity() {
             // (`chatPage`): прежде на каждое новое сообщение было ещё два
             // обращения к базе.
             val page = messenger.chatPage(chatId, limit)
+            // ⚡ В переписке кнопка мини-приложения: Tor заранее прогревает
+            // onion-сайты из сборки, и окно откроется на готовой цепочке.
+            if (page.any { entry -> entry.buttons.any { row -> row.any { it.isWebApp } } }) {
+                runCatching { uniffi.gasapp.torWarmSites() }
+            }
             page.map { entry ->
                 val message = entry.message
                 val id = message.messageId
