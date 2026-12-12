@@ -24,7 +24,8 @@ case "$ONION" in
   *) echo "✖ $ONION — не onion-адрес" >&2; exit 1 ;;
 esac
 
-docker run --rm -e ONION="$ONION" -e DOMAIN="$DOMAIN" debian:trixie-slim sh -c '
+if docker run --rm -e ONION="$ONION" -e DOMAIN="$DOMAIN" -e DEBIAN_FRONTEND=noninteractive \
+  debian:trixie-slim sh -c '
   set -e
   echo "• ставлю tor и curl во временный контейнер…"
   apt-get update -qq > /dev/null
@@ -41,14 +42,25 @@ docker run --rm -e ONION="$ONION" -e DOMAIN="$DOMAIN" debian:trixie-slim sh -c '
     fi
     sleep 1
   done
+  bad=0
   for n in 1 2 3; do
-    curl -s -o /dev/null --max-time 120 -x socks5h://127.0.0.1:9050 \
+    line=$(curl -s -o /dev/null --max-time 120 -x socks5h://127.0.0.1:9050 \
       --connect-to "$DOMAIN:443:$ONION:443" \
-      -w "запрос $n: код %{http_code}; соединение %{time_connect} с, TLS готов %{time_appconnect} с, ответ %{time_total} с\n" \
-      "https://$DOMAIN/" || echo "запрос $n: ✖ не прошёл (curl $?)"
+      -w "код %{http_code}; соединение %{time_connect} с, TLS готов %{time_appconnect} с, ответ %{time_total} с" \
+      "https://$DOMAIN/") || line="✖ не прошёл (curl $?)"
+    echo "запрос $n: $line"
+    case "$line" in
+      "код 200;"*) ;;
+      *) bad=1 ;;
+    esac
   done
-'
-
-echo
-echo "✅ код 200 у всех трёх. Первый — с постройкой пути к сервису (обычно"
-echo "   5–15 с); второй и третий — по готовой цепочке, около секунды."
+  exit "$bad"
+'; then
+  echo
+  echo "✅ код 200 у всех трёх. Первый — с постройкой пути к сервису (обычно"
+  echo "   5–15 с); второй и третий — по готовой цепочке, около секунды."
+else
+  echo
+  echo "✖ не все запросы получили код 200 — пришлите вывод выше целиком." >&2
+  exit 1
+fi
