@@ -56,7 +56,7 @@ pub const MAX_COMMAND_BYTES: usize = 256 * 1024;
 
 /// Движок одного бота.
 pub struct Runtime<T: Transport> {
-    client: Client<T>,
+    client: std::sync::Arc<Client<T>>,
     /// Сообщения, о которых программе уже сказано.
     seen_messages: HashSet<String>,
     /// Заявки в каналы, о которых программе уже сказано: канал и аккаунт.
@@ -100,11 +100,19 @@ impl<T: Transport> Runtime<T> {
         }
 
         Ok(Self {
-            client,
+            client: std::sync::Arc::new(client),
             seen_messages,
             seen_requests: HashSet::new(),
             last_seq,
         })
+    }
+
+    /// Клиент движка для отдельного потока ожидания: он только ждёт
+    /// конверта на стороне узла (`fetch_incoming_waiting`) и будит
+    /// основной круг. Состояние движка такой поток не трогает — разбор
+    /// и выдача событий остаются в основном потоке, по одному.
+    pub fn shared_client(&self) -> std::sync::Arc<Client<T>> {
+        std::sync::Arc::clone(&self.client)
     }
 
     /// Выполняет одну команду и возвращает строку ответа.

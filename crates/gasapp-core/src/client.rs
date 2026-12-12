@@ -1943,12 +1943,31 @@ impl<T: Transport> Client<T> {
     ///
     /// Как у [`Client::receive_messages`].
     pub fn fetch_incoming(&self, device_id: &str, now: Timestamp) -> Result<Vec<EnvelopeResponse>> {
+        self.fetch_incoming_waiting(device_id, 0, now)
+    }
+
+    /// [`Client::fetch_incoming`] с ожиданием на стороне узла: пустую
+    /// очередь он держит до `wait_secs` секунд, пока не придёт конверт.
+    ///
+    /// Для тех, у кого нет сокета уведомлений, — движка бота. Приложение
+    /// получает конверты прямо в сокет и ожидания не просит: держать
+    /// открытый поток через Tor дороже, чем слушать уже открытый сокет.
+    ///
+    /// # Errors
+    ///
+    /// Как у [`Client::receive_messages`].
+    pub fn fetch_incoming_waiting(
+        &self,
+        device_id: &str,
+        wait_secs: u32,
+        now: Timestamp,
+    ) -> Result<Vec<EnvelopeResponse>> {
         // Не ушли — не беда: повторно выданное узнаётся по отметке
         // «обработан» и подтверждается молча; приём не останавливается.
         let _ = self.flush_acknowledgements(device_id, now);
         let (identity, _) = self.load_identity()?;
         self.api
-            .fetch_envelopes(device_id, &DeviceSigner::new(&identity, now))
+            .fetch_envelopes_waiting(device_id, wait_secs, &DeviceSigner::new(&identity, now))
     }
 
     /// Вторая половина приёма ([`Client::fetch_incoming`]): расшифровка и

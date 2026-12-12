@@ -369,6 +369,10 @@ fn serve(
 
     let mut events: std::collections::VecDeque<String> = std::collections::VecDeque::new();
     let mut next_poll = std::time::Instant::now();
+    // Ожидание конверта на стороне узла: отдельный поток, потому что
+    // команды движку приходят в тот же круг, и блокирующее ожидание в нём
+    // задержало бы ответ магазину на все свои секунды.
+    let wake = waiting_thread(runtime);
 
     loop {
         if let Some((listener, local)) = &listener {
@@ -386,7 +390,11 @@ fn serve(
             }
         }
 
-        if std::time::Instant::now() >= next_poll {
+        // Узел сказал, что конверт пришёл — обойти очередь сразу, не
+        // дожидаясь своего круга.
+        let rung = wake.as_ref().is_some_and(|wake| wake.try_recv().is_ok());
+
+        if rung || std::time::Instant::now() >= next_poll {
             for event in runtime.poll(now()) {
                 if events.len() >= MAX_QUEUED_EVENTS {
                     events.pop_front();
@@ -412,6 +420,65 @@ fn serve(
 
         std::thread::sleep(ACCEPT_PAUSE);
     }
+}
+
+/// Сколько секунд движок просит узел держать пустую очередь. Узел не
+/// держит дольше своего предела (25 с) и отвечает пустой очередью; поток
+/// спрашивает снова, так что ожидание непрерывно.
+const WAIT_SECS: u32 = 20;
+
+/// Пауза потока ожидания после сбоя: узел недоступен — не долбить его.
+const WAIT_RETRY: Duration = Duration::from_secs(2);
+
+/// Поднимает поток, который ждёт конверта на стороне узла и будит
+/// основной круг. `None` — устройство неизвестно (бот не зарегистрирован)
+/// либо поток не создался: тогда движок обходит очередь кругами, как
+/// прежде.
+///
+/// Поток не обрабатывает конверты и не трогает состояние движка: он
+/// только ждёт ответа узла. Конверты остаются в очереди до подтверждения,
+/// и основной круг забирает их обычным запросом — лишний запрос по
+/// открытой сети дешевле, чем разбор входящего из двух потоков сразу.
+fn waiting_thread(runtime: &Runtime<HttpTransport>) -> Option<mpsc::Receiver<()>> {
+    let device_id = runtime.shared_client().own_device_id().ok().flatten()?;
+    let client = runtime.shared_client();
+    let (sender, receiver) = mpsc::channel();
+
+    std::thread::Builder::new()
+        .name("gasapp-bot-wait".to_owned())
+        .spawn(move || loop {
+            let began = std::time::Instant::now();
+            let waited = client.fetch_incoming_waiting(&device_id, WAIT_SECS, now());
+            // Прежний узел параметра ожидания не знает и отвечает сразу:
+            // без паузы поток бил бы в него без остановки. Ответ быстрее
+            // секунды на пустой очереди значит «здесь не ждут».
+            let answered_at_once = began.elapsed() < WAIT_RETRY;
+
+            match waited {
+                // Конверт есть — разбудить основной круг. Он забирает
+                // очередь сам; здесь ничего не обрабатывается.
+                Ok(envelopes) if !envelopes.is_empty() => {
+                    if sender.send(()).is_err() {
+                        return;
+                    }
+                }
+                // Пусто — узел отдал управление по своему пределу
+                // ожидания: спросить снова. Ответил сразу — ждать он не
+                // умеет, и пауза здесь обязательна.
+                Ok(_) => {
+                    if answered_at_once {
+                        std::thread::sleep(WAIT_RETRY);
+                    }
+                }
+                // Узел недоступен либо параметра ожидания не знает:
+                // короткая пауза, и снова. Основной круг при этом
+                // продолжает обходить очередь сам.
+                Err(_) => std::thread::sleep(WAIT_RETRY),
+            }
+        })
+        .ok()?;
+
+    Some(receiver)
 }
 
 /// Отвечает на один запрос к движку.

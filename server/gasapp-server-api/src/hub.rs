@@ -36,7 +36,7 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::Response;
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::{broadcast, mpsc, Mutex};
 use uuid::Uuid;
 
 /// Сообщение, уходящее клиенту по сокету.
@@ -83,8 +83,12 @@ const KEEPALIVE: std::time::Duration = std::time::Duration::from_secs(25);
 /// Единица означает «сообщи один раз и не накапливай».
 const NOTIFY_QUEUE: usize = 1;
 
+/// Сколько звонков помнит общая рассылка ([`Hub::bell`]). Ждущий,
+/// отставший от неё, просто перечитывает очередь: пропущенный звонок
+/// значит «посмотри ещё раз», и посмотреть лишний раз безвредно.
+const BELL_QUEUE: usize = 256;
+
 /// Карта подключённых устройств.
-#[derive(Default)]
 pub struct Hub {
     /// Отправители уведомлений по устройствам.
     ///
@@ -97,6 +101,22 @@ pub struct Hub {
     /// Нужен, чтобы отключение убирало **своё** соединение, а не то,
     /// что лежит в карте сейчас. Подробности — в [`Hub::disconnect`].
     next_connection: AtomicU64,
+
+    /// Общий звонок: тот же сигнал, что уходит в сокет, но для тех, кто
+    /// ждёт ответа на запрос очереди ([`Hub::bell`]). Один канал на узел,
+    /// а не запись на устройство: ждущие сами отбирают свой номер, и
+    /// карте нечего чистить за теми, кто ушёл по таймауту.
+    bell: broadcast::Sender<Uuid>,
+}
+
+impl Default for Hub {
+    fn default() -> Self {
+        Self {
+            connections: Mutex::new(HashMap::new()),
+            next_connection: AtomicU64::new(0),
+            bell: broadcast::channel(BELL_QUEUE).0,
+        }
+    }
 }
 
 /// Одно зарегистрированное соединение.
@@ -122,6 +142,10 @@ impl Hub {
     /// штатный случай, а не ошибка — конверт останется в очереди
     /// до следующего запроса клиента.
     pub async fn notify(&self, device_id: Uuid) {
+        // Ждущим ответа на запрос очереди — тот же звонок. Ошибка значит
+        // «никто не ждёт»: это штатный случай.
+        let _ = self.bell.send(device_id);
+
         let connections = self.connections.lock().await;
 
         if let Some(connection) = connections.get(&device_id) {
@@ -132,6 +156,20 @@ impl Hub {
             // что получатель читает медленно.
             let _ = connection.sender.try_send(());
         }
+    }
+
+    /// Приёмник общего звонка: по нему ждёт долгий опрос очереди
+    /// (`GET /v1/messages/{device}?wait=…`).
+    ///
+    /// 🔐 Звонок несёт только номер устройства, и ждущий отбирает свой:
+    /// подписаться на чужой сигнал нельзя — запрос очереди проверяет
+    /// подпись устройства, а номер берётся из её результата.
+    ///
+    /// Подписываться нужно **до** первого чтения очереди: конверт,
+    /// пришедший между чтением и подпиской, иначе дождался бы таймаута.
+    #[must_use]
+    pub fn bell(&self) -> broadcast::Receiver<Uuid> {
+        self.bell.subscribe()
     }
 
     /// Регистрирует устройство и возвращает приёмник уведомлений

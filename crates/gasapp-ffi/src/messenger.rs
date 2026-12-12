@@ -207,6 +207,10 @@ impl ForeignTransport {
     fn execute_now(&self, request: &HttpRequest) -> gasapp_types::Result<HttpResponse> {
         let started = std::time::Instant::now();
         let result = self.execute_platform(request);
+        // Состояние связи — по фактам запросов, а не по последней ошибке
+        // (см. `crate::connection`). Ответ сервера с любым кодом — связь
+        // есть: отказ 4xx означает, что сервер нас слышит.
+        crate::connection::note_request(result.is_ok());
         crate::perf::record(
             &format!(
                 "net {}{}",

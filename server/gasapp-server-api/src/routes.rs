@@ -22,9 +22,10 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     routing::{get, post, put},
     Json, Router,
@@ -35,6 +36,7 @@ use gasapp_server_db::{
 };
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
+use tokio::sync::broadcast;
 use uuid::Uuid;
 
 use crate::{
@@ -1889,10 +1891,25 @@ fn note_activity_today(device_id: Uuid) {
     noted.1.insert(device_id);
 }
 
+/// Сколько узел держит пустой запрос очереди, если клиент просит ждать
+/// (`?wait=`). Полминуты: дольше — и промежуточные сети рвут соединение
+/// как зависшее, короче — и ожидание не отличается от опроса.
+const MAX_FETCH_WAIT: Duration = Duration::from_secs(25);
+
+/// Параметры запроса очереди.
+#[derive(Debug, Default, Deserialize)]
+pub struct FetchQuery {
+    /// Сколько секунд ждать конверта, если очередь пуста. 0 либо нет —
+    /// ответить сразу, как раньше.
+    #[serde(default)]
+    pub wait: u64,
+}
+
 async fn fetch_messages(
     State(state): State<Arc<AppState>>,
     device: crate::authz::AuthenticatedDevice,
     Path(device_id): Path<Uuid>,
+    Query(query): Query<FetchQuery>,
 ) -> Result<Json<Vec<EnvelopeResponse>>, ApiError> {
     if device.device_id != device_id {
         return Err(ApiError::Unauthorized);
@@ -1911,7 +1928,41 @@ async fn fetch_messages(
         note_activity_today(device_id);
     }
 
-    let envelopes = repo::fetch_envelopes(&state.pool, device_id, 100).await?;
+    // 🔐 Звонок слушается до первого чтения: конверт, пришедший между
+    // чтением и подпиской, иначе дождался бы конца ожидания.
+    let mut bell = (query.wait > 0).then(|| state.hub.bell());
+
+    let mut envelopes = repo::fetch_envelopes(&state.pool, device_id, 100).await?;
+
+    // Долгий опрос: пустую очередь узел держит до звонка о конверте для
+    // этого устройства. Движок бота и клиент без сокета получают
+    // входящее сразу, а не кругом опроса — и запросов при этом меньше.
+    if envelopes.is_empty() {
+        if let Some(bell) = bell.as_mut() {
+            let wait = MAX_FETCH_WAIT.min(Duration::from_secs(query.wait));
+            let began = std::time::Instant::now();
+            loop {
+                // Остаток ожидания: чужие звонки не продлевают его.
+                let left = wait.checked_sub(began.elapsed()).unwrap_or_default();
+                if left.is_zero() {
+                    return Ok(Json(vec![]));
+                }
+                match tokio::time::timeout(left, bell.recv()).await {
+                    // Звонок своему устройству — перечитать очередь.
+                    Ok(Ok(rung)) if rung == device_id => break,
+                    // Чужой звонок — ждать дальше, своего.
+                    Ok(Ok(_)) => {}
+                    // Отставший приёмник: звонки могли пропасть — тоже
+                    // перечитать, лишнее чтение безвредно.
+                    Ok(Err(broadcast::error::RecvError::Lagged(_))) => break,
+                    // Канал закрыт (узел останавливается) либо вышло
+                    // время — ответить пустой очередью.
+                    Ok(Err(broadcast::error::RecvError::Closed)) | Err(_) => return Ok(Json(vec![])),
+                }
+            }
+            envelopes = repo::fetch_envelopes(&state.pool, device_id, 100).await?;
+        }
+    }
 
     Ok(Json(
         envelopes

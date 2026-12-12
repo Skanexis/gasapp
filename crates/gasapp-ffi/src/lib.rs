@@ -32,6 +32,7 @@ uniffi::setup_scaffolding!();
 
 pub mod backup;
 pub mod channels;
+pub mod connection;
 mod core_lock;
 pub mod devices;
 pub mod keyboards;

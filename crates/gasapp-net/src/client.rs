@@ -1938,12 +1938,39 @@ impl<T: Transport> ApiClient<T> {
         device_id: &str,
         signer: &dyn crate::auth::RequestSigner,
     ) -> Result<Vec<EnvelopeResponse>> {
-        let response = self.send_signed(
-            Method::Get,
-            format!("/v1/messages/{device_id}"),
-            None,
-            signer,
-        )?;
+        self.fetch_envelopes_waiting(device_id, 0, signer)
+    }
+
+    /// Очередь с ожиданием: пустую узел держит до `wait` секунд, пока не
+    /// появится конверт (долгий опрос). `0` — ответить сразу
+    /// ([`Api::fetch_envelopes`]).
+    ///
+    /// Нужно тому, у кого нет сокета уведомлений: движок бота опрашивал
+    /// очередь кругом в пять секунд, и столько же ждал ответа тот, кто
+    /// боту написал. Ожидание на стороне узла убирает и задержку, и
+    /// лишние запросы — вместо двенадцати запросов в минуту один.
+    ///
+    /// Прежние узлы параметр не знают и отвечают сразу: клиент снова
+    /// спросит через свой круг опроса, то есть вернётся к прежнему
+    /// поведению сам.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Network`] при сбое соединения.
+    pub fn fetch_envelopes_waiting(
+        &self,
+        device_id: &str,
+        wait_secs: u32,
+        signer: &dyn crate::auth::RequestSigner,
+    ) -> Result<Vec<EnvelopeResponse>> {
+        // 🔐 Подписывается путь вместе со строкой запроса (`send_signed`):
+        // параметр ожидания подменить по дороге нельзя.
+        let path = if wait_secs == 0 {
+            format!("/v1/messages/{device_id}")
+        } else {
+            format!("/v1/messages/{device_id}?wait={wait_secs}")
+        };
+        let response = self.send_signed(Method::Get, path, None, signer)?;
 
         parse(&response)
     }
