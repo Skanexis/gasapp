@@ -81,11 +81,10 @@ final class PlatformTransport: HttpTransport, @unchecked Sendable {
             // ⚡ Запрос группы — по её соединению: первый в разговоре строит
             // цепочку, остальные идут по готовой. Пин проверяется делегатом
             // сессии, данные и пределы — делегатом задачи.
-            let task = Self.groupSession(route: route, group: group, config: config,
-                                         host: host, pins: pins)
-                .dataTask(with: request)
-            task.delegate = delegate
-            task.resume()
+            Self.startTask(request, delegate: delegate) {
+                Self.groupSessionLocked(route: route, group: group, config: config,
+                                        host: host, pins: pins)
+            }
         } else if anonymous {
             // 🔐 Анонимный запрос без группы — своя сессия и своё соединение
             // (своя цепочка Tor): с соседними его не связать.
@@ -97,10 +96,9 @@ final class PlatformTransport: HttpTransport, @unchecked Sendable {
             // раз в несколько секунд не открывает каждый раз новый TLS.
             // Пин проверяется делегатом сессии на каждом новом соединении,
             // данные и пределы — делегатом задачи.
-            let task = Self.sharedSession(route: route, config: config, host: host, pins: pins)
-                .dataTask(with: request)
-            task.delegate = delegate
-            task.resume()
+            Self.startTask(request, delegate: delegate) {
+                Self.sharedSessionLocked(route: route, config: config, host: host, pins: pins)
+            }
         }
         #else
         let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
@@ -131,7 +129,29 @@ final class PlatformTransport: HttpTransport, @unchecked Sendable {
     }
 
     #if canImport(Security)
+    /// Замок общих сессий: под ним сессии и закрываются, и получают задачи.
     private static let sessionLock = NSLock()
+
+    /// Создаёт задачу в общей сессии и запускает её — под [sessionLock].
+    ///
+    /// 🔴 Прежде сессия бралась под замком, а задача на ней создавалась
+    /// уже без него. Закрой её другой поток в этот миг — смена сети
+    /// (`resetConnections`), возврат из фона, смена маршрута Tor ↔
+    /// напрямую, истёкший срок группы, — и iOS бросала исключение «Task
+    /// created in a session that has been invalidated»: приложение падало
+    /// при смене соединения и после сворачивания. Теперь закрытие и
+    /// создание задачи друг друга исключают; закрытая после запуска
+    /// задача просто отменяется — делегат задачи уже назначен, и ядро
+    /// получает «нет сети» и повторяет, а не ждёт вечно.
+    private static func startTask(
+        _ request: URLRequest, delegate: TransportDelegate, session: () -> URLSession
+    ) {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        let task = session().dataTask(with: request)
+        task.delegate = delegate
+        task.resume()
+    }
     nonisolated(unsafe) private static var shared: (route: NetworkRoute, session: URLSession)?
 
     /// Сбросить соединения — после возврата приложения из фона.
@@ -163,12 +183,12 @@ final class PlatformTransport: HttpTransport, @unchecked Sendable {
     /// соединением, и мост ведёт их одной цепочкой Tor. 🔐 Группа живёт
     /// минуту — как её цепочка в мосте — и только в своём маршруте:
     /// сменился маршрут, и прежние соединения шли бы старым путём.
-    private static func groupSession(
+    ///
+    /// ⚠️ Только под [sessionLock] ([startTask]).
+    private static func groupSessionLocked(
         route: NetworkRoute, group: UInt32, config: URLSessionConfiguration,
         host: String, pins: PinSet
     ) -> URLSession {
-        sessionLock.lock()
-        defer { sessionLock.unlock() }
         let now = Date()
         for (number, held) in groups
         where held.route != route || now.timeIntervalSince(held.at) > groupLifetime {
@@ -204,17 +224,20 @@ final class PlatformTransport: HttpTransport, @unchecked Sendable {
         var request = URLRequest(url: url)
         request.httpMethod = "HEAD"
         request.timeoutInterval = 10
-        sharedSession(route: .direct, config: config, host: host, pins: pins)
+        // Под замком сессий, как и любая задача в общей сессии ([startTask]).
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        sharedSessionLocked(route: .direct, config: config, host: host, pins: pins)
             .dataTask(with: request).resume()
     }
 
     /// Сессия текущего маршрута. 🔐 Сменился маршрут (Tor ↔ напрямую) —
     /// прежняя сессия закрывается: её соединения шли бы старым путём.
-    private static func sharedSession(
+    ///
+    /// ⚠️ Только под [sessionLock] ([startTask]).
+    private static func sharedSessionLocked(
         route: NetworkRoute, config: URLSessionConfiguration, host: String, pins: PinSet
     ) -> URLSession {
-        sessionLock.lock()
-        defer { sessionLock.unlock() }
         if let shared, shared.route == route {
             return shared.session
         }

@@ -2666,6 +2666,23 @@ impl Messenger {
         active: bool,
         now_millis: i64,
     ) -> Result<(), FfiError> {
+        // ⚡ Discovery — вне замка ядра, как у квитанции о прочтении.
+        //
+        // 🔴 Прежде «печатает» спрашивало его под замком
+        // (`discover_for_receipt`): запомненный ответ живёт 20 с, а у узла
+        // без сверки отпечатков (`send_check`) только столько, — и пока
+        // человек печатал, каждые 20 с круг через Tor шёл с замком в
+        // руках. Пришедшее по сокету в это время ждало за ним: «он пишет —
+        // и мои сообщения к нему не доходят».
+        //
+        // Только при включённой передаче присутствия: выключена — ядро
+        // и так ничего не отправит, и запрос был бы лишним.
+        if self.presence_sharing_enabled().unwrap_or(false) {
+            let _ = guard(|| {
+                self.client
+                    .warm_receipt_discovery(&peer_username, Timestamp::from_millis(now_millis))
+            });
+        }
         let client = self.client_background()?;
         let _yield = gasapp_core::client::YieldAllowed::start();
 
