@@ -340,9 +340,32 @@ const PREFETCH_QUEUE: usize = 3;
 /// скорее всего, встала, и отправка спрашивает сама.
 const PREFETCH_JOIN: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// Сколько держать заранее взятый prekey-бандл
+/// ([`Client::prefetch_for_send`]).
+///
+/// 🔐 Срок длинный намеренно. Одноразовый предключ **расходуется**
+/// самим запросом: сервер вычёркивает его из пула собеседника, отдавая
+/// нам. Выбросить взятый бандл значит потерять ключ из чужого пула
+/// (сотня на всю жизнь установки) и взять следующий — то есть короткий
+/// срок вредит, а не защищает. Пролежавший час бандл не слабее
+/// свежего: подписанный предключ живёт
+/// [`gasapp_protocol::SIGNED_PRE_KEY_ROTATION_DAYS`] дней, а подмену
+/// identity отправка всё равно ловит сверкой с проверенным ключом
+/// (`send_own_access_key`).
+const BUNDLE_HOLD_MILLIS: i64 = 60 * 60 * 1000;
+
+/// Сколько заранее взятых бандлов держать: столько устройств бывает
+/// у собеседника с запасом.
+const BUNDLE_HOLD: usize = 8;
+
 /// Годен ли заранее запрошенный ответ ([`PREFETCH_TTL_MILLIS`]).
 fn prefetch_fresh(at: Timestamp, now: Timestamp) -> bool {
     (0..=PREFETCH_TTL_MILLIS).contains(&now.as_millis().saturating_sub(at.as_millis()))
+}
+
+/// Годен ли заранее взятый бандл ([`BUNDLE_HOLD_MILLIS`]).
+fn bundle_fresh(at: Timestamp, now: Timestamp) -> bool {
+    (0..=BUNDLE_HOLD_MILLIS).contains(&now.as_millis().saturating_sub(at.as_millis()))
 }
 
 /// Сколько ответ discovery годен для квитанций и «печатает» тому же
@@ -376,6 +399,9 @@ pub struct Client<T: Transport> {
     /// ([`Client::prefetch_discovery`]): каждый берётся одним сообщением,
     /// по порядку, и не старше [`PREFETCH_TTL_MILLIS`].
     prefetched: Mutex<HashMap<String, std::collections::VecDeque<(DiscoveryResponse, Timestamp)>>>,
+    /// Prekey-бандлы устройств, взятые заранее ([`Client::prefetch_for_send`]):
+    /// идентификатор устройства → бандл и когда взят. Только в памяти.
+    bundles: Mutex<HashMap<String, (BundleResponse, Timestamp)>>,
     /// Заранее запрошенные discovery, ещё не вернувшиеся: имя → когда
     /// начаты. Отправка дожидается идущего, а не спрашивает второй раз
     /// ([`Client::ensure_discovery`]).
@@ -503,6 +529,7 @@ impl<T: Transport> Client<T> {
             vault: Mutex::new(VaultGuard::new(Timestamp::from_millis(0))),
             discovered: Mutex::new(HashMap::new()),
             prefetched: Mutex::new(HashMap::new()),
+            bundles: Mutex::new(HashMap::new()),
             prefetching: Mutex::new(HashMap::new()),
             prefetch_done: std::sync::Condvar::new(),
             kt_syncing: Mutex::new(()),
@@ -728,6 +755,9 @@ impl<T: Transport> Client<T> {
     }
 
     fn discover_for_send(&self, name: &str, now: Timestamp) -> Result<DiscoveryResponse> {
+        // Та же группа, что у отправки этому человеку: спрошенный заранее
+        // discovery греет ровно ту цепочку, которой пойдёт конверт.
+        let _group = gasapp_net::client::Grouping::peer(name);
         match self.api.discover(name) {
             Ok(found) => {
                 self.fresh_discovery(&found);
@@ -873,6 +903,119 @@ impl<T: Transport> Client<T> {
             return Ok(());
         }
         self.prefetch_discovery(&name, now)
+    }
+
+    /// Всё сетевое первого контакта — вне замка ядра, перед отправкой:
+    /// discovery собеседника ([`Client::ensure_discovery`]) и prekey-бандлы
+    /// тех его устройств, с которыми сессии ещё нет.
+    ///
+    /// ⚡ Бандл нужен только новой сессии, и прежде отправка брала его
+    /// **внутри** замка ядра: первое сообщение новому собеседнику ждало
+    /// два круга через Tor подряд (discovery, потом бандл) — замеры
+    /// показывали удержание ядра до четырёх секунд, и всё это время
+    /// не шло ни чтение переписки, ни приём.
+    ///
+    /// 🔐 Бандл берётся **только** когда сессии с устройством нет,
+    /// то есть ровно тогда, когда его возьмёт сама отправка: иначе
+    /// каждое касание чата вычёркивало бы одноразовый предключ из пула
+    /// собеседника (`maintain_prekeys` объясняет цену). Проверки ключей
+    /// от этого не меняются: бандл сверяется с проверенным identity уже
+    /// при отправке (`send_own_access_key`).
+    ///
+    /// # Errors
+    ///
+    /// Как у [`Client::ensure_discovery`]. Отказ бандла не ошибка:
+    /// отправка возьмёт его сама.
+    pub fn prefetch_for_send(&self, peer_username: &str, now: Timestamp) -> Result<()> {
+        let name = canonical_username(peer_username)?;
+        self.ensure_discovery(&name, now)?;
+        // Сбой тут ничего не ломает: бандл возьмёт отправка.
+        let _ = self.prefetch_bundles(&name, now);
+
+        Ok(())
+    }
+
+    /// Prekey-бандлы устройств собеседника, с которыми сессии ещё нет
+    /// ([`Client::prefetch_for_send`]).
+    fn prefetch_bundles(&self, name: &str, now: Timestamp) -> Result<()> {
+        // Та же группа, что у отправки: бандл идёт цепочкой, которой
+        // пойдёт конверт (`gasapp_net::client::Grouping`).
+        let _group = gasapp_net::client::Grouping::peer(name);
+        let Some(peer) = self.peeked_discovery(name, now) else {
+            return Ok(());
+        };
+        let peer_identity = parse_public_key(&peer.identity_key)?;
+        // 🔐 Только проверки без записи: заранее, вне замка ядра, ничего
+        // не запоминается — запомнит отправка (`verified_peer_pq`).
+        let (Some(public), Some(binding)) = (&peer.pq_identity_key, &peer.identity_binding) else {
+            return Ok(());
+        };
+        let peer_pq = unhex(public)?;
+        gasapp_protocol::pq_identity::verify_binding(&peer_identity, &peer_pq, &unhex(binding)?)?;
+        let peer_kem = verified_sealed_kem(&peer, &peer_identity, &peer_pq)?;
+
+        let (identity, _) = self.load_identity()?;
+        let chat_id = derive_chat_id(&self.own_account(&identity)?, &peer_identity);
+
+        for target in self.peer_targets(&peer, &peer_identity, &peer_pq, &peer_kem, now)? {
+            let session_id = session::device_session_id(&chat_id, &peer_identity, &target.identity);
+            if self.storage.load_session(&session_id)?.is_some() || self.bundle_ready(&target.device_id, now) {
+                continue;
+            }
+            let response = self.api.fetch_bundle(&target.device_id)?;
+            self.remember_bundle(&target.device_id, response, now);
+        }
+
+        Ok(())
+    }
+
+    /// Последний свежий discovery, взятый заранее, — **не** забирая его
+    /// из очереди: он достанется сообщению (`discover_for_message`).
+    fn peeked_discovery(&self, name: &str, now: Timestamp) -> Option<DiscoveryResponse> {
+        self.prefetched.lock().ok().and_then(|cache| {
+            cache
+                .get(name)?
+                .iter()
+                .rev()
+                .find(|(_, at)| prefetch_fresh(*at, now))
+                .map(|(response, _)| response.clone())
+        })
+    }
+
+    /// Лежит ли заранее взятый бандл этого устройства ([`BUNDLE_HOLD_MILLIS`]).
+    fn bundle_ready(&self, device_id: &str, now: Timestamp) -> bool {
+        self.bundles
+            .lock()
+            .ok()
+            .and_then(|cache| cache.get(device_id).map(|(_, at)| bundle_fresh(*at, now)))
+            .unwrap_or(false)
+    }
+
+    fn remember_bundle(&self, device_id: &str, response: BundleResponse, now: Timestamp) {
+        let Ok(mut cache) = self.bundles.lock() else {
+            return;
+        };
+        cache.retain(|_, (_, at)| bundle_fresh(*at, now));
+        if cache.len() >= BUNDLE_HOLD {
+            // Самый старый уступает место: пул помнит немного.
+            if let Some(oldest) = cache
+                .iter()
+                .min_by_key(|(_, (_, at))| at.as_millis())
+                .map(|(device, _)| device.clone())
+            {
+                cache.remove(&oldest);
+            }
+        }
+        cache.insert(device_id.to_owned(), (response, now));
+    }
+
+    /// Забирает заранее взятый бандл этого устройства, если он свеж:
+    /// каждый бандл — одной новой сессии.
+    pub(crate) fn take_bundle(&self, device_id: &str, now: Timestamp) -> Option<BundleResponse> {
+        let mut cache = self.bundles.lock().ok()?;
+        let (response, at) = cache.remove(device_id)?;
+
+        bundle_fresh(at, now).then_some(response)
     }
 
     /// Ждёт идущий discovery собеседника ([`Client::ensure_discovery`]):
@@ -1321,6 +1464,11 @@ impl<T: Transport> Client<T> {
         rng: &mut R,
     ) -> Result<MessageId> {
         let peer_username = &canonical_username(peer_username)?;
+        // 🔐 Одна цепочка Tor на этот разговор (`gasapp_net::client::Grouping`):
+        // discovery собеседника и конверты его устройствам идут вместе —
+        // то, что сервер и так связывает, — вместо трёх-четырёх построек
+        // по 5–15 с. Разным людям — разные цепочки.
+        let _group = gasapp_net::client::Grouping::peer(peer_username);
 
         // Секреты предключей при отправке не нужны: они участвуют
         // только в приёме, когда нам присылают конверт инициации.
@@ -1793,6 +1941,11 @@ impl<T: Transport> Client<T> {
         rng: &mut R,
     ) -> Result<ChatId> {
         let peer_username = &canonical_username(peer_username)?;
+        // 🔐 Одна цепочка Tor на этот разговор (`gasapp_net::client::Grouping`):
+        // discovery собеседника и конверты его устройствам идут вместе —
+        // то, что сервер и так связывает, — вместо трёх-четырёх построек
+        // по 5–15 с. Разным людям — разные цепочки.
+        let _group = gasapp_net::client::Grouping::peer(peer_username);
         let (identity, _) = self.load_identity()?;
         let visible = matches!(content, Content::Attachments { .. });
 
@@ -3613,6 +3766,44 @@ impl<T: Transport> Client<T> {
     /// [`GasAppError::Storage`] — запись не удалась.
     pub fn set_setting_int(&self, key: &str, value: i64) -> Result<()> {
         self.storage.set_setting_int(key, value)
+    }
+
+    /// Читает текстовую настройку приложения; `None` — не записана.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Storage`] — чтение не удалось.
+    pub fn setting_text(&self, key: &str) -> Result<Option<String>> {
+        self.storage.setting_text(key)
+    }
+
+    /// Записывает текстовую настройку приложения.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Storage`] — запись не удалась.
+    pub fn set_setting_text(&self, key: &str, value: &str) -> Result<()> {
+        self.storage.set_setting_text(key, value)
+    }
+
+    /// Состояние очереди отправки для мониторинга: сколько сообщений
+    /// ждёт и сколько миллисекунд ждёт самое старое.
+    ///
+    /// 🔐 Только числа: ни текста, ни собеседников.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Storage`] — очередь не прочиталась.
+    pub fn outbox_health(&self, now: Timestamp) -> Result<(u32, i64)> {
+        let queue = self.storage.queued_outgoing(outbox::OUTBOX_BATCH)?;
+        let depth = u32::try_from(queue.len()).unwrap_or(u32::MAX);
+        let oldest = queue
+            .iter()
+            .map(|message| now.as_millis().saturating_sub(message.timestamp.as_millis()))
+            .max()
+            .unwrap_or(0);
+
+        Ok((depth, oldest.max(0)))
     }
 
     /// Возвращает идентификатор этого устройства.

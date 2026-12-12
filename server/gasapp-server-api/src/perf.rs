@@ -44,7 +44,12 @@ const MAX_SAMPLES: usize = 256;
 const MAX_STAGE_LEN: usize = 96;
 
 /// С чего начинается имя этапа (`gasapp-ffi::perf`).
-const STAGE_PREFIXES: [&str; 4] = ["net ", "lock ", "send ", "receive "];
+///
+/// `app ` — то, что приложение сообщает о себе, а не о своих этапах:
+/// пережило ли прошлый прогон (`app died at …`), память, сокет
+/// уведомлений (`gasapp-ffi::health`, `FfiAppEvent`). Единица
+/// измерения названа в самом имени: `(ms)`, `(mb)`, `(count)`.
+const STAGE_PREFIXES: [&str; 5] = ["net ", "lock ", "send ", "receive ", "app "];
 
 /// Длительность больше часа — сбой часов, а не замер: обрезается.
 const MAX_MILLIS: u32 = 3_600_000;
@@ -263,7 +268,11 @@ mod tests {
             "net POST /v1/sealed/messages/batch (failed)",
             "lock hold messenger.rs:2004 (background)",
             "send queued → sent",
+            "send queue oldest (ms)",
             "receive fetch",
+            "app died at messenger.rs:2661 (plain)",
+            "app memory left (mb)",
+            "app socket lived (ms)",
         ] {
             let stages = validate(report(stage)).expect(stage);
             assert_eq!(stages[0].millis, vec![120, MAX_MILLIS]);
@@ -279,6 +288,7 @@ mod tests {
             "net GET /v1/messages/3f2504e0",
             "net PATCH /v1/messages/*",
             "hello",
+            "app died at alice@example.org",
             "net <script>",
             &"net ".repeat(40),
         ] {

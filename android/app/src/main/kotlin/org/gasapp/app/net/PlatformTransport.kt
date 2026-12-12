@@ -41,12 +41,13 @@ class PlatformTransport(private val baseUrl: String) : HttpTransport {
         binaryBody: ByteArray?,
         headers: List<FfiHeader>,
         anonymous: Boolean,
+        group: UInt,
     ): FfiHttpResponse {
         // Открытие соединения тоже внутри обработки ошибок: закрытая сеть
         // (повреждённая настройка прокси) — это сбой сети для ядра,
         // а не исключение, пересекающее границу FFI.
         val connection = try {
-            openConnection(method, path, anonymous)
+            openConnection(method, path, anonymous, group)
         } catch (error: IOException) {
             throw FfiTransportException.Network()
         }
@@ -157,11 +158,16 @@ class PlatformTransport(private val baseUrl: String) : HttpTransport {
             (path.startsWith("/v1/attachments/") || CHANNEL_MEDIA.matches(path))
 
     @Throws(IOException::class)
-    private fun openConnection(method: String, path: String, anonymous: Boolean): HttpURLConnection {
+    private fun openConnection(
+        method: String,
+        path: String,
+        anonymous: Boolean,
+        group: UInt,
+    ): HttpURLConnection {
         // Через мост с TLS (встроенный Tor; напрямую — анонимный запрос,
         // `DirectFront`) — открытым HTTP до моста: он ведёт TLS с пиннингом
         // сам, заранее. Иначе — https сборки. Прокси и адрес — одним снимком.
-        val route = NetworkProxy.route(anonymous)
+        val route = NetworkProxy.route(anonymous, group)
         val url = URL("${route.base ?: baseUrl}$path")
 
         // 🔐 Прокси передаётся явно: `openConnection()` без аргумента
@@ -171,8 +177,11 @@ class PlatformTransport(private val baseUrl: String) : HttpTransport {
 
         // 🔐 Анонимный запрос не переиспользует соединение: соединение —
         // это цепочка Tor, и соседние анонимные запросы на одной цепочке
-        // сервер связал бы между собой.
-        if (anonymous) {
+        // сервер связал бы между собой. Запросы одной группы — наоборот,
+        // идут вместе: это один разговор, который сервер и так связывает
+        // (`HttpRequest::group`), и держать их врозь значило бы платить
+        // постройкой цепочки за каждый.
+        if (anonymous && group == 0u) {
             connection.setRequestProperty("Connection", "close")
         }
 

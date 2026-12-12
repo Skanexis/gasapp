@@ -215,6 +215,14 @@ final class AppModel {
         switch scene {
         case .active:
             setCover(false)
+            // Прогон снова на экране: отсюда и до ухода в фон смерть
+            // процесса — это сбой, и следующий запуск её назовёт
+            // (`gasapp-ffi/src/health.rs`).
+            noteRunActive(true)
+            if let since = backgroundSince {
+                perfAppEvent(event: .resumed,
+                             value: UInt64(max(0, Date().timeIntervalSince(since) * 1000)))
+            }
             // Соединения не пережили долгий фон — новые при первом запросе.
             // После короткого (ответить в другом приложении и вернуться)
             // тёплое соединение живо: через Tor новое — это новая встреча
@@ -257,6 +265,9 @@ final class AppModel {
             setCover(true)
         case .background:
             setCover(true)
+            // Свёрнутое приложение система вправе снять когда угодно, и
+            // это не сбой: прогон закрывается здесь.
+            noteRunActive(false)
             // 🔋 В фоне полосе подключения обновляться незачем.
             ConnectionStatus.shared.stop()
             // 🔋 Свёрнутому Tor — малый запас цепочек и ни одного открытого
@@ -277,6 +288,13 @@ final class AppModel {
         @unknown default:
             setCover(true)
         }
+    }
+
+    /// Приложение на экране или свёрнуто — ядру, для мониторинга.
+    /// Не из главного потока: пишет в базу.
+    private func noteRunActive(_ active: Bool) {
+        guard let messenger = try? CoreStore.shared.current() else { return }
+        Background.detach { _ = try? messenger.noteAppActive(active: active) }
     }
 
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid

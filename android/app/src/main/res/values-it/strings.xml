@@ -878,6 +878,7 @@ Non hai GasApp? Il link ti mostra dove scaricarla.</string>
     <string name="bots_token_transfer_title">Token di trasferimento per \@%1$s</string>
     <string name="bots_token_transfer_note">Appena il programma del bot si registra con questa riga sulla nuova macchina, quella vecchia perde l’accesso.</string>
     <string name="web_app_host">🔒 %1$s</string>
+    <string name="web_app_host_hidden">🔒 protetto</string>
     <string name="web_app_failed_title">La mini app non si è aperta</string>
     <string name="web_app_no_network">La rete non è pronta (Tor si sta connettendo o il proxy non è disponibile). La mini app si apre solo come le tue chat, mai direttamente.</string>
     <string name="web_app_update_webview">Aggiorna Android System WebView: questa versione non riesce a separare la mini app dagli altri siti.</string>

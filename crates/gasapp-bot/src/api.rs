@@ -319,6 +319,7 @@ impl Webhook {
                 binary_body: None,
                 headers,
                 anonymous: false,
+                group: 0,
             })
             .is_ok_and(|response| (200..300).contains(&response.status))
     }

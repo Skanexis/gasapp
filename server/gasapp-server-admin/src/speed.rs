@@ -66,15 +66,84 @@ fn millis(value: u32) -> String {
     }
 }
 
-/// Тон по 90-му перцентилю: медленно — жёлтым, очень — красным.
-const fn tone(p90: u32) -> &'static str {
-    if p90 >= 3_000 {
+/// Единица измерения этапа: она названа в его имени (`gasapp-ffi::perf`).
+///
+/// В сводке рядом лежат миллисекунды, мегабайты и штуки: `app memory
+/// left (mb)` в миллисекундах читался бы как «180 мс памяти».
+fn value(stage: &str, number: u32) -> String {
+    if stage.ends_with("(mb)") {
+        format!("{number} mb")
+    } else if stage.ends_with("(count)") {
+        number.to_string()
+    } else {
+        millis(number)
+    }
+}
+
+/// Тон по 90-му перцентилю: медленно — жёлтым, очень — красным. У
+/// мегабайт и штук порога нет — красить нечего.
+fn tone(stage: &str, p90: u32) -> &'static str {
+    if stage.ends_with("(mb)") || stage.ends_with("(count)") {
+        ""
+    } else if p90 >= 3_000 {
         "text-danger"
     } else if p90 >= 1_000 {
         "text-warning"
     } else {
         ""
     }
+}
+
+/// Карточка «здоровье приложения»: что приложение сообщает о себе, а не
+/// о своих этапах (`app …`).
+///
+/// 🔴 Главное здесь — `app died at <место>`: приложение, снятое системой
+/// (сторож главного потока или нехватка памяти), в замерах этапов не
+/// оставляет ничего — незакончившийся этап не записывается. Строка
+/// называет место в коде, на котором его сняли, и сколько оно прожило.
+fn health(rows: &[StageSummary]) -> String {
+    let mut app: Vec<(&StageSummary, u32)> = rows
+        .iter()
+        .filter(|row| row.stage.starts_with("app "))
+        .map(|row| (row, row.percentile(50)))
+        .collect();
+    if app.is_empty() {
+        return String::new();
+    }
+    // Сначала смерти, потом по частоте: что чаще, то и болит.
+    app.sort_by(|a, b| {
+        let died = |row: &StageSummary| row.stage.starts_with("app died");
+        died(b.0)
+            .cmp(&died(a.0))
+            .then_with(|| b.0.samples.cmp(&a.0.samples))
+            .then_with(|| a.0.stage.cmp(&b.0.stage))
+    });
+    let mut html = String::from(
+        "<div class=\"card mb-4\"><div class=\"card-header\"><h3 class=\"card-title\">App health</h3>\
+         <span class=\"ms-auto text-secondary small\">what the app says about itself</span></div>\
+         <div class=\"table-responsive\"><table class=\"table table-vcenter card-table\"><thead><tr>\
+         <th>Event</th><th>Platform</th><th>Route</th><th class=\"text-end\">Count</th>\
+         <th class=\"text-end\">Median</th><th class=\"text-end\">Max</th></tr></thead><tbody>",
+    );
+    for (row, p50) in app {
+        let died = row.stage.starts_with("app died");
+        let _ = write!(
+            html,
+            "<tr><td><code class=\"{}\">{}</code></td><td>{}</td><td>{}</td>\
+             <td class=\"text-end num {}\">{}</td><td class=\"text-end num\">{}</td>\
+             <td class=\"text-end num\">{}</td></tr>",
+            if died { "text-danger" } else { "" },
+            escape(&row.stage),
+            escape(&row.platform),
+            escape(&row.route),
+            if died { "text-danger" } else { "" },
+            row.samples,
+            value(&row.stage, p50),
+            value(&row.stage, u32::try_from(row.max_ms).unwrap_or(0)),
+        );
+    }
+    html.push_str("</tbody></table></div></div>");
+    html
 }
 
 /// Страница целиком.
@@ -148,10 +217,12 @@ pub fn html(rows: &[StageSummary], versions: &[String], filter: &Filter) -> Stri
         return html;
     }
 
+    html.push_str(&health(rows));
+
     for (route, title) in [("tor", "Tor"), ("direct", "Direct"), ("proxy", "Own proxy")] {
         let mut stages: Vec<(&StageSummary, u32, u32)> = rows
             .iter()
-            .filter(|row| row.route == route)
+            .filter(|row| row.route == route && !row.stage.starts_with("app "))
             .map(|row| (row, row.percentile(50), row.percentile(90)))
             .collect();
         if stages.is_empty() {
@@ -177,11 +248,11 @@ pub fn html(rows: &[StageSummary], versions: &[String], filter: &Filter) -> Stri
                 escape(&row.stage),
                 escape(&row.platform),
                 row.samples,
-                millis(p50),
-                tone(p90),
-                millis(p90),
-                millis(u32::try_from(row.max_ms).unwrap_or(0)),
-                millis(row.mean()),
+                value(&row.stage, p50),
+                tone(&row.stage, p90),
+                value(&row.stage, p90),
+                value(&row.stage, u32::try_from(row.max_ms).unwrap_or(0)),
+                value(&row.stage, row.mean()),
             );
         }
         html.push_str("</tbody></table></div></div>");
@@ -190,6 +261,11 @@ pub fn html(rows: &[StageSummary], versions: &[String], filter: &Filter) -> Stri
         "<p class=\"text-secondary small\">What to look at first: <code>send queued → sent</code> (from tapping Send \
          to the server accepting it), <code>receive fetch</code>, and <code>lock wait (send)</code> — a message \
          waiting for other work inside the app. <code>net …</code> rows are single requests by API path. \
+         In the App health card: <code>app died at …</code> means the system killed the app at that place in the \
+         code (main-thread watchdog or out of memory) — the median is how long that run lived; \
+         <code>app memory left (mb)</code> near zero points at memory, a long <code>lock hold</code> at the \
+         same place points at the watchdog. <code>send queue depth (count)</code> and \
+         <code>send queue oldest (ms)</code> show a stuck outbox even when nothing finishes. \
          Summaries carry no account, device or address; rows are kept for 60 days.</p>",
     );
     html
@@ -221,6 +297,52 @@ mod tests {
     fn durations_read_short() {
         assert_eq!(millis(420), "420 ms");
         assert_eq!(millis(4_250), "4.2 s");
+    }
+
+    /// Единица берётся из имени этапа, и порог «медленно» к мегабайтам
+    /// и штукам не применяется.
+    #[test]
+    fn units_follow_the_stage_name() {
+        assert_eq!(value("receive fetch", 4_250), "4.2 s");
+        assert_eq!(value("app memory left (mb)", 180), "180 mb");
+        assert_eq!(value("send queue depth (count)", 7), "7");
+        assert_eq!(tone("receive fetch", 4_000), "text-danger");
+        assert_eq!(tone("app memory left (mb)", 4_000), "");
+    }
+
+    /// Смерти — в своей карточке, первой строкой и красным; в таблицах
+    /// маршрутов их нет.
+    #[test]
+    fn deaths_lead_the_app_health_card() {
+        let mut buckets = vec![0_i64; gasapp_server_db::perf::BUCKET_COUNT];
+        buckets[8] = 1;
+        let row = |stage: &str, samples: i64| StageSummary {
+            platform: "ios".to_owned(),
+            route: "tor".to_owned(),
+            stage: stage.to_owned(),
+            samples,
+            total_ms: 1_000,
+            max_ms: 42_000,
+            buckets: buckets.clone(),
+        };
+        let html = html(
+            &[
+                row("app memory left (mb)", 50),
+                row("app died at messenger.rs:7 (plain)", 3),
+                row("receive fetch", 9),
+            ],
+            &[],
+            &Filter::parse(None, None),
+        );
+        assert!(html.contains(">App health<"));
+        let died = html.find("app died at").expect("смерть");
+        let memory = html.find("app memory left").expect("память");
+        assert!(died < memory, "смерти — выше");
+        let routes = html.find(">Tor<").expect("маршрут");
+        assert!(died < routes, "карточка здоровья — выше таблиц маршрутов");
+        // В таблице маршрута остались только этапы: место смерти
+        // встречается один раз, в карточке здоровья.
+        assert_eq!(html.matches("messenger.rs:7").count(), 1);
     }
 
     #[test]

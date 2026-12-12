@@ -85,6 +85,8 @@
 	<string>$(GASAPP_SERVER_URL)</string>
 	<key>GASAPPServerOnion</key>
 	<string>$(GASAPP_SERVER_ONION)</string>
+	<key>GASAPPSiteOnions</key>
+	<string>$(GASAPP_SITE_ONIONS)</string>
 	<key>GASAPPDocsURL</key>
 	<string>$(GASAPP_DOCS_URL)</string>
 	<key>GASAPPPins</key>

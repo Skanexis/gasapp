@@ -97,6 +97,95 @@ pub struct HttpRequest {
     /// сервер связал бы, например, запечатанное сообщение с отправителем
     /// по выходному узлу и времени — и sealed sender потерял бы смысл.
     pub anonymous: bool,
+    /// Группа изоляции: запросы с одним номером транспорт ведёт одной
+    /// цепочкой Tor, `0` — каждый своей, как было всегда.
+    ///
+    /// Номер ставит [`dispatch`](Client::dispatch) из [`Grouping`];
+    /// заполнять его в запросе руками не нужно.
+    ///
+    /// 🔐 Зачем: своя цепочка каждому анонимному запросу стоила 2,4 с
+    /// против 0,55 с по открытому соединению (замеры 2026-12-12), а одно
+    /// сообщение — это discovery собеседника и конверт каждому его
+    /// устройству. В группу попадает лишь то, что сервер и так связывает:
+    /// ключи **одного** собеседника и конверты **его** устройствам.
+    /// Отправки разным людям — разные группы и разные цепочки, имя
+    /// отправителя сервер по-прежнему не узнаёт, а через минуту
+    /// ([`gasapp-tor`]) группа получает новую цепочку.
+    pub group: u32,
+}
+
+/// Группа изоляции для запросов одного разговора, пока жива.
+///
+/// Ставится вокруг действия («отправить сообщение этому человеку»), а
+/// [`Client::dispatch`] проставляет её номер каждому анонимному запросу
+/// внутри. Вложенные группы возвращают прежнюю при выходе.
+///
+/// 🔐 Номер — только для своего моста Tor: наружу он не уходит, в запросе
+/// его нет. Подписанные запросы не группируются: они и так идут общим
+/// соединением за подписью устройства.
+#[derive(Debug)]
+pub struct Grouping(u32);
+
+thread_local! {
+    /// Группа текущего действия этого потока.
+    static GROUP: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Номера ядра занимают старшую половину: `1` оставлен сокету
+/// уведомлений, малые номера — другим слоям.
+const GROUP_CORE_BIT: u32 = 0x8000_0000;
+
+impl Grouping {
+    /// Группа по метке разговора — например, по имени собеседника.
+    #[must_use]
+    pub fn peer(label: &str) -> Self {
+        Self::numbered(Self::number(label))
+    }
+
+    /// Группа с готовым номером; `0` — без группировки.
+    #[must_use]
+    pub fn numbered(group: u32) -> Self {
+        Self(GROUP.replace(group))
+    }
+
+    /// Номер группы по метке: хеш метки в старшей половине диапазона.
+    ///
+    /// 🔐 Хеш нужен лишь затем, чтобы номер не был самим именем: он не
+    /// покидает устройство и в запросе его нет.
+    #[must_use]
+    pub fn number(label: &str) -> u32 {
+        use sha2::Digest as _;
+        let digest = sha2::Sha256::digest(label.as_bytes());
+        let mut head = [0u8; 4];
+        if let Some(found) = digest.get(..4) {
+            head.copy_from_slice(found);
+        }
+
+        u32::from_be_bytes(head) | GROUP_CORE_BIT
+    }
+}
+
+impl Drop for Grouping {
+    fn drop(&mut self) {
+        GROUP.set(self.0);
+    }
+}
+
+/// Группа текущего действия.
+#[must_use]
+pub fn current_group() -> u32 {
+    GROUP.get()
+}
+
+/// Проставить запросу группу текущего действия.
+///
+/// 🔐 Только анонимным: подписанные идут общим соединением за подписью
+/// устройства, и группа им ничего не ускорит, зато свела бы в одну нить
+/// подписанное с анонимным.
+fn stamp_group(request: &mut HttpRequest) {
+    if request.anonymous && request.group == 0 {
+        request.group = current_group();
+    }
 }
 
 /// Ответ сервера.
@@ -179,6 +268,7 @@ impl<T: Transport> ApiClient<T> {
         request
             .headers
             .push((PROTOCOL_HEADER.to_owned(), CLIENT_PROTOCOL.to_string()));
+        stamp_group(&mut request);
         let response = self.transport.execute(&request)?;
         if response.status == 426 {
             UPDATE_REQUIRED.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -193,6 +283,7 @@ impl<T: Transport> ApiClient<T> {
             request
                 .headers
                 .push((PROTOCOL_HEADER.to_owned(), CLIENT_PROTOCOL.to_string()));
+            stamp_group(request);
         }
         let responses = self.transport.execute_all(&requests);
         if responses
@@ -513,6 +604,7 @@ impl<T: Transport> ApiClient<T> {
             binary_body: Some(payload),
             headers,
             anonymous: false,
+            group: 0,
         })?;
 
         check_status(&response)?;
@@ -1504,6 +1596,7 @@ impl<T: Transport> ApiClient<T> {
                     headers: Vec::new(),
                     // Без подписи — значит, анонимно (см. `HttpRequest::anonymous`).
                     anonymous: true,
+                    group: 0,
                 })
             })
             .collect();
@@ -2142,6 +2235,7 @@ impl<T: Transport> ApiClient<T> {
             binary_body: None,
             headers,
             anonymous,
+            group: 0,
         })?;
 
         check_status(&response)?;
@@ -2172,6 +2266,7 @@ impl<T: Transport> ApiClient<T> {
             binary_body: Some(payload),
             headers: vec![(UPLOAD_POW_HEADER.to_owned(), pow_nonce.to_string())],
             anonymous: true,
+            group: 0,
         })?;
 
         check_status(&response)?;
@@ -2272,6 +2367,7 @@ impl<T: Transport> ApiClient<T> {
                             ),
                         )],
                         anonymous: true,
+                        group: 0,
                     })
                     .collect();
                 for (&index, response) in wave.iter().zip(self.dispatch_all(requests)) {
@@ -2399,6 +2495,7 @@ fn sealed_request(path: &str, body: String) -> HttpRequest {
         binary_body: None,
         headers: Vec::new(),
         anonymous: true,
+        group: 0,
     }
 }
 
@@ -2993,6 +3090,49 @@ mod tests {
             client.transport.last_request().path,
             "/v1/discovery/username/bob"
         );
+    }
+
+    /// ⚡ Группа разговора достаётся анонимным запросам внутри неё: мост
+    /// ведёт их одной цепочкой Tor вместо постройки на каждый.
+    ///
+    /// 🔐 Подписанным запросам группа не достаётся: они и так идут общим
+    /// соединением за подписью устройства, а один номер на подписанном
+    /// и анонимном связал бы их между собой.
+    #[test]
+    fn a_group_reaches_only_the_anonymous_requests_inside_it() {
+        let found = r#"{"account_id":"acc-1","identity_key":"aa"}"#;
+        let transport = FakeTransport::with(200, found);
+        // Три ответа: до группы, в группе и после неё.
+        for _ in 0..2 {
+            transport.responses.borrow_mut().push(HttpResponse {
+                binary_body: Vec::new(),
+                status: 200,
+                body: found.to_owned(),
+            });
+        }
+        let client = ApiClient::new(transport);
+
+        client.discover("bob").unwrap();
+        assert_eq!(client.transport.last_request().group, 0, "без группы — как было");
+
+        let number = {
+            let _group = Grouping::peer("bob");
+            client.discover("bob").unwrap();
+            let request = client.transport.last_request();
+            assert!(request.anonymous, "discovery анонимен");
+            assert_ne!(request.group, 0, "запрос внутри группы несёт её номер");
+            request.group
+        };
+        // Номер группы — от имени собеседника: тот же разговор, тот же
+        // номер; другой собеседник — другой.
+        assert_eq!(Grouping::number("bob"), number);
+        assert_ne!(Grouping::number("carol"), number);
+        // Старшая половина диапазона: малые номера оставлены другим слоям.
+        assert!(number >= GROUP_CORE_BIT);
+
+        // Группа кончилась — следующий запрос снова сам по себе.
+        client.discover("bob").unwrap();
+        assert_eq!(client.transport.last_request().group, 0);
     }
 
     /// Занятое имя — своей ошибкой, а не «запрос отвергнут»: интерфейс

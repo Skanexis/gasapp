@@ -40,6 +40,11 @@ use crate::{guard, FfiError};
 pub trait HttpTransport: Send + Sync {
     /// Выполняет запрос.
     ///
+    /// `group` — группа изоляции (`gasapp_net::client::HttpRequest::group`).
+    /// Анонимные запросы с одним номером платформа обязана вести одной
+    /// цепочкой Tor: имя хоста моста `g<номер>.<фронт>` и одна общая
+    /// сессия. Номер `0` — каждый запрос своей цепочкой, как прежде.
+    ///
     /// # Errors
     ///
     /// [`FfiTransportError::Network`] при сбое соединения.
@@ -51,6 +56,7 @@ pub trait HttpTransport: Send + Sync {
         binary_body: Option<Vec<u8>>,
         headers: Vec<FfiHeader>,
         anonymous: bool,
+        group: u32,
     ) -> Result<FfiHttpResponse, FfiTransportError>;
 }
 
@@ -239,6 +245,7 @@ impl ForeignTransport {
                     })
                     .collect(),
                 request.anonymous,
+                request.group,
             )
             // Ошибка платформы означает недоступность сети. Различать
             // её причины здесь нельзя: текст исключения Kotlin в лог
@@ -632,6 +639,10 @@ impl Messenger {
         let at = std::panic::Location::caller();
         let asked = crate::perf::LockTimer::before();
         let lock = self.core.lock();
+        // Где приложение сейчас — в базу: если его тут убьют (сторож
+        // главного потока, нехватка памяти), следующий запуск это
+        // назовёт (`crate::health`).
+        crate::health::note_place(&self.client, &crate::health::place(at, "plain"));
         Ok(Locked {
             _guard: lock,
             client: &self.client,
@@ -667,7 +678,7 @@ impl Messenger {
             // Запрошенный заранее ещё в пути (начали печатать, отправили
             // раньше ответа) — дождаться его, а не спрашивать с нуля.
             crate::perf::time("send discovery", || {
-                guard(|| self.client.ensure_discovery(peer, now))
+                guard(|| self.client.prefetch_for_send(peer, now))
             })
             .ok();
             // Очередь длиннее серии: discovery следующей — пока эта в пути,
@@ -715,6 +726,10 @@ impl Messenger {
         let at = std::panic::Location::caller();
         let asked = crate::perf::LockTimer::before();
         let lock = self.core.lock_priority();
+        // Где приложение сейчас — в базу: если его тут убьют (сторож
+        // главного потока, нехватка памяти), следующий запуск это
+        // назовёт (`crate::health`).
+        crate::health::note_place(&self.client, &crate::health::place(at, "send"));
         Ok(Locked {
             _guard: lock,
             client: &self.client,
@@ -731,6 +746,10 @@ impl Messenger {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         let lock = self.core.lock();
+        // Где приложение сейчас — в базу: если его тут убьют (сторож
+        // главного потока, нехватка памяти), следующий запуск это
+        // назовёт (`crate::health`).
+        crate::health::note_place(&self.client, &crate::health::place(at, "background"));
         Ok(Locked {
             _guard: lock,
             client: &self.client,
@@ -747,12 +766,14 @@ impl Messenger {
         }
     }
 
-    /// Клиент локальных чтений: не ждёт сетевых запросов основного.
-    /// Свежий discovery собеседника — вне замка ядра, перед отправкой
-    /// видимого (реакция, правка, удаление, закреп): сетевой запрос не
-    /// держит ядро. Отправка возьмёт его один раз (`discover_for_message`).
+    /// Сетевое первого контакта — вне замка ядра, перед отправкой
+    /// видимого (сообщение, реакция, правка, удаление, закреп): свежий
+    /// discovery собеседника и prekey-бандл устройства, с которым сессии
+    /// ещё нет. Сетевые запросы не держат ядро; отправка возьмёт
+    /// discovery один раз (`discover_for_message`), а бандл — из памяти
+    /// (`take_bundle`).
     fn prefetch_unlocked(&self, peer_username: &str, now: Timestamp) {
-        let _ = guard(|| self.client.ensure_discovery(peer_username, now));
+        let _ = guard(|| self.client.prefetch_for_send(peer_username, now));
     }
 
     pub(crate) fn reader(&self) -> Result<std::sync::MutexGuard<'_, Client<Offline>>, FfiError> {
@@ -811,7 +832,7 @@ impl Messenger {
         let writing = guard(|| Storage::new(&database_path, &key))?;
 
         let core = std::sync::Arc::new(CoreLock::default());
-        Ok(Self {
+        let messenger = Self {
             client: Client::new(
                 ForeignTransport {
                     inner: transport,
@@ -826,7 +847,28 @@ impl Messenger {
             database_path,
             kt_self_checked_at: Mutex::new(None),
             outbox_version: std::sync::atomic::AtomicU64::new(0),
-        })
+        };
+        // Пережило ли приложение прошлый прогон: убитый остаётся
+        // в замерах вместе с местом, на котором его сняли.
+        crate::health::opened(&messenger.client);
+
+        Ok(messenger)
+    }
+
+    /// Приложение на экране (`true`) или свёрнуто (`false`) — для
+    /// мониторинга ([`crate::health`]).
+    ///
+    /// Свёрнутое приложение система вправе снять когда угодно, и это не
+    /// сбой; снятое с экрана — сбой, и его надо видеть. Звать из
+    /// фонового потока: пишет в базу.
+    ///
+    /// # Errors
+    ///
+    /// Не возвращает ошибок: сбой записи мониторинга работе не мешает.
+    pub fn note_app_active(&self, active: bool) -> Result<(), FfiError> {
+        crate::health::active(&self.client, active);
+
+        Ok(())
     }
 
     /// Просит сервер прислать на почту код подтверждения — первый шаг
@@ -907,7 +949,7 @@ impl Messenger {
     ) -> Result<String, FfiError> {
         let target = parse_message_id(&reply_to)?;
         let now = Timestamp::from_millis(now_millis);
-        let _ = guard(|| self.client.ensure_discovery(&peer_username, now));
+        let _ = guard(|| self.client.prefetch_for_send(&peer_username, now));
         let client = self.client_for_send()?;
         let _yield = gasapp_core::client::YieldAllowed::start();
         let message_id = guard(|| {
@@ -929,10 +971,11 @@ impl Messenger {
         now_millis: i64,
     ) -> Result<String, FfiError> {
         let now = Timestamp::from_millis(now_millis);
-        // Discovery — вне замка ядра (сетевой запрос, состояния сессий не
-        // касается): если приём держит ядро, отправка не ждёт за ним ещё
-        // и этот запрос. Сбой не страшен — отправка спросит сама.
-        let _ = guard(|| self.client.ensure_discovery(&peer_username, now));
+        // Discovery и prekey-бандл нового собеседника — вне замка ядра
+        // (сетевые запросы, состояния сессий не касаются): если приём
+        // держит ядро, отправка не ждёт за ним ещё и их. Сбой не страшен —
+        // отправка спросит сама (`prefetch_for_send`).
+        let _ = guard(|| self.client.prefetch_for_send(&peer_username, now));
         let client = self.client_for_send()?;
         let _yield = gasapp_core::client::YieldAllowed::start();
 
@@ -2890,7 +2933,7 @@ impl Messenger {
         })?;
         // Отправка — как у текста: раньше фоновой работы, замок на круг
         // доставки отпускается.
-        let _ = guard(|| self.client.ensure_discovery(&peer_username, now));
+        let _ = guard(|| self.client.prefetch_for_send(&peer_username, now));
         let client = self.client_for_send()?;
         let _yield = gasapp_core::client::YieldAllowed::start();
         guard(|| {
@@ -2919,7 +2962,7 @@ impl Messenger {
     ) -> Result<(), FfiError> {
         let id = parse_message_id(&message_id)?;
         let now = Timestamp::from_millis(now_millis);
-        let _ = guard(|| self.client.ensure_discovery(&peer_username, now));
+        let _ = guard(|| self.client.prefetch_for_send(&peer_username, now));
         let client = self.client_for_send()?;
         let _yield = gasapp_core::client::YieldAllowed::start();
         guard(|| client.forward_message(&peer_username, &id, now, &mut rand_core::OsRng))
@@ -2996,6 +3039,7 @@ mod reader_tests {
             _binary_body: Option<Vec<u8>>,
             _headers: Vec<FfiHeader>,
             _anonymous: bool,
+            _group: u32,
         ) -> Result<FfiHttpResponse, FfiTransportError> {
             Err(FfiTransportError::Network)
         }

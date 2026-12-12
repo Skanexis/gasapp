@@ -24,6 +24,17 @@ enum AppConfig {
         return onion.isEmpty ? nil : onion
     }
 
+    /// Onion-адреса сайтов мини-приложений: строки
+    /// `домен=адрес.onion:порт` через запятую (SITE_ONIONS
+    /// в tools/release.conf). ⭐ Магазин через onion открывается быстрее:
+    /// четыре узла вместо шести и без выходного узла.
+    static var siteOnions: [String] {
+        value("GASAPPSiteOnions")
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+    }
+
     /// 🔐 Открытый ключ улик к жалобам (64 знака hex) или nil — ядро
     /// запечатывает улики только под него (`pinReportEvidenceKey`).
     static var evidenceKey: String? {

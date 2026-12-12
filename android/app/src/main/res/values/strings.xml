@@ -971,6 +971,7 @@ No GasApp yet? The link shows where to get it.</string>
     <string name="bots_token_transfer_title">Transfer token for \@%1$s</string>
     <string name="bots_token_transfer_note">As soon as the bot program registers with this line on the new machine, the old one loses access.</string>
     <string name="web_app_host">🔒 %1$s</string>
+    <string name="web_app_host_hidden">🔒 secured</string>
     <string name="web_app_failed_title">The mini app did not open</string>
     <string name="web_app_no_network">The network is not ready (Tor is still connecting or the proxy is unavailable). The mini app opens only the same way as your chats, never directly.</string>
     <string name="web_app_update_webview">Update Android System WebView: this version cannot keep the mini app separated from other sites.</string>

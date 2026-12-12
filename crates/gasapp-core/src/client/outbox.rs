@@ -39,7 +39,7 @@ use rand_core::{CryptoRng, RngCore};
 use super::{derive_chat_id, parse_public_key, verified_sealed_kem, ChatRequest, Client};
 
 /// Сколько сообщений берётся из очереди за проход.
-const OUTBOX_BATCH: u32 = 64;
+pub(crate) const OUTBOX_BATCH: u32 = 64;
 
 /// После скольких сбоев сети подряд сообщение — «не отправлено», хотя
 /// сервер в остальном отвечает: получатель, видимо, не принимает.

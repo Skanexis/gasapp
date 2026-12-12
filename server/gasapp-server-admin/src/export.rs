@@ -340,6 +340,54 @@ pub fn digest(data: &Diagnostics) -> String {
     out
 }
 
+/// Раздел здоровья приложения: что приложение сообщает о себе (`app …`).
+///
+/// 🔴 `app died at <место>` — приложение сняла система (сторож главного
+/// потока либо нехватка памяти): незакончившийся этап в замерах не
+/// остаётся, и без этой строки такое падение в выгрузке не видно вовсе.
+/// Числа — как есть, без перевода в секунды: единица названа в имени
+/// этапа (`(ms)`, `(mb)`, `(count)`).
+fn digest_health(out: &mut String, all: &[Stage<'_>], hours: i32) {
+    let mut rows: Vec<&Stage<'_>> = all
+        .iter()
+        .filter(|stage| stage.stage.starts_with("app "))
+        .collect();
+    if rows.is_empty() {
+        return;
+    }
+    rows.sort_by(|a, b| {
+        let died = |stage: &Stage<'_>| stage.stage.starts_with("app died");
+        died(b)
+            .cmp(&died(a))
+            .then_with(|| b.samples.cmp(&a.samples))
+            .then_with(|| a.stage.cmp(b.stage))
+    });
+    let deaths: i64 = rows
+        .iter()
+        .filter(|stage| stage.stage.starts_with("app died"))
+        .fold(0_i64, |sum, stage| sum.saturating_add(stage.samples));
+    let _ = writeln!(out, "\n  APP HEALTH · {deaths} run{} killed by the system", plural(deaths));
+    let _ = writeln!(
+        out,
+        "  {:>7}{:>7}{:>9}{:>9}{:>9}  {:<8}{:<7}event",
+        "n", "/h", "p50", "p90", "max", "os", "route"
+    );
+    for stage in rows {
+        let _ = writeln!(
+            out,
+            "  {:>7}{:>7}{:>9}{:>9}{:>9}  {:<8}{:<7}{}",
+            stage.samples,
+            tenths(stage.per_hour_tenths(hours)),
+            stage.p50,
+            stage.p90,
+            stage.max,
+            stage.platform,
+            stage.route,
+            stage.stage
+        );
+    }
+}
+
 /// Раздел скорости: маршрут за маршрутом, дороже первым.
 // Таблица и пометки: одна строка на столбец, дробить нечего.
 #[allow(clippy::too_many_lines)]
@@ -363,8 +411,13 @@ fn digest_speed(out: &mut String, data: &Diagnostics) {
         return;
     }
 
+    digest_health(out, &all, data.speed.hours);
+
     for (route, title) in [("tor", "tor"), ("direct", "direct"), ("proxy", "proxy")] {
-        let rows: Vec<&Stage<'_>> = all.iter().filter(|stage| stage.route == route).collect();
+        let rows: Vec<&Stage<'_>> = all
+            .iter()
+            .filter(|stage| stage.route == route && !stage.stage.starts_with("app "))
+            .collect();
         if rows.is_empty() {
             continue;
         }

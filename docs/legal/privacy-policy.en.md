@@ -188,10 +188,20 @@ The full list of what is stored and for how long is in
   message without naming the sender) come from the same address as the
   signed ones. The server does not record them, but at the moment of the
   request it could match them. With Tor such requests travel over
-  separate circuits and there is nothing to match them by.
+  separate circuits and there is nothing to match them by — with one
+  caveat: the requests of a **single conversation** — looking up that
+  contact, their keys, and the envelopes to their devices — share one
+  circuit for up to a minute. That is what makes a message leave in
+  half a second instead of several, and all that circuit can link is
+  what the server links anyway: that contact with their own keys. Who
+  you write to in another conversation, which username you looked up
+  and what you downloaded still go over separate circuits, and the
+  server still does not learn who sent a message.
 * **We do not learn who checks keys.** The key log (which the app uses to
   check a contact's key without meeting in person) is queried without the
-  device signature and, with Tor on, over a separate circuit. The log holds a hash of
+  device signature and, with Tor on, over a separate circuit (the
+  entries about one contact share the circuit of the conversation with
+  them, for up to a minute: see the caveat above). The log holds a hash of
   the username and a public key, which the server stores anyway.
 * **We do not log IP addresses.** The application does not see addresses at
   all: its rate limiters work on the username and device identifier. The
@@ -228,7 +238,15 @@ What a summary contains:
 * the platform (`ios` or `android`) and the app version;
 * the route: `tor`, `direct` or `proxy` (your own proxy);
 * the stage name — for example "queued → sent" or the request
-  `POST /v1/sealed/messages` — and durations in milliseconds.
+  `POST /v1/sealed/messages` — and durations in milliseconds;
+* what the app says about itself: whether it survived its previous run
+  (and the place in its own code — file and line — where the system
+  killed it), how many megabytes of memory it had left, how long the
+  notification socket lived, how many messages are waiting to be sent.
+
+The last part is there to find the cause of crashes: an app killed by
+the system leaves no finished stage in the summary at all, so without
+that mark such a crash is invisible.
 
 What it does not contain: your account, device, usernames, addresses,
 contacts, content, or the time of each measurement. Identifiers in a
@@ -358,6 +376,13 @@ GasApp does not operate. The entry relay (or bridge) sees your IP address,
 but not where the connection goes; the connection then leads to the GasApp
 server's onion service, and no exit relay is involved at all when the
 build knows that address.
+
+Mini app sites go through the same Tor, each site on its own circuit. If a
+site has an onion address and the build knows it (our shop does), there is
+no exit relay there either: nobody along the way sees which site the
+connection goes to. The domain's certificate is still checked, and the
+address the connection leads to is set by the app itself, not by the page
+or the server.
 
 **Where Tor is blocked**, the app connects through bridges on its own:
 

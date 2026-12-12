@@ -7,6 +7,9 @@ import android.app.Application
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import org.gasapp.app.core.Core
+import uniffi.gasapp.FfiAppEvent
+import uniffi.gasapp.perfAppEvent
 import uniffi.gasapp.torAppForeground
 
 /**
@@ -26,8 +29,15 @@ object AppVisibility : Application.ActivityLifecycleCallbacks {
     private var visible = 0
     private var background = false
 
+    /** Когда свернули — чтобы назвать, сколько приложение было свёрнуто. */
+    private var awaySince = 0L
+
     private val away = Runnable {
         background = true
+        awaySince = System.currentTimeMillis()
+        // Свёрнутое приложение система вправе снять когда угодно, и это не
+        // сбой: прогон закрывается здесь (`gasapp-ffi/src/health.rs`).
+        noteRunActive(false)
         runCatching { torAppForeground(false) }
         // Накопленные замеры скорости — в мониторинг, пока сеть ещё есть.
         PerfReports.sendNow()
@@ -44,8 +54,27 @@ object AppVisibility : Application.ActivityLifecycleCallbacks {
         PerfReports.start()
         if (background) {
             background = false
+            noteRunActive(true)
+            if (awaySince > 0L) {
+                val away = (System.currentTimeMillis() - awaySince).coerceAtLeast(0L)
+                runCatching { perfAppEvent(FfiAppEvent.RESUMED, away.toULong()) }
+            }
             runCatching { torAppForeground(true) }
         }
+    }
+
+    /**
+     * Прогон на экране или свёрнут — ядру, для мониторинга. Отдельным
+     * потоком: пишет в базу.
+     */
+    private fun noteRunActive(active: Boolean) {
+        val messenger = runCatching { Core.messenger() }.getOrNull() ?: return
+        Thread {
+            runCatching { messenger.noteAppActive(active) }
+        }.apply {
+            isDaemon = true
+            name = "gasapp-run"
+        }.start()
     }
 
     override fun onActivityStopped(activity: Activity) {

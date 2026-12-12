@@ -6,6 +6,18 @@
 #   GASAPP_UPSTREAM=10.0.0.1:8444 docker compose -f server/deploy/onion/docker-compose.yml up -d
 #   docker compose -f server/deploy/onion/docker-compose.yml logs onion | grep "GasApp onion"
 #
+# 🔴 Перед первым запуском нового образа (1.3.5) — перенести ключи
+# быстрого сервиса в том, иначе onion-адрес сменится и все, кто
+# сидит в режиме Tor, останутся без связи:
+#   sh server/deploy/onion/save-fast-keys.sh gasapp-onion <SERVER_ONION>
+#
+# Второй адрес — для сайтов мини-приложений (магазин GAS): на 443
+# nginx того же балансировщика, с его сертификатами и лимитами:
+#   GASAPP_SITE_UPSTREAM=10.0.0.1:443 GASAPP_UPSTREAM=10.0.0.1:8444 docker compose … up -d
+#   docker compose … logs onion | grep "GasApp site onion"
+# Напечатанный адрес — в SITE_ONIONS (tools/release.conf) видом
+# «shop.gasapp.eu=<адрес>:443».
+#
 # Для разработки (сервер на этой же машине, GASAPP_BIND=0.0.0.0:8443):
 #   GASAPP_UPSTREAM=host.docker.internal:8443 docker compose -f server/deploy/onion/docker-compose.yml up -d
 #
@@ -24,6 +36,9 @@ services:
     environment:
       GASAPP_UPSTREAM: ${GASAPP_UPSTREAM:?задайте GASAPP_UPSTREAM}
       GASAPP_ONION_PORT: ${GASAPP_ONION_PORT:-443}
+      # Второй сервис — сайты мини-приложений; пусто — его нет.
+      GASAPP_SITE_UPSTREAM: ${GASAPP_SITE_UPSTREAM:-}
+      GASAPP_SITE_ONION_PORT: ${GASAPP_SITE_ONION_PORT:-443}
       # Мосты — где сеть Tor блокируют: строки через «\n»
       # или файл ./bridges/bridges.txt (он не в git).
       GASAPP_TOR_BRIDGES: ${GASAPP_TOR_BRIDGES:-}

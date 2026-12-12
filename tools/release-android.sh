@@ -241,6 +241,8 @@ props=(
   -PgasappVersionCode="$VERSION_CODE"
 )
 [ -n "$SERVER_ONION" ] && props+=(-PgasappServerOnion="$SERVER_ONION")
+SITE_ONIONS=$(conf SITE_ONIONS)
+[ -n "$SITE_ONIONS" ] && props+=(-PgasappSiteOnions="$SITE_ONIONS")
 EVIDENCE_KEY=$(conf EVIDENCE_KEY)
 [ -n "$EVIDENCE_KEY" ] && props+=(-PgasappEvidenceKey="$EVIDENCE_KEY")
 

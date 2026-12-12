@@ -574,6 +574,7 @@ mod tests {
             host: "gasapp.example.org".to_owned(),
             port: 443,
             tls: false,
+            group: 0,
         };
         let error = direct.connect(&plain).await.expect_err("насквозь");
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);

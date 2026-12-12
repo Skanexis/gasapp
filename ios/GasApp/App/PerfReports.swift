@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import Foundation
+import os
 
 /// Сводки замеров скорости — на сервер мониторинга, пока скорость
 /// доводится (решение владельца, 2026-12-05; `gasapp-ffi/src/perf.rs`).
@@ -44,6 +45,24 @@ final class PerfReports {
     func sendNow() {
         guard let messenger = try? CoreStore.shared.current() else { return }
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
-        Background.detach { _ = try? messenger.sendPerfReport(appVersion: version) }
+        noteMemory()
+        Background.detach {
+            _ = try? messenger.sendPerfReport(appVersion: version, nowMillis: CoreStore.nowMillis)
+        }
+    }
+
+    /// Сколько памяти приложению ещё можно занять.
+    ///
+    /// 🔴 Этим отличается убийство за память от убийства сторожем
+    /// главного потока: снаружи и то и другое — «приложение крашится».
+    /// `os_proc_available_memory` отдаёт остаток до предела, который
+    /// система назначила именно этому приложению, и стоит доли
+    /// микросекунды.
+    private func noteMemory() {
+        #if os(iOS)
+        let left = os_proc_available_memory()
+        guard left > 0 else { return }
+        perfAppEvent(event: .memoryLeft, value: UInt64(left / (1024 * 1024)))
+        #endif
     }
 }

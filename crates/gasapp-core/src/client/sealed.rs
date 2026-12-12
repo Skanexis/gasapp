@@ -526,7 +526,12 @@ impl<T: Transport> Client<T> {
         let outgoing = if let Some(state) = existing {
             session::continue_session(&state, &share)?
         } else {
-            let response = self.api.fetch_bundle(&target.device_id)?;
+            // ⚡ Взятый заранее, вне замка ядра (`prefetch_for_send`), —
+            // без круга через Tor под замком. Нет такого — свой запрос.
+            let response = match self.take_bundle(&target.device_id, now) {
+                Some(ready) => ready,
+                None => self.api.fetch_bundle(&target.device_id)?,
+            };
             let bundle = parse_bundle(&response)?;
 
             // 🔐 Bundle обязан принадлежать тому, кому пишем: и

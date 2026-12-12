@@ -35,6 +35,7 @@ pub mod channels;
 pub mod connection;
 mod core_lock;
 pub mod devices;
+pub(crate) mod health;
 pub mod keyboards;
 pub mod messenger;
 pub mod network;

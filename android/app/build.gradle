@@ -131,6 +131,15 @@ android {
         // не может, а TLS и пиннинг к домену сервера остаются в силе.
         buildConfigField "String", "GASAPP_SERVER_ONION",
                 "\"${project.findProperty('gasappServerOnion') ?: ''}\""
+        // Onion-адреса сайтов мини-приложений: строки
+        // «домен=адрес.onion:порт» через запятую (SITE_ONIONS
+        // в tools/release.conf). ⭐ Свой магазин в режиме Tor открывается
+        // через onion-сервис: четыре узла вместо шести и без выходного.
+        //
+        // 🔐 Задаётся сборкой, не страницей: TLS и проверка
+        // сертификата остаются на домене сайта.
+        buildConfigField "String", "GASAPP_SITE_ONIONS",
+                "\"${project.findProperty('gasappSiteOnions') ?: ''}\""
         // 🔐 Открытый ключ улик к жалобам (64 знака hex, EVIDENCE_KEY
         // в tools/release.conf): ядро запечатывает улики только под него,
         // а не под тот, что отдаёт узел (аудит 2026-11-28). Пусто — телефон

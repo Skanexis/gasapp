@@ -81,12 +81,69 @@ static UNSENT: Mutex<BTreeMap<(u8, String), Vec<u32>>> = Mutex::new(BTreeMap::ne
 /// Сервер сводки не принимает (сбор выключен) — до перезапуска не слать.
 static REPORTS_OFF: AtomicBool = AtomicBool::new(false);
 
+/// Что приложение сообщает о себе, кроме длительностей своих этапов.
+///
+/// Перечисление, а не строка: имена этапов уходят на сервер, и свободный
+/// текст от платформы там не нужен — 🔐 словарь здесь, в ядре, и платформа
+/// выбирает из него.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiAppEvent {
+    /// Приложение вернулось на экран; значение — сколько было свёрнуто, мс.
+    Resumed,
+    /// Сокет уведомлений открылся; значение — сколько его открывали, мс.
+    SocketUp,
+    /// Сокет оборвался; значение — сколько он прожил, мс.
+    SocketDown,
+    /// Сервер прислал конверты сам, по сокету; значение — сколько их.
+    SocketPush,
+    /// Память приложения; значение — мегабайты.
+    MemoryUsed,
+    /// Сколько памяти остаётся до предела системы; значение — мегабайты.
+    MemoryLeft,
+    /// Экран ждал ядро; значение — сколько, мс.
+    ScreenWaited,
+}
+
+impl FfiAppEvent {
+    /// Имя этапа в сводке. Единица измерения — в имени: в сводке рядом
+    /// лежат миллисекунды, мегабайты и штуки, и спутать их нельзя.
+    const fn stage(self) -> &'static str {
+        match self {
+            Self::Resumed => "app resumed after (ms)",
+            Self::SocketUp => "app socket opened (ms)",
+            Self::SocketDown => "app socket lived (ms)",
+            Self::SocketPush => "app socket pushed (count)",
+            Self::MemoryUsed => "app memory used (mb)",
+            Self::MemoryLeft => "app memory left (mb)",
+            Self::ScreenWaited => "app screen waited (ms)",
+        }
+    }
+}
+
+/// Событие приложения — в ту же сводку, что замеры скорости.
+///
+/// Зовётся платформой из любого потока; в базу не пишет и замка ядра не
+/// берёт, поэтому годится и для обработчика сокета, и для момента
+/// сворачивания.
+#[uniffi::export]
+pub fn perf_app_event(event: FfiAppEvent, value: u64) {
+    record_value(event.stage(), u32::try_from(value).unwrap_or(u32::MAX));
+}
+
 /// Записать длительность этапа.
 pub(crate) fn record(stage: &str, elapsed: Duration) {
     if REPORTS_OFF.load(Ordering::Relaxed) {
         return;
     }
-    let millis = u32::try_from(elapsed.as_millis()).unwrap_or(u32::MAX);
+    record_value(stage, u32::try_from(elapsed.as_millis()).unwrap_or(u32::MAX));
+}
+
+/// Записать число этапа: миллисекунды, мегабайты или штуки — единица
+/// названа в имени этапа.
+fn record_value(stage: &str, millis: u32) {
+    if REPORTS_OFF.load(Ordering::Relaxed) {
+        return;
+    }
     let key = (ROUTE.load(Ordering::Relaxed), stage.to_owned());
     let mut unsent = UNSENT.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(samples) = unsent.get_mut(&key) {
@@ -96,6 +153,16 @@ pub(crate) fn record(stage: &str, elapsed: Duration) {
     } else if unsent.len() < MAX_STAGES {
         unsent.insert(key, vec![millis]);
     }
+}
+
+/// Есть ли среди накопленного этап, начинающийся так — для проверок.
+#[cfg(test)]
+pub(crate) fn unsent_has(prefix: &str) -> bool {
+    UNSENT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .keys()
+        .any(|(_, stage)| stage.starts_with(prefix))
 }
 
 /// Забрать накопленное для сводки; пусто — `None`.
@@ -118,18 +185,33 @@ fn restore_unsent(taken: BTreeMap<(u8, String), Vec<u32>>) {
     }
 }
 
+/// Узел не знает этапов `app …` (сводку отверг): впредь без них.
+///
+/// 🔴 Иначе новое приложение против необновлённого узла замолчало бы
+/// целиком — и именно тогда, когда замеры нужны больше всего.
+static APP_STAGES_REFUSED: AtomicBool = AtomicBool::new(false);
+
 /// Сводка из накопленного: маршрут → этап → длительности.
+///
+/// `drop_app` — без того, что приложение сообщает о себе
+/// ([`FfiAppEvent`], `app died at …`): для узла, который таких этапов
+/// не принимает.
 fn report_of(
     taken: &BTreeMap<(u8, String), Vec<u32>>,
     app_version: &str,
+    drop_app: bool,
 ) -> gasapp_net::api::PerfReport {
     let mut routes: BTreeMap<String, BTreeMap<String, Vec<u32>>> = BTreeMap::new();
     for ((route, stage), samples) in taken {
+        if drop_app && stage.starts_with("app ") {
+            continue;
+        }
         routes
             .entry(route_name(*route).to_owned())
             .or_default()
             .insert(stage.clone(), samples.clone());
     }
+    routes.retain(|_, stages| !stages.is_empty());
     gasapp_net::api::PerfReport {
         v: 1,
         platform: if cfg!(target_os = "ios") {
@@ -163,31 +245,116 @@ impl Messenger {
     ///
     /// [`FfiError::Core`] — сеть недоступна (замеры остаются до следующего
     /// раза).
-    pub fn send_perf_report(&self, app_version: String) -> Result<bool, FfiError> {
+    pub fn send_perf_report(
+        &self,
+        app_version: String,
+        now_millis: i64,
+    ) -> Result<bool, FfiError> {
         if REPORTS_OFF.load(Ordering::Relaxed) {
             return Ok(false);
         }
+        self.note_outbox_health(now_millis);
         let Some(taken) = take_unsent() else {
             return Ok(false);
         };
-        let report = report_of(&taken, &app_version);
-        match guard(|| self.client.send_perf_report(&report)) {
-            Ok(()) => Ok(true),
-            Err(FfiError::Core(gasapp_types::GasAppError::Network)) => {
+        let refused = APP_STAGES_REFUSED.load(Ordering::Relaxed);
+        match self.deliver(&taken, &app_version, refused) {
+            Outcome::Sent => Ok(true),
+            Outcome::NoNetwork => {
                 restore_unsent(taken);
                 Err(FfiError::Core(gasapp_types::GasAppError::Network))
             }
-            // Сервер сводки не принимает: сбор выключен.
-            Err(_) => {
-                REPORTS_OFF.store(true, Ordering::Relaxed);
-                UNSENT
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .clear();
-                Ok(false)
+            // Сводку не приняли, а этапы `app …` в ней были: узел старой
+            // версии их не знает — ещё раз без них, и впредь без них.
+            Outcome::Malformed if !refused => {
+                APP_STAGES_REFUSED.store(true, Ordering::Relaxed);
+                match self.deliver(&taken, &app_version, true) {
+                    Outcome::Sent => Ok(true),
+                    Outcome::NoNetwork => {
+                        restore_unsent(taken);
+                        Err(FfiError::Core(gasapp_types::GasAppError::Network))
+                    }
+                    _ => Ok(collection_off()),
+                }
             }
+            // Сервер сводки не принимает: сбор выключен.
+            _ => Ok(collection_off()),
         }
     }
+}
+
+/// Внутренние помощники сводки.
+///
+/// Отдельным блоком, без `#[uniffi::export]`: UniFFI выносит наружу
+/// **каждый** метод экспортируемого блока, а этим наружу незачем —
+/// у них типы, которых в FFI нет.
+impl Messenger {
+    /// Отправить сводку; `drop_app` — без того, что приложение сообщает
+    /// о себе.
+    fn deliver(
+        &self,
+        taken: &BTreeMap<(u8, String), Vec<u32>>,
+        app_version: &str,
+        drop_app: bool,
+    ) -> Outcome {
+        let report = report_of(taken, app_version, drop_app);
+        if report.routes.is_empty() {
+            return Outcome::Sent;
+        }
+        match guard(|| self.client.send_perf_report(&report)) {
+            Ok(()) => Outcome::Sent,
+            Err(FfiError::Core(gasapp_types::GasAppError::Network)) => Outcome::NoNetwork,
+            Err(FfiError::Core(gasapp_types::GasAppError::Malformed)) => Outcome::Malformed,
+            Err(_) => Outcome::Refused,
+        }
+    }
+
+
+
+    /// Состояние очереди отправки — в ту же сводку.
+    ///
+    /// ⚡ Замеры показывают только **законченные** отправки. Висящая
+    /// очередь не кончается ничем, и в замерах её не видно вовсе — а это
+    /// ровно та жалоба, с которой начинается разбор («сообщения не
+    /// доходят»). Отсюда видно и сколько висит, и сколько ждёт самое
+    /// старое.
+    fn note_outbox_health(&self, now_millis: i64) {
+        // Без замка ядра: чтение очереди не ждёт ни сети, ни отправки.
+        let Ok((depth, oldest)) = self
+            .client
+            .outbox_health(gasapp_types::Timestamp::from_millis(now_millis))
+        else {
+            return;
+        };
+        if depth == 0 {
+            return;
+        }
+        record_value("send queue depth (count)", depth);
+        record_value("send queue oldest (ms)", u32::try_from(oldest).unwrap_or(u32::MAX));
+    }
+}
+
+/// Сбор выключен: копить и слать нечего до перезапуска приложения.
+fn collection_off() -> bool {
+    REPORTS_OFF.store(true, Ordering::Relaxed);
+    UNSENT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+
+    false
+}
+
+/// Чем кончилась отправка сводки.
+enum Outcome {
+    /// Ушла (или отправлять было нечего).
+    Sent,
+    /// Сети нет: замеры остаются до следующего раза.
+    NoNetwork,
+    /// Узел сводку не понял — например, не знает этапов `app …`.
+    Malformed,
+    /// Узел сводок не принимает: сбор выключен.
+    Refused,
 }
 
 /// Замерить `work` как этап `stage`.
@@ -364,14 +531,10 @@ impl Drop for LockTimer {
     fn drop(&mut self) {
         let held = HELD.with(Cell::take);
         if held >= HOLD_FLOOR {
-            let file = self
-                .at
-                .file()
-                .rsplit(['/', '\\'])
-                .next()
-                .unwrap_or_default();
+            // То же имя места, что в отметке прогона (`crate::health`):
+            // «держал замок здесь» и «умер здесь» сходятся по одной строке.
             record(
-                &format!("lock hold {file}:{} ({})", self.at.line(), self.kind),
+                &format!("lock hold {}", crate::health::place(self.at, self.kind)),
                 held,
             );
         }
@@ -414,7 +577,7 @@ mod tests {
         let mut taken = BTreeMap::new();
         taken.insert((ROUTE_TOR, "test report".to_owned()), vec![900, 4000]);
         taken.insert((ROUTE_DIRECT, "test report".to_owned()), vec![300]);
-        let report = report_of(&taken, "1.3.3<script>");
+        let report = report_of(&taken, "1.3.3<script>", false);
         assert_eq!(report.app, "1.3.3");
         assert_eq!(report.routes["tor"]["test report"], vec![900, 4000]);
         assert_eq!(report.routes["direct"]["test report"], vec![300]);
@@ -431,6 +594,30 @@ mod tests {
         let samples = &unsent[&key];
         assert_eq!(samples.len(), UNSENT_PER_STAGE);
         assert_eq!(samples[0], 1, "прежние — первыми");
+    }
+
+    /// Узел, который не знает этапов `app …`, не должен лишать нас
+    /// замеров вовсе: сводка пересобирается без них.
+    #[test]
+    fn a_summary_can_drop_what_the_app_says_about_itself() {
+        let mut taken = BTreeMap::new();
+        taken.insert((ROUTE_TOR, "receive fetch".to_owned()), vec![500]);
+        taken.insert(
+            (ROUTE_TOR, "app died at messenger.rs:7 (plain)".to_owned()),
+            vec![42_000],
+        );
+        let full = report_of(&taken, "1.3.5", false);
+        assert_eq!(full.routes["tor"].len(), 2);
+
+        let trimmed = report_of(&taken, "1.3.5", true);
+        assert_eq!(trimmed.routes["tor"].len(), 1, "остались только этапы");
+        assert!(trimmed.routes["tor"].contains_key("receive fetch"));
+
+        // Если своего в сводке только и было — маршрут исчезает целиком,
+        // и пустую сводку отправлять не надо.
+        let mut only_app = BTreeMap::new();
+        only_app.insert((ROUTE_TOR, "app memory left (mb)".to_owned()), vec![180]);
+        assert!(report_of(&only_app, "1.3.5", true).routes.is_empty());
     }
 
     #[test]

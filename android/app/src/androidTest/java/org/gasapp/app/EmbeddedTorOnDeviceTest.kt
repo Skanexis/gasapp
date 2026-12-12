@@ -54,6 +54,7 @@ class EmbeddedTorOnDeviceTest {
                 serverPort = PORT.toUShort(),
                 bridges = emptyList(),
                 serverOnion = null,
+                siteOnions = emptyList(),
                 pins = emptyList(),
                 pinsExpireMillis = null,
             ),

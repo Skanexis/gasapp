@@ -13,6 +13,8 @@ import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 import org.gasapp.app.core.Core
+import uniffi.gasapp.FfiAppEvent
+import uniffi.gasapp.perfAppEvent
 
 /**
  * Потолок задержки переподключения через прокси: 15 секунд.
@@ -108,6 +110,15 @@ class NotificationSocket(
 
             while (!closedByUs) {
                 val clean = runCatching { runSession() }.isSuccess
+                // В мониторинг: сколько сокет прожил. Короткая жизнь и
+                // частые обрывы — это и есть «сообщения приходят
+                // с задержкой» (`gasapp-ffi/src/perf.rs`).
+                if (connectedSince > 0L) {
+                    val lived = android.os.SystemClock.elapsedRealtime() - connectedSince
+                    runCatching {
+                        perfAppEvent(FfiAppEvent.SOCKET_DOWN, lived.coerceAtLeast(0L).toULong())
+                    }
+                }
                 connectedSince = 0L
 
                 if (closedByUs) {
@@ -214,8 +225,15 @@ class NotificationSocket(
         val output = connection.getOutputStream()
         val input = connection.getInputStream()
 
+        val began = android.os.SystemClock.elapsedRealtime()
         handshake(output, input, uri.host, port)
         connectedSince = android.os.SystemClock.elapsedRealtime()
+        runCatching {
+            perfAppEvent(
+                FfiAppEvent.SOCKET_UP,
+                (connectedSince - began).coerceAtLeast(0L).toULong(),
+            )
+        }
         this.output = output
 
         // ⚡ Свой ping каждые 20 с: ответ сервера — кадр, и живое
@@ -397,6 +415,9 @@ class NotificationSocket(
      */
     private fun onText(payload: ByteArray) {
         if (payload.isNotEmpty() && payload[0] == '{'.code.toByte()) {
+            // Сервер прислал конверты сам: в мониторинг — что путь
+            // «мгновенной доставки» работает, а не только опрос.
+            runCatching { perfAppEvent(FfiAppEvent.SOCKET_PUSH, 1u) }
             onPushed(String(payload, Charsets.UTF_8))
         } else {
             onEnvelope()

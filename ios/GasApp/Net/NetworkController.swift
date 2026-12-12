@@ -365,6 +365,7 @@ final class NetworkController: @unchecked Sendable {
             serverPort: UInt16(server.port ?? 443),
             bridges: effectiveBridgesLocked(),
             serverOnion: AppConfig.serverOnion,
+            siteOnions: AppConfig.siteOnions,
             // TLS до сервера с теми же пинами ведёт мост и открывает его
             // заранее: отправка через Tor — круг вместо двух. Отладочная
             // сборка ходит к серверу с локальным CA, которого у моста нет.

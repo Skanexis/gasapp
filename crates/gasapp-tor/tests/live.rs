@@ -90,6 +90,7 @@ fn a_request_goes_through_real_tor_and_nothing_else_does() {
         cache_dir: dir.path().join("cache"),
         trusted_prefix: None,
         destinations: Allowlist::new([(HOST, PORT)]),
+        sites: Allowlist::web(),
         bridges: bridges.clone(),
         transports,
         // Свой мост в Docker — на частном адресе.
@@ -175,6 +176,7 @@ fn the_server_destination_reaches_its_onion_service() {
         destinations: Allowlist::new([("gasapp.test", PORT)])
             .via_onion("gasapp.test", PORT, onion_host, onion_port)
             .expect("onion"),
+        sites: Allowlist::web(),
         bridges,
         transports: Vec::new(),
         allow_private_bridges: false,

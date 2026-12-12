@@ -111,6 +111,15 @@ pub(crate) struct Target {
     /// TLS до назначения ведёт мост ([`Allowlist::with_tls_front`]):
     /// клиент говорит с мостом открытым HTTP.
     pub tls: bool,
+    /// Номер группы изоляции: соединения одной группы идут одной
+    /// цепочкой Tor (см. `Connector`). `0` — без группы, то есть своя
+    /// цепочка на каждое соединение, как было всегда.
+    ///
+    /// Группу несёт имя хоста (`g7.api.gasapp.invalid`): так платформа
+    /// сама держит отдельный пул соединений на группу — пулы HTTP
+    /// ведутся по имени хоста, — и переиспользует открытое соединение
+    /// внутри группы, не открывая нового потока через Tor.
+    pub group: u32,
 }
 
 /// Почему рукопожатие не состоялось.
@@ -143,6 +152,12 @@ pub(crate) enum HandshakeError {
 /// Выходной узел Tor тогда не участвует вовсе, и сервер достижим без
 /// публичного адреса. 🔐 Сопоставление задаёт сборка приложения, а не
 /// сервер: подменить onion-адрес сервер не может.
+///
+/// Так же сопоставляются сайты мини-приложений во входе для сайтов
+/// ([`Allowlist::web`]): магазин GAS открывается через onion-сервис —
+/// четыре узла вместо шести и без выходного узла, который видел бы,
+/// на какой домен идёт TLS. Страница и её TLS не меняются: платформа
+/// по-прежнему говорит с `shop.gasapp.eu` и проверяет его сертификат.
 #[derive(Debug, Clone)]
 pub struct Allowlist {
     entries: Vec<(String, u16)>,
@@ -208,7 +223,14 @@ impl Allowlist {
         onion_port: u16,
     ) -> Result<Self, OnionError> {
         let from = (normalize(host), port);
-        if !self.entries.contains(&from) {
+        // У входа для сайтов списка назначений нет (пускает на любой
+        // публичный адрес): сопоставление проверяется по тем же
+        // правилам, какими он пускает (`Allowlist::web`).
+        if self.web {
+            if port != 443 || !is_public_host(&from.0) {
+                return Err(OnionError::UnknownDestination);
+            }
+        } else if !self.entries.contains(&from) {
             return Err(OnionError::UnknownDestination);
         }
 
@@ -282,14 +304,43 @@ impl Allowlist {
     /// Куда на самом деле соединяться; `None` — назначение не разрешено.
     pub(crate) fn route(&self, target: &Target) -> Option<Target> {
         if self.web {
-            return (target.port == 443 && is_public_host(&target.host)).then(|| target.clone());
+            if target.port != 443 || !is_public_host(&target.host) {
+                return None;
+            }
+            // Сайт с onion-адресом из сборки — туда, без выходного узла.
+            let key = (normalize(&target.host), target.port);
+            return Some(
+                self.onion
+                    .iter()
+                    .find(|(from, _)| *from == key)
+                    .map_or_else(
+                        || target.clone(),
+                        |(_, (onion, port))| Target {
+                            host: onion.clone(),
+                            port: *port,
+                            tls: target.tls,
+                            group: target.group,
+                        },
+                    ),
+            );
         }
 
         let mut key = (normalize(&target.host), target.port);
         let mut tls = false;
+        let mut group = 0;
         if let Some((_, to)) = self.fronts.iter().find(|(from, _)| *from == key) {
             key = to.clone();
             tls = true;
+        } else if let Some((number, tail)) = split_group(&key.0) {
+            // Имя с номером группы ведёт к тому же назначению. Сначала
+            // проверяется имя целиком (выше): имя-фронт никогда не
+            // примут за группу, даже начинайся оно с `g` и цифр.
+            let probe = (normalize(tail), key.1);
+            if let Some((_, to)) = self.fronts.iter().find(|(from, _)| *from == probe) {
+                key = to.clone();
+                tls = true;
+                group = number;
+            }
         }
 
         if !self.entries.contains(&key) {
@@ -305,16 +356,37 @@ impl Allowlist {
                     host: key.0.clone(),
                     port: key.1,
                     tls,
+                    group,
                 },
                 |(_, (onion, port))| Target {
                     host: onion.clone(),
                     port: *port,
                     tls,
+                    group,
                 },
             );
 
         Some(routed)
     }
+}
+
+/// Разбирает имя с номером группы: `g7.api.gasapp.invalid` → `(7,
+/// "api.gasapp.invalid")`. `None` — номера нет.
+///
+/// 🔐 Номер — только для моста: он выбирает цепочку Tor и наружу не
+/// уходит. В запросе его нет, в TLS до сервера идёт настоящее имя
+/// сервера ([`Allowlist::with_tls_front`]).
+fn split_group(host: &str) -> Option<(u32, &str)> {
+    let (digits, tail) = host.strip_prefix('g')?.split_once('.')?;
+    if digits.is_empty() || tail.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    // Номер не длиннее десяти знаков: иначе это не наш номер.
+    if digits.len() > 10 {
+        return None;
+    }
+    let number = digits.parse::<u32>().ok()?;
+    (number != 0).then_some((number, tail))
 }
 
 /// Публичный ли адрес для входа сайтов ([`Allowlist::web`]): имя из
@@ -531,6 +603,7 @@ where
         host,
         port: u16::from_be_bytes(port),
         tls: false,
+        group: 0,
     })
 }
 
@@ -596,6 +669,7 @@ mod tests {
                 host: "gasapp.example.org".to_owned(),
                 port: 443,
                 tls: false,
+                group: 0,
             }
         );
         // Только выбор способа: ответ на запрос — после соединения.
@@ -729,6 +803,7 @@ mod tests {
             host: host.to_owned(),
             port,
             tls: false,
+            group: 0,
         };
 
         assert!(list.permits(&target("gasapp.example.org", 443)));
@@ -751,6 +826,7 @@ mod tests {
             host: host.to_owned(),
             port,
             tls: false,
+            group: 0,
         };
         let list = Allowlist::new([("gasapp.example.org", 443), ("10.0.2.2", 8443)])
             .via_onion("GasApp.Example.org", 443, ONION, 443)
@@ -817,6 +893,7 @@ mod tests {
             host: host.to_owned(),
             port,
             tls: false,
+            group: 0,
         };
         let list = Allowlist::new([("gasapp.example.org", 443)])
             .via_onion("gasapp.example.org", 443, ONION, 443)
@@ -849,6 +926,108 @@ mod tests {
             .is_err());
     }
 
+    /// ⚡ Сайт с onion-адресом из сборки идёт туда — без выходного
+    /// узла. Остальные сайты — как были, а запреты входа для сайтов
+    /// остаются в силе.
+    #[test]
+    fn a_site_can_be_led_to_its_onion() {
+        let target = |host: &str, port| Target {
+            host: host.to_owned(),
+            port,
+            tls: false,
+            group: 0,
+        };
+        let sites = Allowlist::web()
+            .via_onion("shop.example.org", 443, ONION, 443)
+            .expect("onion сайта");
+
+        let routed = sites
+            .route(&target("Shop.Example.ORG", 443))
+            .expect("магазин");
+        assert_eq!((routed.host.as_str(), routed.port), (ONION, 443));
+
+        // Чужой сайт — прежним путём, со своим адресом.
+        assert_eq!(
+            sites
+                .route(&target("example.com", 443))
+                .expect("чужой сайт")
+                .host,
+            "example.com"
+        );
+        // 🔐 Правила входа не ослабли: не 443 и не публичный — нельзя.
+        assert!(sites.route(&target("shop.example.org", 8443)).is_none());
+        assert!(sites.route(&target("127.0.0.1", 443)).is_none());
+        // 🔐 Сопоставление — только на onion v3 и только для публичного
+        // домена на 443: опечатка заметна при запуске, а не пустым экраном.
+        assert!(Allowlist::web()
+            .via_onion("shop.example.org", 443, "not-an-onion", 443)
+            .is_err());
+        assert!(Allowlist::web()
+            .via_onion("localhost", 443, ONION, 443)
+            .is_err());
+        assert!(Allowlist::web()
+            .via_onion("shop.example.org", 8443, ONION, 443)
+            .is_err());
+    }
+
+    /// Номер группы в имени-фронте ведёт к тому же назначению и доезжает
+    /// до моста; мусор вместо номера — не группа, а неизвестное имя.
+    #[test]
+    fn a_group_number_rides_in_the_front_name() {
+        let target = |host: &str, port| Target {
+            host: host.to_owned(),
+            port,
+            tls: false,
+            group: 0,
+        };
+        let list = Allowlist::new([("gasapp.example.org", 443)])
+            .via_onion("gasapp.example.org", 443, ONION, 443)
+            .expect("onion")
+            .with_tls_front("api.gasapp.invalid", 80, "gasapp.example.org", 443)
+            .expect("фронт");
+
+        for (host, number) in [
+            ("g1.api.gasapp.invalid", 1),
+            ("G7.API.gasapp.invalid", 7),
+            ("g2147483649.api.gasapp.invalid", 2_147_483_649),
+        ] {
+            let routed = list.route(&target(host, 80)).unwrap_or_else(|| panic!("{host}"));
+            assert_eq!(
+                (routed.host.as_str(), routed.port, routed.tls, routed.group),
+                (ONION, 443, true, number),
+                "{host}"
+            );
+        }
+        // Без номера — прежний путь, общая часть запаса.
+        assert_eq!(
+            list.route(&target("api.gasapp.invalid", 80))
+                .expect("фронт")
+                .group,
+            0
+        );
+        for bad in [
+            "g0.api.gasapp.invalid",
+            "g.api.gasapp.invalid",
+            "gx1.api.gasapp.invalid",
+            "g99999999999.api.gasapp.invalid",
+            "g1.other.gasapp.invalid",
+            "g1.api.gasapp.invalid.evil.org",
+        ] {
+            assert!(list.route(&target(bad, 80)).is_none(), "{bad}");
+        }
+        // Имя-фронт целиком сильнее разбора на группу: будь оно само
+        // похоже на номер, группой его не примут.
+        let odd = Allowlist::new([("gasapp.example.org", 443)])
+            .with_tls_front("g5.api.gasapp.invalid", 80, "gasapp.example.org", 443)
+            .expect("фронт");
+        assert_eq!(
+            odd.route(&target("g5.api.gasapp.invalid", 80))
+                .expect("фронт")
+                .group,
+            0
+        );
+    }
+
     #[test]
     fn the_web_entry_reaches_only_public_https() {
         let web = Allowlist::web();
@@ -856,6 +1035,7 @@ mod tests {
             host: host.to_owned(),
             port,
             tls: false,
+            group: 0,
         };
         for good in [
             "example.org",

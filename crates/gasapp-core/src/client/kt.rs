@@ -184,6 +184,27 @@ impl<T: Transport> Client<T> {
             None => None,
         };
 
+        // Эпоха журнала — час, а вершина эпохи пишется один раз:
+        // `repo::kt_build_epoch` молчит, если эпоха уже построена, и
+        // переписать её нечем. Значит вершина текущего часа — последняя,
+        // какая вообще есть, и спрашивать сервер до следующего часа не о
+        // чем: проверка собеседника остаётся с одним запросом
+        // (`kt/proofs`) вместо двух.
+        //
+        // 🔐 Подмена всё равно всплывёт: следующая синхронизация просит
+        // головы начиная с сохранённой эпохи, и сервер обязан повторить
+        // ту же вершину первой — иначе `kt_log_forked`.
+        if let Some((epoch, _)) = previous {
+            if epoch >= now_epoch {
+                return Ok(epoch);
+            }
+        }
+
+        // 🔐 Страницы голов — одной цепочкой (`Grouping`): головы журнала
+        // одни для всех, связывать по ним нечего, а прежде каждая
+        // страница ждала своей постройки.
+        let _group = gasapp_net::client::Grouping::peer("kt:heads");
+
         for _ in 0..MAX_HEAD_PAGES {
             let response = self.api.kt_heads(previous.map(|(epoch, _)| epoch))?;
             let page = response.epochs.len();
@@ -286,6 +307,9 @@ impl<T: Transport> Client<T> {
         };
 
         let index = kt::index(username);
+        // Группа собеседника: выписки о его ключах и конверты его
+        // устройствам сервер связывает и так (см. `HttpRequest::group`).
+        let _group = gasapp_net::client::Grouping::peer(username);
         let Ok(response) = self.api.kt_proofs(&KtProofsRequest {
             index: hex(&index),
             epochs: vec![old.0, current.0],
@@ -375,6 +399,9 @@ impl<T: Transport> Client<T> {
             .max(latest.saturating_sub(kt::MONITOR_WINDOW_EPOCHS));
         let epochs = self.storage.kt_epochs_between(from, latest)?;
         let index = kt::index(&username);
+        // Все куски — одной цепочкой: индекс в них один, и сервер уже
+        // видит его в каждом запросе; постройка на кусок — впустую.
+        let _group = gasapp_net::client::Grouping::peer(&username);
 
         let mut foreign = Vec::new();
         let mut checked_through = checked;

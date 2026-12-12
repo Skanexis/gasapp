@@ -7460,6 +7460,102 @@ fn a_long_log_is_synced_in_pages() {
     assert_eq!(bob.kt_sync(now()).expect("синхронизация"), now_epoch());
 }
 
+/// ⚡ Prekey-бандл нового собеседника берётся заранее, вне замка ядра
+/// (`prefetch_for_send`), и отправка не идёт за ним второй раз: первое
+/// сообщение держит ядро на один круг через Tor, а не на два.
+///
+/// 🔐 При живой сессии бандл не берётся вовсе: иначе каждое касание
+/// чата вычёркивало бы одноразовый предключ из пула собеседника.
+#[test]
+fn a_prefetched_bundle_is_not_fetched_twice() {
+    let server = FakeServer::new();
+    let dir = tempfile::tempdir().expect("временный каталог");
+    let (alice, bob) = unconfirmed_pair(&server, &dir);
+    confirm_pair(&alice, "alice", &bob, "bob");
+
+    bob.prefetch_for_send("alice", now()).expect("подготовка");
+    assert_eq!(server.requests_to("/bundle"), 1, "бандл не взят заранее");
+
+    bob.send_message("alice", "привет", now(), &mut OsRng)
+        .expect("отправка");
+    assert_eq!(
+        server.requests_to("/bundle"),
+        1,
+        "отправка взяла бандл заново"
+    );
+
+    bob.prefetch_for_send("alice", now())
+        .expect("подготовка при живой сессии");
+    assert_eq!(
+        server.requests_to("/bundle"),
+        1,
+        "бандл взят при живой сессии — пул собеседника тает зря"
+    );
+}
+
+/// ⚡ Эпоха журнала — час, и вершина у неё одна: внутри часа голову
+/// спрашивают один раз, а проверка собеседника обходится одним кругом
+/// через Tor (`kt/proofs`) вместо двух. С новым часом голову спрашивают
+/// снова.
+#[test]
+fn a_head_is_asked_for_once_an_hour() {
+    let server = FakeServer::new();
+    let dir = tempfile::tempdir().expect("временный каталог");
+    let (_alice, bob) = unconfirmed_pair(&server, &dir);
+
+    server.publish_kt_epochs(now_epoch() - kt::TRUST_DELAY_EPOCHS - 2, now_epoch());
+
+    bob.kt_sync(now()).expect("первая синхронизация");
+    let heads = server.requests_to("/v1/kt/heads");
+    assert!(heads > 0, "голову не спрашивали вовсе");
+
+    // Последняя миллисекунда того же часа — новой вершины взяться
+    // негде, и запроса быть не должно.
+    let same_hour = Timestamp::from_millis(
+        i64::try_from(now_epoch() + 1).expect("эпоха") * kt::EPOCH_MILLIS - 1,
+    );
+    assert_eq!(
+        bob.kt_sync(same_hour).expect("повтор внутри часа"),
+        now_epoch()
+    );
+    assert_eq!(
+        server.requests_to("/v1/kt/heads"),
+        heads,
+        "голову спросили заново внутри того же часа"
+    );
+
+    let proofs = server.requests_to("/v1/kt/proofs");
+    let contact = bob
+        .discover_contact("alice", same_hour)
+        .expect("Алиса найдена");
+    assert!(contact.kt_confirmed, "журнал не подтвердил ключ");
+    assert_eq!(
+        server.requests_to("/v1/kt/heads"),
+        heads,
+        "проверка собеседника внутри часа снова спросила голову"
+    );
+    assert_eq!(
+        server.requests_to("/v1/kt/proofs"),
+        proofs + 1,
+        "проверка собеседника — не один круг"
+    );
+
+    // Новый час — новая вершина, её спрашивают.
+    server.publish_kt_epoch(now_epoch() + 1, &[]);
+    let next_hour =
+        Timestamp::from_millis(i64::try_from(now_epoch() + 1).expect("эпоха") * kt::EPOCH_MILLIS);
+    assert_eq!(
+        bob.kt_sync(next_hour).expect("новый час"),
+        now_epoch() + 1,
+        "новая эпоха не подхвачена"
+    );
+    assert_eq!(
+        server.requests_to("/v1/kt/heads"),
+        heads + 1,
+        "в новом часе голову не спросили"
+    );
+}
+
 /// 🔐 Сотня нерасшифровываемых конвертов (повторы уже принятого
 /// и мусор) не заслоняет настоящие сообщения: сервер отдаёт очередь
 /// с самых старых, и неподтверждённый мусор иначе возвращался бы

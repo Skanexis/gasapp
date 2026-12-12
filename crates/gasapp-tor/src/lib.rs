@@ -42,12 +42,12 @@ pub mod moat;
 pub mod socks;
 pub mod webtunnel;
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use arti_client::config::pt::TransportConfigBuilder;
@@ -148,6 +148,12 @@ const SLOW_MIN_SAMPLES: usize = 3;
 /// Предел открытия одного потока для запаса.
 const HOT_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 
+/// Сколько живёт цепочка группы изоляции (`Target::group`). Минута:
+/// решение владельца 2026-12-12 — «одна цепочка на чат на минуту».
+/// Дольше — и долгая переписка собралась бы для сервера в одну нить;
+/// короче — и запас снова не догонял бы живой разговор.
+const GROUP_MAX_AGE: Duration = Duration::from_mins(1);
+
 /// Настройки встроенного Tor.
 #[derive(Debug, Clone)]
 pub struct TorSettings {
@@ -165,6 +171,10 @@ pub struct TorSettings {
     pub trusted_prefix: Option<PathBuf>,
     /// Куда мост пускает.
     pub destinations: Allowlist,
+    /// Куда пускает вход для сайтов мини-приложений
+    /// ([`EmbeddedTor::open_web_port`]): [`Allowlist::web`], возможно с
+    /// onion-адресами сайтов из сборки ([`Allowlist::via_onion`]).
+    pub sites: Allowlist,
     /// Мосты Tor — строки вида `obfs4 1.2.3.4:443 FINGERPRINT cert=…`
     /// (приставка `Bridge` допустима). Пусто — прямое подключение к сети
     /// Tor.
@@ -254,6 +264,8 @@ pub struct EmbeddedTor {
     front: bool,
     /// Открытый вход для сайтов мини-приложений.
     web: std::sync::Mutex<Option<WebSession>>,
+    /// Куда пускает вход для сайтов (`TorSettings::sites`).
+    sites: Arc<Allowlist>,
     /// `Option` — чтобы [`Drop`] мог остановить рантайм с таймаутом.
     runtime: Option<Runtime>,
 }
@@ -387,12 +399,7 @@ impl EmbeddedTor {
             runtime.spawn(warm_onion(Arc::clone(&client), host, port));
         }
 
-        let warm = spawn_warm_pool(
-            &runtime,
-            &client,
-            destinations.onion_targets(),
-            front.clone(),
-        );
+        let warm = spawn_warm_pool(&runtime, &client, destinations.onion_targets(), front.clone());
 
         runtime.spawn(bridge::serve(
             listener,
@@ -401,6 +408,7 @@ impl EmbeddedTor {
                 isolated: false,
                 warm: None,
                 front: front.clone(),
+                groups: Groups::default(),
             }),
             Arc::clone(&destinations),
             Some(Arc::clone(&credentials)),
@@ -412,6 +420,7 @@ impl EmbeddedTor {
                 isolated: true,
                 warm: Some(Arc::clone(&warm)),
                 front: front.clone(),
+                groups: Groups::default(),
             }),
             destinations,
             Some(credentials),
@@ -427,6 +436,7 @@ impl EmbeddedTor {
             warm,
             front: front.is_some(),
             web: std::sync::Mutex::new(None),
+            sites: Arc::new(settings.sites),
             runtime: Some(runtime),
         })
     }
@@ -483,6 +493,10 @@ impl EmbeddedTor {
     /// сайта своя цепочка Tor (сайты не свяжут посетителя по выходному
     /// узлу). Уже открыт — тот же.
     ///
+    /// Сайт с onion-адресом из сборки (`TorSettings::sites`) идёт туда
+    /// без выходного узла, и его сервис прогревается сразу при
+    /// открытии входа.
+    ///
     /// `password` — вход с паролем (iOS умеет пароль прокси у `WebView`).
     /// Без пароля вход доступен любому приложению устройства, поэтому
     /// держать его открытым следует, только пока мини-приложение на экране
@@ -510,13 +524,21 @@ impl EmbeddedTor {
         let check = credentials
             .as_ref()
             .map(|(user, pass)| Arc::new(socks::Credentials::new(user, pass)));
+        // ⚡ Прогрев onion-сервисов сайтов — именно здесь, а не при запуске
+        // Tor: вход для сайтов открывается ровно тогда, когда мини-приложение
+        // собираются открыть. Первая встреча с сервисом — дескриптор и
+        // цепочки встречи; без прогрева их ждала бы сама страница.
+        for (host, port) in self.sites.onion_targets() {
+            runtime.spawn(warm_onion(Arc::clone(&self.client), host, port));
+        }
+
         let task = runtime.spawn(bridge::serve(
             listener,
             Arc::new(WebArti {
                 client: Arc::clone(&self.client),
                 isolation: std::sync::Mutex::new(std::collections::HashMap::new()),
             }),
-            Arc::new(Allowlist::web()),
+            Arc::clone(&self.sites),
             check,
         ));
         let opened = WebPort { port, credentials };
@@ -764,13 +786,33 @@ async fn warm_onion<R: tor_rtcompat::Runtime>(client: Arc<TorClient<R>>, host: S
 
 /// Соединитель через Arti.
 ///
-/// `isolated` — каждое соединение в своей изоляции Arti, то есть на
-/// своей цепочке. Для анонимных запросов (sealed sender, вложения,
-/// поиск, журнал ключей): иначе они шли бы той же цепочкой, что
-/// запросы за подписью устройства, и сервер связал бы их по выходному
-/// узлу и времени. Общая цепочка на минуту ускоряла бы загрузку альбома,
-/// но связывала бы для сервера и прочие анонимные запросы (отправки
-/// разным людям, ленты каналов) — поэтому на каждое соединение своя.
+/// `isolated` — соединение не делит цепочку с запросами за подписью
+/// устройства. Для анонимных запросов (sealed sender, вложения, поиск,
+/// журнал ключей): иначе сервер связал бы их с устройством по цепочке и
+/// времени.
+///
+/// # Группы изоляции
+///
+/// Без группы (`Target::group == 0`) каждое соединение получает свою
+/// цепочку, как было всегда. С группой соединения одной группы идут
+/// одной цепочкой не дольше [`GROUP_MAX_AGE`].
+///
+/// Зачем: через Tor своя цепочка на каждый запрос стоила 2,4 с в среднем
+/// против 0,55 с у запросов по уже открытому соединению (замеры
+/// 2026-12-12). Одно сообщение — это discovery собеседника и конверт
+/// каждому его устройству, то есть три-четыре цепочки встречи, а строится
+/// каждая 5–15 с: запас не догонял живую переписку.
+///
+/// 🔐 Что при этом узнаёт сервер и чего не узнаёт. Группу назначает ядро
+/// по собеседнику (`gasapp_net::client::grouping`), и в одну группу
+/// попадает только то, что сервер и так связывает: ключи **этого**
+/// собеседника и конверты **его** устройствам. Отправки разным людям,
+/// ленты каналов, поиск и журнал ключей — разные группы и разные
+/// цепочки. Имя отправителя сервер по-прежнему не узнаёт: конверт
+/// запечатан, подписи устройства в этих запросах нет. Через минуту
+/// группа получает новую цепочку, поэтому долгая переписка не собирается
+/// в одну нить. Решение владельца, 2026-12-12: «одна цепочка на чат на
+/// минуту».
 struct Arti<R: tor_rtcompat::Runtime> {
     client: Arc<TorClient<R>>,
     isolated: bool,
@@ -778,6 +820,51 @@ struct Arti<R: tor_rtcompat::Runtime> {
     warm: Option<Arc<WarmPool>>,
     /// TLS моста до сервера (`front.rs`), если включён.
     front: Option<front::TlsFront>,
+    /// Цепочки групп: номер группы — изоляция и когда она взята.
+    groups: Groups,
+}
+
+/// Цепочки групп изоляции ([`GROUP_MAX_AGE`]).
+#[derive(Default)]
+struct Groups(Mutex<HashMap<u32, (IsolationToken, Instant)>>);
+
+impl Groups {
+    /// Цепочка группы, пока ей меньше [`GROUP_MAX_AGE`]. Старше — забыть:
+    /// группа возьмёт новую, и долгая переписка не идёт одной нитью.
+    fn token(&self, group: u32) -> Option<IsolationToken> {
+        let mut groups = self.0.lock().ok()?;
+        let (token, at) = groups.get(&group).copied()?;
+        if at.elapsed() >= GROUP_MAX_AGE {
+            groups.remove(&group);
+            return None;
+        }
+        Some(token)
+    }
+
+    /// Запомнить цепочку за группой; попутно убрать просроченные, чтобы
+    /// список не рос от каждого собеседника за сеанс.
+    fn remember(&self, group: u32, token: IsolationToken) {
+        if let Ok(mut groups) = self.0.lock() {
+            groups.retain(|_, (_, at)| at.elapsed() < GROUP_MAX_AGE);
+            groups.insert(group, (token, Instant::now()));
+        }
+    }
+
+    /// Сколько групп помнится (для проверок).
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.0.lock().map_or(0, |groups| groups.len())
+    }
+
+    /// Сдвинуть время взятия назад — вместо ожидания в проверках.
+    #[cfg(test)]
+    fn age(&self, by: Duration) {
+        if let Ok(mut groups) = self.0.lock() {
+            for (_, at) in groups.values_mut() {
+                *at = at.checked_sub(by).unwrap_or(*at);
+            }
+        }
+    }
 }
 
 /// Поток до назначения: как есть либо уже с TLS моста (`front.rs`).
@@ -924,10 +1011,11 @@ impl Hot {
     }
 }
 
-/// Что досталось соединению из пула.
+/// Что досталось соединению из пула. Изоляция называется и у открытого
+/// потока: по ней группа ([`GROUP_MAX_AGE`]) запомнит свою цепочку.
 enum Taken {
     /// Поток уже открыт (и с TLS моста, если он нужен): остаётся запрос.
-    Hot(Box<Upstream>),
+    Hot(Box<Upstream>, IsolationToken),
     /// Изоляция с готовой цепочкой встречи: поток открыть самим.
     Token(IsolationToken),
 }
@@ -967,10 +1055,11 @@ impl WarmPool {
             // открытие для запаса потратилось бы впустую.
             let position = hot.or_else(|| fastest(Some(false)).or_else(|| fastest(None)))?;
             let warm = ready.remove(position)?;
+            let token = warm.token;
             match (hot, warm.hot) {
-                (Some(_), Some(open)) => (Taken::Hot(Box::new(open.stream)), true),
+                (Some(_), Some(open)) => (Taken::Hot(Box::new(open.stream), token), true),
                 // Негодный открытый поток закрывается пустым; изоляция та же.
-                _ => (Taken::Token(warm.token), false),
+                _ => (Taken::Token(token), false),
             }
         };
         self.taken.notify_one();
@@ -1381,22 +1470,34 @@ impl<R: tor_rtcompat::Runtime> Connector for Arti<R> {
         let client = Arc::clone(&self.client);
         let tls = target.tls;
         let front = self.front.clone();
+        let group = target.group;
         let target = (target.host.clone(), target.port);
         let mut prefs = StreamPrefs::new();
         let mut hot = None;
         if self.isolated {
-            // Открытый поток либо прогретая изоляция, если есть (`WarmPool`),
-            // иначе новая изоляция.
-            let token = match self.warm.as_ref().and_then(|pool| pool.take(&target, tls)) {
-                Some(Taken::Hot(stream)) => {
-                    hot = Some(*stream);
-                    None
-                }
-                Some(Taken::Token(token)) => Some(token),
-                None => Some(IsolationToken::new()),
+            // Цепочка группы, если она свежая: по ней поток открывается за
+            // круг, а не за постройку. Иначе — открытый поток либо
+            // прогретая изоляция из запаса (`WarmPool`), иначе новая.
+            let known = (group != 0).then(|| self.groups.token(group)).flatten();
+            let token = match known {
+                Some(token) => token,
+                None => match self.warm.as_ref().and_then(|pool| pool.take(&target, tls)) {
+                    Some(Taken::Hot(stream, token)) => {
+                        hot = Some(*stream);
+                        token
+                    }
+                    Some(Taken::Token(token)) => token,
+                    None => IsolationToken::new(),
+                },
             };
-            if let Some(token) = token {
+            // У открытого потока цепочка уже выбрана — изоляция ему не нужна.
+            if hot.is_none() {
                 prefs.set_isolation(token);
+            }
+            // Срок группы считается от первой связи, а не от последней:
+            // иначе живой разговор держал бы одну цепочку без конца.
+            if group != 0 && known.is_none() {
+                self.groups.remember(group, token);
             }
         }
         // Onion-сервис сервера (см. `Allowlist::via_onion`): Arti по
@@ -1606,6 +1707,29 @@ mod tests {
         assert_eq!(token, fast, "первой — самая быстрая");
     }
 
+    /// Группа держит одну цепочку минуту, а потом берёт новую: чат идёт
+    /// по готовой цепочке, но вся переписка не ложится в одну нить.
+    #[test]
+    fn a_group_keeps_one_circuit_for_a_minute() {
+        let groups = Groups::default();
+        assert_eq!(groups.token(7), None, "ничего не помним");
+
+        let first = IsolationToken::new();
+        groups.remember(7, first);
+        assert_eq!(groups.token(7), Some(first), "та же цепочка чату");
+        assert_eq!(groups.token(8), None, "другой чат — своя цепочка");
+
+        groups.age(GROUP_MAX_AGE);
+        assert_eq!(groups.token(7), None, "минута прошла");
+        assert_eq!(groups.len(), 0, "просроченное не копится");
+
+        // Новая цепочка группы живёт свою минуту, а не минуту прежней.
+        let second = IsolationToken::new();
+        groups.remember(7, second);
+        assert_eq!(groups.token(7), Some(second));
+        assert_ne!(second, first);
+    }
+
     /// 🔐 Мост без назначений не запускается: он никого бы не пустил,
     /// а приложение считало бы сеть рабочей.
     #[test]
@@ -1616,6 +1740,7 @@ mod tests {
             cache_dir: dir.path().join("cache"),
             trusted_prefix: None,
             destinations: Allowlist::new(Vec::<(String, u16)>::new()),
+            sites: Allowlist::web(),
             bridges: Vec::new(),
             transports: Vec::new(),
             allow_private_bridges: false,

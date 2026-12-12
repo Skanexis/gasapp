@@ -431,6 +431,7 @@ mod tests {
             binary_body: None,
             headers: Vec::new(),
             anonymous: true,
+            group: 0,
         };
 
         assert!(binary_download(&get("/v1/attachments/blob/x")));

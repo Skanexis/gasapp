@@ -40,6 +40,8 @@ struct WebAppScreen: View {
     @State private var reloadToken = 0
     /// Данные уже уходят: страница не отправит их пачкой.
     @State private var sending = false
+    /// Адрес сайта показан: по касанию строки под названием.
+    @State private var showHost = false
 
     var body: some View {
         NavigationStack {
@@ -87,12 +89,25 @@ struct WebAppScreen: View {
                     VStack(spacing: 0) {
                         Text(title.isEmpty ? "@\(target.botUsername)" : title)
                             .font(GasFont.text(15, .bold)).foregroundStyle(GasAppColor.textPrimary).lineLimit(1)
-                        // Адрес сайта виден всегда: человек знает, чей это сайт.
-                        HStack(spacing: 4) {
-                            Image(systemName: proxy == nil ? "lock.fill" : "lock.shield.fill")
-                            Text(target.url.host ?? "")
+                        // 🔐 Адрес сайта — по касанию, а не всегда на виду:
+                        // домен в заголовке читает любой, кто смотрит на
+                        // экран через плечо или видит скриншот, и по нему
+                        // понятно, чем человек пользуется. Проверить, чей
+                        // это сайт, он по-прежнему может — одним касанием.
+                        Button { showHost.toggle() } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: proxy == nil ? "lock.fill" : "lock.shield.fill")
+                                Text(showHost
+                                     ? (target.url.host ?? "")
+                                     : L10n.t("защищено", "secured", "protetto"))
+                            }
+                            .font(GasFont.text(11)).foregroundStyle(GasAppColor.textTertiary).lineLimit(1)
                         }
-                        .font(GasFont.text(11)).foregroundStyle(GasAppColor.textTertiary).lineLimit(1)
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(showHost
+                                            ? (target.url.host ?? "")
+                                            : L10n.t("Показать адрес сайта", "Show the site address",
+                                                     "Mostra l'indirizzo del sito"))
                     }
                 }
                 ToolbarItem(placement: .primaryAction) {

@@ -106,12 +106,24 @@ class WebAppActivity : AppCompatActivity() {
             setTextColor(ContextCompat.getColor(context, R.color.text_primary))
             maxLines = 1
         }
-        // Адрес сайта виден всегда: человек знает, чей это сайт.
+        // Адрес сайта — по касанию, а не всегда на виду: домен
+        // в заголовке читает любой, кто смотрит на экран через плечо или
+        // видит скриншот, и по нему понятно, чем человек пользуется.
+        // Проверить, чей это сайт, он по-прежнему может — одним касанием.
         val host = TextView(this).apply {
-            text = getString(R.string.web_app_host, origin.host.orEmpty())
+            text = getString(R.string.web_app_host_hidden)
             textSize = 12f
             setTextColor(ContextCompat.getColor(context, R.color.text_tertiary))
             maxLines = 1
+            var shown = false
+            setOnClickListener {
+                shown = !shown
+                text = if (shown) {
+                    getString(R.string.web_app_host, origin.host.orEmpty())
+                } else {
+                    getString(R.string.web_app_host_hidden)
+                }
+            }
         }
         titles.addView(title)
         titles.addView(host)

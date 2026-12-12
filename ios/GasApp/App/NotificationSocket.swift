@@ -32,6 +32,12 @@ final class NotificationSocket {
         didSet {
             guard connected != oldValue else { return }
             ConnectionStatus.shared.refresh()
+            // В мониторинг: сколько сокет прожил и сколько его открывали.
+            // Короткая жизнь и частые обрывы — это и есть «сообщения
+            // приходят с задержкой» (`gasapp-ffi/src/perf.rs`).
+            let elapsed = UInt64(max(0, Date().timeIntervalSince(changedAt) * 1000))
+            perfAppEvent(event: connected ? .socketUp : .socketDown, value: elapsed)
+            changedAt = Date()
             // Сокет оборвался: сервер мог пропасть, а мог и нет —
             // спросить сейчас, а не через полминуты опроса. Так полоса
             // показывает правду через один круг, а не «связь есть» ещё
@@ -39,6 +45,9 @@ final class NotificationSocket {
             if !connected { Inbox.shared.hurry() }
         }
     }
+
+    /// Когда состояние сокета менялось последний раз — для мониторинга.
+    private var changedAt = Date()
     /// Сервер присылает сами конверты (пришла хоть одна пачка).
     private var pushing = false
 
@@ -185,6 +194,9 @@ final class NotificationSocket {
                 // Конверты: сохраняются по порядку прихода — следующее
                 // сообщение сокета ждёт, пока сохранено это.
                 pushing = true
+                // Сервер прислал конверты сам: в мониторинг — что путь
+                // «мгновенной доставки» работает, а не только опрос.
+                perfAppEvent(event: .socketPush, value: 1)
                 await Inbox.shared.receivePushed(text)
             } else if text == "envelope" {
                 Inbox.shared.hurry()

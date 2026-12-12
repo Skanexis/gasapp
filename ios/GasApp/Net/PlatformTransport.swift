@@ -33,14 +33,14 @@ final class PlatformTransport: HttpTransport, @unchecked Sendable {
 
     func execute(
         method: String, path: String, body: String?, binaryBody: Data?,
-        headers: [FfiHeader], anonymous: Bool
+        headers: [FfiHeader], anonymous: Bool, group: UInt32
     ) throws -> FfiHttpResponse {
         // Маршрут — один раз на запрос: и настройка сессии, и её ключ.
         let route = NetworkRoute.current
         // Через мост с TLS (встроенный Tor; напрямую — анонимный запрос,
         // мост прямого подключения) — открытым HTTP до моста: TLS с
         // пиннингом ведёт он, заранее. Иначе — https сборки.
-        guard let (config, base) = route.plan(anonymous: anonymous, server: baseURL),
+        guard let (config, base) = route.plan(anonymous: anonymous, group: group, server: baseURL),
               let url = URL(string: base.absoluteString + path)
         else {
             // Сеть закрыта (Tor выбран, но не готов) — сбой сети для ядра,
@@ -56,7 +56,9 @@ final class PlatformTransport: HttpTransport, @unchecked Sendable {
         }
         // 🔐 Анонимный запрос не переиспользует соединение: соединение —
         // это цепочка Tor, соседние анонимные запросы сервер связал бы.
-        if anonymous {
+        // Запросы одной группы — наоборот, идут вместе: это запросы одного
+        // разговора, которые сервер и так связывает (`HttpRequest::group`).
+        if anonymous, group == 0 {
             request.setValue("close", forHTTPHeaderField: "Connection")
         }
         if let body {
@@ -75,9 +77,18 @@ final class PlatformTransport: HttpTransport, @unchecked Sendable {
         let delegate = TransportDelegate(pins: pins, host: host, limit: limit)
 
         #if canImport(Security)
-        if anonymous {
-            // 🔐 Анонимный запрос — своя сессия и своё соединение (своя
-            // цепочка Tor): с соседними его не связать.
+        if anonymous, group != 0 {
+            // ⚡ Запрос группы — по её соединению: первый в разговоре строит
+            // цепочку, остальные идут по готовой. Пин проверяется делегатом
+            // сессии, данные и пределы — делегатом задачи.
+            let task = Self.groupSession(route: route, group: group, config: config,
+                                         host: host, pins: pins)
+                .dataTask(with: request)
+            task.delegate = delegate
+            task.resume()
+        } else if anonymous {
+            // 🔐 Анонимный запрос без группы — своя сессия и своё соединение
+            // (своя цепочка Tor): с соседними его не связать.
             let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
             defer { session.finishTasksAndInvalidate() }
             session.dataTask(with: request).resume()
@@ -136,6 +147,42 @@ final class PlatformTransport: HttpTransport, @unchecked Sendable {
         defer { sessionLock.unlock() }
         shared?.session.invalidateAndCancel()
         shared = nil
+        for held in groups.values {
+            held.session.invalidateAndCancel()
+        }
+        groups = [:]
+    }
+
+    /// Сколько живёт соединение группы — столько же, сколько её цепочка
+    /// в мосте (`GROUP_MAX_AGE` в `gasapp-tor`).
+    private static let groupLifetime: TimeInterval = 60
+    nonisolated(unsafe) private static var groups:
+        [UInt32: (route: NetworkRoute, session: URLSession, at: Date)] = [:]
+
+    /// ⚡ Сессия группы: анонимные запросы одного разговора идут одним
+    /// соединением, и мост ведёт их одной цепочкой Tor. 🔐 Группа живёт
+    /// минуту — как её цепочка в мосте — и только в своём маршруте:
+    /// сменился маршрут, и прежние соединения шли бы старым путём.
+    private static func groupSession(
+        route: NetworkRoute, group: UInt32, config: URLSessionConfiguration,
+        host: String, pins: PinSet
+    ) -> URLSession {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        let now = Date()
+        for (number, held) in groups
+        where held.route != route || now.timeIntervalSince(held.at) > groupLifetime {
+            held.session.finishTasksAndInvalidate()
+            groups[number] = nil
+        }
+        if let held = groups[group] {
+            return held.session
+        }
+        let session = URLSession(configuration: config,
+                                 delegate: PinningSessionDelegate(pins: pins, host: host),
+                                 delegateQueue: nil)
+        groups[group] = (route, session, now)
+        return session
     }
 
     /// ⚡ Открыть соединение с сервером заранее — напрямую, пока человек

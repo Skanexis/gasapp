@@ -145,18 +145,39 @@ object NetworkProxy {
      * @throws IOException сеть закрыта (см. [current]).
      */
     @Throws(IOException::class)
-    fun route(anonymous: Boolean): Route {
+    fun route(anonymous: Boolean, group: UInt = 0u): Route {
         val snapshot = state
         if (snapshot is State.Direct && anonymous) {
             val direct = DirectFront.current()
             if (direct != null) {
                 return Route(
                     Proxy(Proxy.Type.SOCKS, InetSocketAddress.createUnresolved(LOCALHOST, direct.port.toInt())),
-                    "http://${direct.frontHost}:${direct.frontPort}",
+                    "http://${grouped(direct.frontHost, group)}:${direct.frontPort}",
                 )
             }
         }
-        return Route(current(anonymous), if (snapshot is State.Embedded) EmbeddedTor.frontBase() else null)
+        val front = if (snapshot is State.Embedded) EmbeddedTor.frontBase() else null
+        return Route(current(anonymous), grouped(front, group))
+    }
+
+    /**
+     * Имя моста с номером группы (`g7.api.gasapp.invalid`): анонимные
+     * запросы одного разговора мост ведёт одной цепочкой Tor вместо
+     * постройки на каждый (см. `HttpRequest::group` в ядре).
+     *
+     * 🔐 Номер — только для моста: в запрос он не попадает, и к серверу
+     * приложение обращается по настоящему имени.
+     */
+    private fun grouped(host: String, group: UInt): String =
+        if (group == 0u) host else "g$group.$host"
+
+    /** То же для полного адреса моста; `null` — адрес сборки. */
+    private fun grouped(base: String?, group: UInt): String? {
+        if (base == null || group == 0u) return base
+        val uri = java.net.URI(base)
+        val host = uri.host ?: return base
+        val port = if (uri.port >= 0) ":${uri.port}" else ""
+        return "${uri.scheme}://g$group.$host$port"
     }
 
     /** Идёт ли сеть через встроенный Tor — для индикатора подключения. */

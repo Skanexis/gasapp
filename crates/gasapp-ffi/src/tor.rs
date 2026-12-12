@@ -196,6 +196,18 @@ pub struct FfiTorSettings {
     /// TLS и пиннинг платформы — прежние (см. `Allowlist::via_onion`).
     /// 🔐 Задаётся сборкой приложения, не сервером.
     pub server_onion: Option<String>,
+    /// Onion-адреса сайтов мини-приложений: строки
+    /// `домен=адрес.onion:порт` (например,
+    /// `shop.gasapp.eu=….onion:443`). Пусто — сайты идут через
+    /// выходной узел, как прежде.
+    ///
+    /// ⚡ Свой сайт через onion — четыре узла вместо шести: мини-приложение
+    /// открывается заметно быстрее.
+    ///
+    /// 🔐 Задаётся сборкой, не сервером и не страницей: страница не
+    /// может увести свой домен на чужой onion-сервис, а TLS и проверка
+    /// сертификата остаются на домене.
+    pub site_onions: Vec<String>,
     /// Пины TLS сервера — base64 от SHA-256 SPKI, как в конфиге сборки
     /// (`GASAPP_PINS`). Два и больше — TLS до сервера ведёт мост
     /// (`FfiTorStatus::front_host`), и он открывается заранее, вместе с
@@ -317,6 +329,10 @@ pub fn start_embedded_tor(settings: FfiTorSettings) -> Result<u16, FfiError> {
             .map_err(|_| FfiError::InvalidArgument)?;
     }
 
+    // Onion-адреса сайтов мини-приложений — тоже до запуска: опечатка
+    // в адресе иначе вскрылась бы только пустым экраном магазина.
+    let sites = site_allowlist(&settings.site_onions).ok_or(FfiError::InvalidArgument)?;
+
     // TLS моста — только с полным набором пинов; иначе TLS ведёт платформа.
     let front = front_settings(&settings);
 
@@ -348,6 +364,7 @@ pub fn start_embedded_tor(settings: FfiTorSettings) -> Result<u16, FfiError> {
             cache_dir: PathBuf::from(settings.cache_dir),
             trusted_prefix: settings.trusted_prefix.map(PathBuf::from),
             destinations,
+            sites,
             bridges,
             transports: Vec::new(),
             allow_private_bridges: false,
@@ -444,6 +461,27 @@ pub fn embedded_tor_status() -> FfiTorStatus {
         .unwrap_or(FfiTorStatus::STOPPED)
 }
 
+/// Вход для сайтов с onion-адресами из сборки
+/// ([`FfiTorSettings::site_onions`]); `None` — строка не разобралась.
+///
+/// Формат — `домен=адрес.onion:порт`. Пустые строки
+/// пропускаются: в сборке без настройки поле приходит пустым.
+fn site_allowlist(lines: &[String]) -> Option<Allowlist> {
+    let mut sites = Allowlist::web();
+    for line in lines {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let (host, onion) = line.split_once('=')?;
+        let (onion, port) = onion.trim().rsplit_once(':')?;
+        let port = port.parse::<u16>().ok()?;
+        sites = sites.via_onion(host.trim(), 443, onion, port).ok()?;
+    }
+
+    Some(sites)
+}
+
 /// Настройки TLS моста из пинов сборки; `None` — пинов меньше двух или
 /// хоть один не разобрался: тогда TLS ведёт платформа со своими пинами.
 fn front_settings(settings: &FfiTorSettings) -> Option<FrontSettings> {
@@ -500,6 +538,7 @@ mod tests {
             server_port: port,
             bridges: Vec::new(),
             server_onion: None,
+            site_onions: Vec::new(),
             pins: Vec::new(),
             pins_expire_millis: None,
         }
@@ -588,6 +627,32 @@ mod tests {
             assert!(
                 matches!(start_embedded_tor(bad), Err(FfiError::InvalidArgument)),
                 "принят onion {onion:?}"
+            );
+        }
+    }
+
+    /// ⚡ Onion-адрес сайта разбирается и ведёт домен туда;
+    /// 🔐 опечатка — отказ, а не магазин без Tor или пустой экран.
+    #[test]
+    fn a_site_onion_is_parsed_and_typos_are_refused() {
+        const ONION: &str = "wiek32zh2g2tf2sgjuat6r3s34ihfzqykqrqntmvn62jmsid3ew3vxqd.onion";
+
+        let sites = site_allowlist(&[
+            String::new(),
+            format!("  shop.gasapp.eu = {ONION}:443  "),
+        ])
+        .expect("адреса сайтов");
+        assert!(sites.uses_onion());
+
+        for bad in [
+            "shop.gasapp.eu",
+            "shop.gasapp.eu=notanonion:443",
+            "shop.gasapp.eu=abc.onion:x",
+            "localhost=wiek32zh2g2tf2sgjuat6r3s34ihfzqykqrqntmvn62jmsid3ew3vxqd.onion:443",
+        ] {
+            assert!(
+                site_allowlist(&[bad.to_owned()]).is_none(),
+                "принято {bad:?}"
             );
         }
     }

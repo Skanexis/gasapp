@@ -61,17 +61,34 @@ enum NetworkRoute: Equatable, Sendable {
     /// он запущен: TLS до сервера открыт заранее, запросу — один круг.
     /// 🔐 Адрес моста и прокси до него — из одного снимка: открытый HTTP без
     /// моста не уйдёт. nil — сеть закрыта.
-    func plan(anonymous: Bool, server: URL) -> (config: URLSessionConfiguration, base: URL)? {
+    func plan(
+        anonymous: Bool, group: UInt32, server: URL
+    ) -> (config: URLSessionConfiguration, base: URL)? {
         if anonymous, self == .direct, let direct = Self.directFront {
             guard let config = Self.apply(socks: "127.0.0.1", port: direct.port,
                                           credentials: (direct.username, direct.password),
                                           to: Self.baseConfiguration())
             else { return nil }
             config.timeoutIntervalForRequest = 20
-            return (config, direct.front)
+            return (config, Self.grouped(direct.front, group: group))
         }
         guard let config = configuration(anonymous: anonymous) else { return nil }
-        return (config, frontBase ?? server)
+        // 🔐 Номер группы — только в имени моста: к настоящему серверу
+        // приложение обращается по его имени, и в запрос номер не попадает.
+        guard let front = frontBase else { return (config, server) }
+        return (config, Self.grouped(front, group: group))
+    }
+
+    /// Имя моста с номером группы (`g7.api.gasapp.invalid`): анонимные
+    /// запросы одного разговора мост ведёт одной цепочкой Tor вместо
+    /// постройки на каждый (см. `HttpRequest::group` в ядре).
+    static func grouped(_ base: URL, group: UInt32) -> URL {
+        guard group != 0,
+              var parts = URLComponents(url: base, resolvingAgainstBaseURL: false),
+              let host = parts.host
+        else { return base }
+        parts.host = "g\(group).\(host)"
+        return parts.url ?? base
     }
 
     /// Общая часть настройки сессии.

@@ -307,6 +307,8 @@ workflows:
           )
           onion="$(conf SERVER_ONION)"
           [ -n "$onion" ] && props+=(-PgasappServerOnion="$onion")
+          sites="$(conf SITE_ONIONS)"
+          [ -n "$sites" ] && props+=(-PgasappSiteOnions="$sites")
           evidence="$(conf EVIDENCE_KEY)"
           [ -n "$evidence" ] && props+=(-PgasappEvidenceKey="$evidence")
           cd android

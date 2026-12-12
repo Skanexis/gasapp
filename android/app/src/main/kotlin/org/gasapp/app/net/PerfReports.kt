@@ -6,6 +6,8 @@ import android.os.Handler
 import android.os.Looper
 import org.gasapp.app.BuildConfig
 import org.gasapp.app.core.Core
+import uniffi.gasapp.FfiAppEvent
+import uniffi.gasapp.perfAppEvent
 
 /**
  * Сводки замеров скорости — на сервер мониторинга, пока скорость
@@ -48,11 +50,29 @@ object PerfReports {
      */
     fun sendNow() {
         val messenger = runCatching { Core.messenger() }.getOrNull() ?: return
+        noteMemory()
+        val now = System.currentTimeMillis()
         Thread {
-            runCatching { messenger.sendPerfReport(BuildConfig.VERSION_NAME) }
+            runCatching { messenger.sendPerfReport(BuildConfig.VERSION_NAME, now) }
         }.apply {
             isDaemon = true
             name = "gasapp-perf"
         }.start()
+    }
+
+    /**
+     * Сколько памяти приложению ещё можно занять, МБ.
+     *
+     * 🔴 Этим отличается убийство за память от зависшего главного потока:
+     * снаружи и то и другое — «приложение крашится».
+     */
+    private fun noteMemory() {
+        val runtime = Runtime.getRuntime()
+        val used = (runtime.totalMemory() - runtime.freeMemory()) / (1024 * 1024)
+        val left = (runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())) / (1024 * 1024)
+        runCatching {
+            perfAppEvent(FfiAppEvent.MEMORY_USED, used.coerceAtLeast(0L).toULong())
+            perfAppEvent(FfiAppEvent.MEMORY_LEFT, left.coerceAtLeast(0L).toULong())
+        }
     }
 }

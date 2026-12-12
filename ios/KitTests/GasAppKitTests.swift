@@ -9,7 +9,7 @@ final class OfflineTransport: HttpTransport, @unchecked Sendable {
     private(set) var calls: [String] = []
 
     func execute(method: String, path: String, body: String?, binaryBody: Data?,
-                 headers: [FfiHeader], anonymous: Bool) throws -> FfiHttpResponse {
+                 headers: [FfiHeader], anonymous: Bool, group: UInt32) throws -> FfiHttpResponse {
         calls.append("\(method) \(path)")
         throw FfiTransportError.Network
     }
@@ -22,7 +22,7 @@ final class StatusTransport: HttpTransport, @unchecked Sendable {
     init(status: UInt16) { self.status = status }
 
     func execute(method: String, path: String, body: String?, binaryBody: Data?,
-                 headers: [FfiHeader], anonymous: Bool) throws -> FfiHttpResponse {
+                 headers: [FfiHeader], anonymous: Bool, group: UInt32) throws -> FfiHttpResponse {
         FfiHttpResponse(status: status, body: "{}", binaryBody: Data())
     }
 }

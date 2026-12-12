@@ -31,10 +31,13 @@ DEVELOPMENT_TEAM =
 
 // Свои значения — в Local.xcconfig рядом (в git не попадает).
 // Версия, которую видит человек (tools/release.conf).
-MARKETING_VERSION = 1.3.4
+MARKETING_VERSION = 1.3.5
 
 // 🔐 Открытый ключ улик к жалобам (tools/release.conf, EVIDENCE_KEY):
 // ядро запечатывает улики только под него. Пусто — первый ключ от узла.
 GASAPP_EVIDENCE_KEY = 4c7882e05e6d69a456812dddec09abf3d4ee5f59ce6f34d532355093974e3c14
+
+// Версия, которую видит человек (tools/release.conf).
+GASAPP_SITE_ONIONS =
 
 #include? "Local.xcconfig"

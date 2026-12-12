@@ -152,6 +152,12 @@ object EmbeddedTor {
                     serverPort = serverPort.toUShort(),
                     bridges = effective,
                     serverOnion = BuildConfig.GASAPP_SERVER_ONION.ifBlank { null },
+                    // Onion-адреса сайтов мини-приложений (SITE_ONIONS
+                    // в tools/release.conf): магазин открывается без выходного узла.
+                    siteOnions = BuildConfig.GASAPP_SITE_ONIONS
+                        .split(',')
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() },
                     // TLS до сервера с этими пинами ведёт мост и открывает его
                     // заранее (`frontBase`): отправка — круг через Tor вместо двух.
                     pins = pins.pins,

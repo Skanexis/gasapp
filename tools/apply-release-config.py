@@ -59,6 +59,9 @@ def validate(c: dict[str, str]) -> list[str]:
     onion = c.get("SERVER_ONION", "")
     if onion and not re.fullmatch(r"[a-z2-7]{56}\.onion:\d{1,5}", onion):
         problems.append("SERVER_ONION: «56 знаков.onion:443»")
+    for site in [part.strip() for part in c.get("SITE_ONIONS", "").split(",") if part.strip()]:
+        if not re.fullmatch(r"[a-z0-9.-]+=[a-z2-7]{56}\.onion:\d{1,5}", site):
+            problems.append(f"SITE_ONIONS: нужно «домен=56 знаков.onion:443», а не {site!r}")
     evidence = c.get("EVIDENCE_KEY", "")
     if evidence and not re.fullmatch(r"[0-9a-f]{64}", evidence):
         problems.append("EVIDENCE_KEY: 64 знака hex в нижнем регистре (gasapp-server-admin evidence-public-key)")
@@ -101,6 +104,7 @@ def render_ios(text: str, c: dict[str, str]) -> str:
     settings = {
         "GASAPP_SERVER_URL": c["SERVER_URL"],
         "GASAPP_SERVER_ONION": c.get("SERVER_ONION", ""),
+        "GASAPP_SITE_ONIONS": c.get("SITE_ONIONS", ""),
         "GASAPP_DOCS_URL": c["DOCS_URL"],
         "GASAPP_PINS": f'{c["PIN_PRIMARY"]},{c["PIN_BACKUP"]}',
         "GASAPP_PIN_EXPIRATION": c["PIN_EXPIRATION"],
