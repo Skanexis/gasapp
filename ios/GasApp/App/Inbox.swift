@@ -18,6 +18,27 @@ final class Inbox {
 
     /// Растёт при каждом новом приёме: экраны перечитывают данные.
     private(set) var revision = 0
+
+    /// ⚡ Когда конверт пришёл по сокету, а на экран ещё не вышел;
+    /// `nil` — ждать нечего. Экран переписки берёт отметку после
+    /// перерисовки и сообщает в мониторинг, сколько прошло.
+    @ObservationIgnored private var arrivedAt: UInt64?
+
+    /// Конверт пришёл по сокету (`NotificationSocket`).
+    ///
+    /// Первый приход из череды и выигрывает: замер должен показать
+    /// ожидание человека, а не последнего конверта в пачке.
+    func noteArrival() {
+        if arrivedAt == nil { arrivedAt = perfMark() }
+    }
+
+    /// Забирает отметку: один приход — один замер.
+    func takeArrival() -> UInt64? {
+        defer { arrivedAt = nil }
+
+        return arrivedAt
+    }
+
     /// Последняя ошибка приёма; `nil` — сервер отвечает.
     /// Пишется через [`Inbox.setLastError`].
     private(set) var lastError: String?

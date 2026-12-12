@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+import Dispatch
 import Foundation
 import os
 
@@ -65,4 +66,22 @@ final class PerfReports {
         perfAppEvent(event: .memoryLeft, value: UInt64(left / (1024 * 1024)))
         #endif
     }
+}
+
+/// ⚡ Отметка часов для замера длительности.
+///
+/// Не `Date()`: настенные часы сдвигает синхронизация времени и смена
+/// поясов, и тогда замер вышел бы отрицательным или огромным.
+/// `uptimeNanoseconds` только растёт, как `SystemClock.elapsedRealtime()`
+/// на Android.
+func perfMark() -> UInt64 {
+    DispatchTime.now().uptimeNanoseconds
+}
+
+/// Сколько миллисекунд прошло с отметки [`perfMark`].
+func elapsedMillis(since mark: UInt64) -> UInt64 {
+    let now = DispatchTime.now().uptimeNanoseconds
+    guard now > mark else { return 0 }
+
+    return (now - mark) / 1_000_000
 }

@@ -100,8 +100,21 @@ pub enum FfiAppEvent {
     MemoryUsed,
     /// Сколько памяти остаётся до предела системы; значение — мегабайты.
     MemoryLeft,
-    /// Экран ждал ядро; значение — сколько, мс.
-    ScreenWaited,
+    /// Переписка открылась; значение — сколько прошло от касания
+    /// до сообщений на экране, мс.
+    ChatOpened,
+    /// Список чатов показан; значение — сколько прошло от
+    /// появления экрана до списка на нём, мс.
+    ChatsOpened,
+    /// Принятое сообщение показано; значение — сколько прошло
+    /// от прихода конверта до его текста на экране, мс. Это то самое
+    /// «моментально или нет», что видит человек: сеть, расшифровка
+    /// и перерисовка вместе.
+    MessageShown,
+    /// Вход по PIN; значение — сколько заняло открытие хранилища
+    /// (растяжка ключа и база), мс. Растяжка медленна нарочно —
+    /// замер показывает, когда к ней прибавилось что-то ещё.
+    Unlocked,
 }
 
 impl FfiAppEvent {
@@ -115,7 +128,10 @@ impl FfiAppEvent {
             Self::SocketPush => "app socket pushed (count)",
             Self::MemoryUsed => "app memory used (mb)",
             Self::MemoryLeft => "app memory left (mb)",
-            Self::ScreenWaited => "app screen waited (ms)",
+            Self::ChatOpened => "app chat opened (ms)",
+            Self::ChatsOpened => "app chats opened (ms)",
+            Self::MessageShown => "app message shown after (ms)",
+            Self::Unlocked => "app unlocked in (ms)",
         }
     }
 }

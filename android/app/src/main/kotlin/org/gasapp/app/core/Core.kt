@@ -8,12 +8,14 @@ import org.gasapp.app.BuildConfig
 import org.gasapp.app.net.EmbeddedTor
 import org.gasapp.app.net.NetworkProxy
 import org.gasapp.app.net.PlatformTransport
+import uniffi.gasapp.FfiAppEvent
 import uniffi.gasapp.FfiProxy
 import uniffi.gasapp.deriveStorageKey
 import uniffi.gasapp.deriveStorageKeyBound
 import uniffi.gasapp.deriveStorageKeyTee
 import uniffi.gasapp.generateStorageSalt
 import uniffi.gasapp.Messenger
+import uniffi.gasapp.perfAppEvent
 
 /**
  * Единая точка доступа к ядру.
@@ -233,6 +235,21 @@ object Core {
      */
     @Synchronized
     fun unlock(context: Context, pin: ByteArray): Messenger {
+        // ⚡ Сколько занял вход — в сводку мониторинга. Растяжка
+        // ключа медленна нарочно, но по замеру видно, когда к ней
+        // прибавилось что-то ещё (миграции, старые схемы ключа,
+        // биометрия): неудавшиеся попытки не считаются.
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        val opened = unlockNow(context, pin)
+        perfAppEvent(
+            FfiAppEvent.UNLOCKED,
+            (android.os.SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0L).toULong(),
+        )
+
+        return opened
+    }
+
+    private fun unlockNow(context: Context, pin: ByteArray): Messenger {
         // 🔐 Открытый мессенджер не возвращается как есть: вход — это
         // проверка PIN, и проверяет её только открытие базы этим PIN.
         // Прежде здесь стояло `messenger?.let { return it }`, и любой

@@ -197,6 +197,9 @@ final class NotificationSocket {
                 // Сервер прислал конверты сам: в мониторинг — что путь
                 // «мгновенной доставки» работает, а не только опрос.
                 perfAppEvent(event: .socketPush, value: 1)
+                // ⚡ Отсюда считается «моментальность», как её видит человек:
+                // конверт у нас — сколько осталось до текста на экране.
+                Inbox.shared.noteArrival()
                 await Inbox.shared.receivePushed(text)
             } else if text == "envelope" {
                 Inbox.shared.hurry()

@@ -98,6 +98,19 @@ final class CoreStore: @unchecked Sendable {
     /// Открытая база не возвращается как есть: вход — это проверка PIN,
     /// и проверяет её только открытие базы этим PIN.
     func unlock(pin: [UInt8]) throws -> Messenger {
+        // ⚡ Сколько занял вход — в сводку мониторинга. Растяжка ключа
+        // медленна нарочно, но по замеру видно, когда к ней прибавилось
+        // что-то ещё (миграции, старые схемы ключа, проверочное значение
+        // хранилища файлов): неудавшиеся попытки не считаются.
+        let startedAt = perfMark()
+        let opened = try unlockNow(pin: pin)
+        perfAppEvent(event: .unlocked, value: elapsedMillis(since: startedAt))
+
+        return opened
+    }
+
+    /// Сам вход: растяжка PIN, ключ Enclave, открытие базы.
+    private func unlockNow(pin: [UInt8]) throws -> Messenger {
         // Под блокировкой — только быстрое: соль. Растяжка PIN (Argon2,
         // 256 МиБ, секунды) — без неё: прежде блокировку держала и она, и
         // любой экран, спросивший хранилище (`current()`, приём каждые

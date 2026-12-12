@@ -486,6 +486,10 @@ struct ChatScreen: View {
             Button(L10n.t("Отмена", "Cancel", "Annulla"), role: .cancel) { editing = nil }
         }
         .task {
+            // ⚡ Сколько человек ждёт переписку после касания — в мониторинг:
+            // до 1.3.5 сводка знала сеть и замок ядра, а ждание интерфейса
+            // не измерялось нигде.
+            let openedAt = perfMark()
             if resolvedChatId.isEmpty { resolvedChatId = chatId }
             // Открыли чат — скорее всего, будут писать: discovery заранее.
             // Вне замка ядра и своей цепочкой Tor — приёму не мешает.
@@ -494,6 +498,7 @@ struct ChatScreen: View {
             // Длинный чат без прошлого вида — сперва последние сообщения
             // (их хватает на экран), затем вся загружаемая переписка.
             if messages.isEmpty { await refresh(limit: 60) }
+            perfAppEvent(event: .chatOpened, value: elapsedMillis(since: openedAt))
             await refresh()
             await loadTimer()
             await inbox.receiveOnce()
@@ -505,7 +510,14 @@ struct ChatScreen: View {
         // показом нового — и перед списком чатов (база одна).
         .onChange(of: inbox.revision) { _, _ in
             // Срок меняет и собеседник: его сообщение о таймере приходит, как обычное.
-            refreshes.run { await refresh(tail: true); await loadTimer() }
+            refreshes.run {
+                await refresh(tail: true)
+                // ⚡ Конверт пришёл по сокету и теперь на экране — сколько это заняло.
+                if let arrived = inbox.takeArrival() {
+                    perfAppEvent(event: .messageShown, value: elapsedMillis(since: arrived))
+                }
+                await loadTimer()
+            }
             // Пришло сообщение — скорее всего, сейчас ответят: discovery и
             // потоки к серверу — заранее (не чаще раза в 12 с).
             prefetch(force: false)

@@ -34,7 +34,9 @@ import org.gasapp.app.ui.ChatListAdapter
 import org.gasapp.app.ui.ChatSummary
 import org.gasapp.app.ui.EmptyState
 import org.gasapp.app.ui.RowDivider
+import uniffi.gasapp.FfiAppEvent
 import uniffi.gasapp.FfiChatRequest
+import uniffi.gasapp.perfAppEvent
 
 /**
  * Экран списка чатов — главный экран приложения.
@@ -350,6 +352,9 @@ class ChatListActivity : AppCompatActivity() {
     /** Перечитывание списка, когда исчезает ближайшее сообщение. */
     private val expiryWatch = org.gasapp.app.ui.ExpiryWatch { showLocal() }
 
+    /** Когда экран начали открывать; `0` — первый показ уже замерен. */
+    private var openedAt = android.os.SystemClock.elapsedRealtime()
+
     /** Идёт чтение списка ([showLocal]). */
     private var showing = false
 
@@ -588,6 +593,13 @@ class ChatListActivity : AppCompatActivity() {
         paintFilter()
         val shown = if (onlyUnread) chats.filter { it.unread > 0 || it.request } else chats
         adapter.submit(shown)
+        // ⚡ Сколько ждал список — в сводку мониторинга: без замера
+        // о скорости интерфейса оставалось только гадать.
+        if (openedAt != 0L) {
+            val waited = android.os.SystemClock.elapsedRealtime() - openedAt
+            openedAt = 0L
+            perfAppEvent(FfiAppEvent.CHATS_OPENED, waited.coerceAtLeast(0L).toULong())
+        }
 
         val hasChats = chats.isNotEmpty()
         list.visibility = if (hasChats) View.VISIBLE else View.GONE

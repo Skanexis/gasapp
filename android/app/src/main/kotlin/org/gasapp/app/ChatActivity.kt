@@ -47,12 +47,14 @@ import org.gasapp.app.ui.MessageButton
 import org.gasapp.app.ui.MessageItem
 import org.gasapp.app.ui.initialsOf
 import org.gasapp.app.ui.paintAvatar
+import uniffi.gasapp.FfiAppEvent
 import uniffi.gasapp.FfiAttachmentFile
 import uniffi.gasapp.FfiChatRequest
 import uniffi.gasapp.FfiException
 import uniffi.gasapp.FfiAttachmentKind
 import uniffi.gasapp.FfiDeliveryStatus
 import uniffi.gasapp.FfiMessage
+import uniffi.gasapp.perfAppEvent
 
 /**
  * Экран переписки.
@@ -183,6 +185,11 @@ class ChatActivity : AppCompatActivity() {
      */
     private val onEnvelope: (Boolean) -> Unit = { fresh ->
         if (fresh) {
+            // ⚡ Отсюда считается «моментальность», как её видит человек: конверт
+            // уже пришёл по сокету и лежит в базе — сколько осталось до
+            // текста на экране (`noteShown`). Запросный путь (`fresh = false`)
+            // не считается: там круг через Tor виден в своих этапах.
+            if (arrivedAt == 0L) arrivedAt = android.os.SystemClock.elapsedRealtime()
             buttonCache.clear()
             reload()
             resolvePeerUsername()
@@ -193,6 +200,18 @@ class ChatActivity : AppCompatActivity() {
             fetchIncoming(notified = true)
         }
     }
+
+    /**
+     * Когда экран начали открывать; `0` — первый показ уже замерен.
+     *
+     * ⚡ Без замера о скорости интерфейса можно только гадать:
+     * сводка показывала сеть и замок ядра, а то, сколько человек
+     * ждёт переписку после касания, не измерялось нигде.
+     */
+    private var openedAt = android.os.SystemClock.elapsedRealtime()
+
+    /** Когда пришёл конверт, ещё не показанный; `0` — ждать нечего. */
+    private var arrivedAt = 0L
 
     /** Идёт ли чтение переписки; второе одновременно не запускается. */
     private var reloading = false
@@ -1457,6 +1476,7 @@ class ChatActivity : AppCompatActivity() {
         val withUploads = if (uploading.isEmpty()) messages else messages + uploading
         adapter.submit(withUploads)
         shownMessages = withUploads
+        noteShown()
         lifecycleScope.launch {
             pinnedId = withContext(Dispatchers.IO) {
                 runCatching { Core.messenger().pinnedMessage(chatId) }.getOrNull()
@@ -1468,6 +1488,23 @@ class ChatActivity : AppCompatActivity() {
         // был внизу: читающего старое не сдёргивает.
         if (messages.isNotEmpty() && (first || atEnd)) {
             messageList.scrollToPosition(messages.size - 1)
+        }
+    }
+
+    /**
+     * ⚡ Сколько ждал человек — в сводку мониторинга: открытие
+     * переписки и путь от прихода конверта до текста на экране.
+     * Зовётся ровно там, где список уже получил сообщения.
+     */
+    private fun noteShown() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (openedAt != 0L) {
+            perfAppEvent(FfiAppEvent.CHAT_OPENED, (now - openedAt).coerceAtLeast(0L).toULong())
+            openedAt = 0L
+        }
+        if (arrivedAt != 0L) {
+            perfAppEvent(FfiAppEvent.MESSAGE_SHOWN, (now - arrivedAt).coerceAtLeast(0L).toULong())
+            arrivedAt = 0L
         }
     }
 

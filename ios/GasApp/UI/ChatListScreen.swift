@@ -159,7 +159,14 @@ struct ChatListScreen: View {
             }
             .gasScreen()
         }
-        .task { inbox.start(); await reload() }
+        .task {
+            inbox.start()
+            // ⚡ Сколько ждался список — в мониторинг (без замера о скорости
+            // интерфейса можно только гадать).
+            let openedAt = perfMark()
+            await reload()
+            perfAppEvent(event: .chatsOpened, value: elapsedMillis(since: openedAt))
+        }
         // Исчезло последнее сообщение чата — превью сменится сразу, а не
         // при следующем входящем.
         .task(id: nextExpiry) {
