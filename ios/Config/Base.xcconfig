@@ -38,6 +38,6 @@ MARKETING_VERSION = 1.3.6
 GASAPP_EVIDENCE_KEY = 4c7882e05e6d69a456812dddec09abf3d4ee5f59ce6f34d532355093974e3c14
 
 // Версия, которую видит человек (tools/release.conf).
-GASAPP_SITE_ONIONS =
+GASAPP_SITE_ONIONS = shop.gasapp.eu=aubwp4bhc7cydwxxcuq2hof5uaxdv73k3724n5ul7twgxk62hzhm5qyd.onion:443
 
 #include? "Local.xcconfig"
