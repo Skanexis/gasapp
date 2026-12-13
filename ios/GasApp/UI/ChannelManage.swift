@@ -615,13 +615,19 @@ struct ContactPickerSheet: View {
     var body: some View {
         List {
             if loaded && shown.isEmpty {
-                Text(contacts.isEmpty
-                     ? L10n.t("Контактов пока нет. Добавьте человека по ссылке или QR.",
-                              "No contacts yet. Add someone by link or QR.",
-                              "Ancora nessun contatto. Aggiungi qualcuno tramite link o QR.")
-                     : L10n.t("Никого не нашлось", "No one found", "Nessuno trovato"))
-                    .font(GasFont.text(15)).foregroundStyle(GasAppColor.textTertiary)
-                    .listRowBackground(GasAppColor.bgCard)
+                Group {
+                    if contacts.isEmpty {
+                        QuietEmpty(icon: "person.2",
+                                   title: L10n.t("Контактов пока нет", "No contacts yet", "Ancora nessun contatto"),
+                                   text: L10n.t("Добавьте человека по ссылке или QR.", "Add someone by link or QR.",
+                                                "Aggiungi qualcuno tramite link o QR."))
+                    } else {
+                        QuietEmpty(icon: "magnifyingglass",
+                                   title: L10n.t("Никого не нашлось", "No one found", "Nessuno trovato"))
+                    }
+                }
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
             }
             ForEach(shown, id: \.accountId) { contact in
                 let name = contact.username ?? ""
@@ -649,6 +655,11 @@ struct ContactPickerSheet: View {
         .searchable(text: $query, prompt: L10n.t("Имя", "Name", "Nome"))
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+        // Панель с фоном: без него список уезжал под заголовок и текст
+        // наезжал на текст (как в профиле собеседника, видео 2026-12-13).
+        .toolbarBackground(GasAppColor.bgBase, for: .navigationBar)
+        .toolbarColorScheme(.dark, for: .navigationBar)
+        .presentationBackground(GasAppColor.bgBase)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button(L10n.t("Отмена", "Cancel", "Annulla")) { dismiss() }

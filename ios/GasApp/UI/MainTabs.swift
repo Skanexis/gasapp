@@ -57,6 +57,8 @@ struct MainTabs: View {
         .toolbarBackground(GasAppColor.bgRaised, for: .tabBar)
         .toolbarBackground(.visible, for: .tabBar)
         .toolbarColorScheme(.dark, for: .tabBar)
+        // Смена вкладки — лёгким щелчком, как в системных приложениях.
+        .sensoryFeedback(.selection, trigger: tab)
         .task(id: tab) { await countUnread() }
         // Пришло новое или чат прочитан — значок сразу, без смены вкладки.
         .onChange(of: inbox.revision) { _, _ in counts.run { await countUnread() } }

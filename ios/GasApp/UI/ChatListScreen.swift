@@ -82,11 +82,14 @@ struct ChatListScreen: View {
                         .listRowSeparator(.hidden)
                 }
                 if onlyUnread && shown.isEmpty && !rows.isEmpty {
-                    Text(L10n.t("Всё прочитано", "All caught up", "Tutto letto"))
-                        .font(GasFont.text(15)).foregroundStyle(GasAppColor.textTertiary)
-                        .frame(maxWidth: .infinity).padding(.vertical, 40)
+                    QuietEmpty(icon: "checkmark.circle.fill",
+                               title: L10n.t("Всё прочитано", "All caught up", "Tutto letto"),
+                               text: L10n.t("Новые сообщения появятся здесь.", "New messages will show up here.",
+                                            "I nuovi messaggi compariranno qui."),
+                               tint: GasAppColor.accent)
                         .listRowBackground(GasAppColor.bgBase)
                         .listRowSeparator(.hidden)
+                        .transition(.opacity)
                 }
                 ForEach(shown) { row in
                     // Строка без системной стрелки справа: ссылка — под ней,

@@ -135,6 +135,9 @@ struct ChatScreen: View {
     /// читаемое место не уезжает.
     @State private var atBottom = true
     @State private var unseen = 0
+    /// Сверху подгрузилось старое, а человек внизу — вернуть к последнему
+    /// (iOS 17: якоря прокрутки при смене размера там нет).
+    @State private var bottomPin = 0
     /// Подсветка сообщения, к которому перешли по цитате или закрепу.
     @State private var flashed: String?
     @State private var photo: PhotosPickerItem?
@@ -162,6 +165,7 @@ struct ChatScreen: View {
     var body: some View {
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
+              GeometryReader { viewport in
                 ScrollView {
                     LazyVStack(spacing: 0) {
                         ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
@@ -172,11 +176,15 @@ struct ChatScreen: View {
                             }
                             let joinsPrevious = index > 0 && Self.grouped(messages[index - 1], message)
                             let joinsNext = index + 1 < messages.count && Self.grouped(message, messages[index + 1])
+                            // Подряд несколько неотправленных — подпись
+                            // «нажмите, чтобы повторить» одна, под последним.
+                            let failedNext = index + 1 < messages.count && Self.failedOwn(messages[index + 1])
                             MessageBubble(message: message,
                                           quote: message.replyTo.flatMap { id in messages.first { $0.id == id } },
                                           peerName: title,
                                           joinsPrevious: joinsPrevious,
                                           joinsNext: joinsNext,
+                                          showsFailedNote: !failedNext,
                                           onReaction: { react(message, $0) },
                                           onQuote: { if let id = message.replyTo { jump(to: id) } })
                                 .id(message.id)
@@ -223,11 +231,19 @@ struct ChatScreen: View {
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
+                    // Короткая переписка стоит у поля ввода, как в любом
+                    // мессенджере, — рамкой высотой с экран, а не смещением
+                    // прокрутки. Прежде одно сообщение «плавало»: прокрутка
+                    // к низу уводила его под поле ввода и возвращала
+                    // (видео владельца 2026-12-13).
+                    .frame(minHeight: viewport.size.height, alignment: .bottom)
                 }
-                // Переписка открывается на последнем сообщении, а не сверху.
-                .defaultScrollAnchor(.bottom)
+                // Переписка открывается на последнем сообщении, а не сверху,
+                // и не прыгает, когда подгружается старое (`ChatScrollAnchor`).
+                .modifier(ChatScrollAnchor(atBottom: atBottom))
                 .scrollDismissesKeyboard(.interactively)
                 .overlay(alignment: .bottomTrailing) {
+                  ZStack {
                     if !atBottom && !messages.isEmpty {
                         Button {
                             unseen = 0
@@ -254,8 +270,15 @@ struct ChatScreen: View {
                         .transition(.scale(scale: 0.6).combined(with: .opacity))
                         .accessibilityLabel(L10n.t("К последним сообщениям", "Jump to latest", "Vai agli ultimi"))
                     }
+                  }
+                  // Анимация — только у кнопки. Прежде она висела на всей
+                  // ленте: «внизу / не внизу» меняется от самой прокрутки, и
+                  // лента анимировала собственный сдвиг — по кругу.
+                  .animation(.snappy(duration: 0.2), value: atBottom)
                 }
-                .animation(.snappy(duration: 0.2), value: atBottom)
+                .onChange(of: bottomPin) { _, _ in
+                    proxy.scrollTo(Self.bottomId, anchor: .bottom)
+                }
                 .onChange(of: scrollTarget) { _, target in
                     guard let target else { return }
                     withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(target, anchor: .center) }
@@ -283,6 +306,7 @@ struct ChatScreen: View {
                         unseen += 1
                     }
                 }
+              }
             }
 
             if let toast {
@@ -360,6 +384,8 @@ struct ChatScreen: View {
                             Text(title).font(GasFont.text(16, .bold)).foregroundStyle(GasAppColor.textPrimary)
                             HStack(spacing: 6) {
                                 Text(verificationLabel.0).font(GasFont.text(11, .semibold)).foregroundStyle(verificationLabel.1)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
                                 // Срок исчезающих — рядом, чтобы он был виден
                                 // всё время, пока пишешь, а не только в меню.
                                 if let seconds = timer?.seconds, seconds > 0 {
@@ -654,6 +680,11 @@ struct ChatScreen: View {
 
     /// Два сообщения подряд — одна «пачка»: тот же человек, тот же день,
     /// не дальше трёх минут, без кнопок бота между ними.
+    /// Своё и не отправлено.
+    static func failedOwn(_ message: MessageRow) -> Bool {
+        message.outgoing && message.status == .failed
+    }
+
     static func grouped(_ first: MessageRow, _ second: MessageRow) -> Bool {
         first.outgoing == second.outgoing && !second.startsDay && first.buttons.isEmpty
             && first.reactions.isEmpty
@@ -1116,13 +1147,21 @@ struct ChatScreen: View {
             rows.append(failed)
         }
         if messages != rows {
-            // Новое сообщение въезжает снизу, смена статуса — пружинкой;
-            // первая загрузка — без анимации (экран просто открылся).
-            if messages.isEmpty {
-                messages = rows
-            } else {
+            // Анимацией — только новое внизу: оно въезжает. Остальное
+            // (галочки, правки, подгрузка старого сверху) — без неё:
+            // анимированная перестройка всей ленты сдвигала прокрутку, и
+            // сообщения прыгали. Галочки анимирует сам пузырь.
+            let appended = !messages.isEmpty && rows.count > messages.count
+                && rows.last?.id != messages.last?.id
+                && rows.contains { $0.id == messages.last?.id }
+            let prepended = !messages.isEmpty && rows.first?.id != messages.first?.id
+                && rows.last?.id == messages.last?.id
+            if appended {
                 withAnimation(.snappy(duration: 0.28)) { messages = rows }
+            } else {
+                messages = rows
             }
+            if prepended && atBottom { bottomPin &+= 1 }
         }
         // Контакта нет или он не прочитался — ключ не подтверждён:
         // отправку это не откроет, её всё равно решает ядро.
@@ -1678,13 +1717,19 @@ struct ChatScreen: View {
             .background(GasAppColor.bgBase.ignoresSafeArea())
             .navigationTitle(L10n.t("Профиль", "Profile", "Profilo"))
             .navigationBarTitleDisplayMode(.inline)
+            // Панель заголовка — с фоном: прежде она была прозрачной, и
+            // «@имя» при прокрутке наезжало на «Профиль» (видео 2026-12-13).
+            .toolbarBackground(GasAppColor.bgBase, for: .navigationBar)
+            .toolbarColorScheme(.dark, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button(L10n.t("Готово", "Done", "Fatto")) { showProfile = false }
+                        .fontWeight(.semibold)
                 }
             }
         }
         .presentationDetents([.medium, .large])
+        .presentationBackground(GasAppColor.bgBase)
     }
 
     private func toggleBlock() {
@@ -1760,6 +1805,10 @@ struct MessageBubble: View {
     /// углы со стороны говорящего мельче, хвостик только у последнего.
     var joinsPrevious = false
     var joinsNext = false
+    /// Подпись «не отправлено · нажмите» под пузырём. Несколько
+    /// неотправленных подряд — подпись только у последнего, у остальных —
+    /// значок повтора: прежде красная строка стояла под каждым.
+    var showsFailedNote = true
     /// Нажали на реакцию под сообщением.
     var onReaction: (String) -> Void = { _ in }
     /// Нажали на цитату — перейти к исходному.
@@ -1779,11 +1828,24 @@ struct MessageBubble: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
+        HStack(alignment: .bottom, spacing: 0) {
             if message.outgoing { Spacer(minLength: 52) }
+            if message.status == .failed {
+                // Значок повтора — у края пузыря, как в iMessage: видно,
+                // какое именно не ушло, без строки текста под каждым.
+                Image(systemName: "exclamationmark.arrow.circlepath")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(GasAppColor.error)
+                    .frame(width: 28, height: 28)
+                    .padding(.trailing, 4)
+                    .padding(.bottom, showsFailedNote ? 18 : 0)
+                    .transition(.scale(scale: 0.5).combined(with: .opacity))
+                    .accessibilityHidden(true)
+            }
             bubble
             if !message.outgoing { Spacer(minLength: 52) }
         }
+        .animation(.snappy(duration: 0.22), value: message.status == .failed)
     }
 
     private var bubble: some View {
@@ -1822,14 +1884,14 @@ struct MessageBubble: View {
         // Пузырь — не шире 340 точек; на узком экране его держит отступ 52.
         .frame(maxWidth: Self.maxWidth, alignment: message.outgoing ? .trailing : .leading)
         .overlay(alignment: .bottomTrailing) {
-            if message.status == .failed {
+            if message.status == .failed && showsFailedNote {
                 Text(L10n.t("Не отправлено · нажмите, чтобы повторить", "Not sent · tap to retry", "Non inviato · tocca per riprovare"))
                     .font(GasFont.text(11, .semibold)).foregroundStyle(GasAppColor.error)
                     .fixedSize()
                     .offset(y: 18)
             }
         }
-        .padding(.bottom, message.status == .failed ? 18 : 0)
+        .padding(.bottom, message.status == .failed && showsFailedNote ? 18 : 0)
         // Реакции — плашкой под краем пузыря, как в Telegram.
         .overlay(alignment: message.outgoing ? .bottomLeading : .bottomTrailing) {
             if !message.reactions.isEmpty {
@@ -1974,6 +2036,8 @@ struct ChatComposer: View {
     @State private var pickingPhoto = false
 
     @State private var recorder = VoiceRecorder.shared
+    /// Поле в фокусе — золотая кромка (DESIGN.md, «Inputs»).
+    @FocusState private var typing: Bool
     /// Палец уехал влево — отпустить значит отменить.
     @State private var cancelArmed = false
     @State private var micDenied = false
@@ -1997,8 +2061,10 @@ struct ChatComposer: View {
                 micButton
             }
         }
-        .padding(.horizontal, 10).padding(.vertical, 8)
-        .background(GasAppColor.bgRaised)
+        .padding(.horizontal, 8).padding(.vertical, 8)
+        // Панель — до самого края экрана: прежде под ней, у полоски «домой»,
+        // просвечивало небо, и поле висело в воздухе.
+        .background(GasAppColor.bgRaised.ignoresSafeArea(edges: .bottom))
         .onChange(of: draft) { _, new in
             if !new.isEmpty { onTyping() }
         }
@@ -2031,12 +2097,14 @@ struct ChatComposer: View {
                 Label(L10n.t("Файл", "File", "File"), systemImage: "doc.fill")
             }
         } label: {
+            // Цель нажатия — 40 точек, как у кнопки справа (прежде 30).
             if sendingPhoto {
-                ProgressView().tint(GasAppColor.accent).frame(width: 30, height: 30)
+                ProgressView().tint(GasAppColor.accent).frame(width: 40, height: 40)
             } else {
-                Image(systemName: "paperclip").font(.system(size: 22, weight: .semibold))
+                Image(systemName: "paperclip").font(.system(size: 21, weight: .semibold))
                     .foregroundStyle(GasAppColor.accent)
-                    .frame(width: 30, height: 30)
+                    .frame(width: 40, height: 40)
+                    .contentShape(Circle())
             }
         }
         .disabled(sendingPhoto)
@@ -2045,14 +2113,21 @@ struct ChatComposer: View {
         .onChange(of: photo) { _, item in
             if let item { onPhoto(item) }
         }
-        TextField(L10n.t("Сообщение", "Message", "Messaggio"), text: $draft, axis: .vertical)
+        TextField(L10n.t("Сообщение", "Message", "Messaggio"), text: $draft,
+                  prompt: Text(L10n.t("Сообщение", "Message", "Messaggio")).foregroundStyle(GasAppColor.textTertiary),
+                  axis: .vertical)
+            .focused($typing)
             .font(GasFont.text(16))
+            .tint(GasAppColor.accent)
             .lineLimit(1...6)
             .padding(.horizontal, 14).padding(.vertical, 10)
-            .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(GasAppColor.bgCard))
-            .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .stroke(canSend ? GasAppColor.accent.opacity(0.4) : GasAppColor.line, lineWidth: 1))
+            .frame(minHeight: 40)
+            .background(RoundedRectangle(cornerRadius: GasRadius.composer, style: .continuous).fill(GasAppColor.bgCard))
+            .overlay(RoundedRectangle(cornerRadius: GasRadius.composer, style: .continuous)
+                .strokeBorder(typing ? GasAppColor.accent.opacity(0.45) : GasAppColor.line.opacity(0.8),
+                              lineWidth: typing ? 1.5 : 1))
             .foregroundStyle(GasAppColor.textPrimary)
+            .animation(.easeOut(duration: 0.15), value: typing)
     }
 
     /// Идёт запись: красная точка в такт голосу, время, «влево — отмена».
@@ -2128,8 +2203,32 @@ struct ChatComposer: View {
                 .frame(width: 40, height: 40)
                 .background(Circle().fill(GasAppColor.accent))
         }
-        .transition(.scale.combined(with: .opacity))
+        .buttonStyle(PressScale())
+        .transition(.scale(scale: 0.5).combined(with: .opacity))
         .accessibilityLabel(L10n.t("Отправить", "Send", "Invia"))
+    }
+}
+
+/// Якоря прокрутки переписки.
+///
+/// Открывается на последнем сообщении. С iOS 18 — и держится его, когда
+/// содержимое меняет размер (сверху подгрузилось старое, пузырь вырос),
+/// пока человек внизу; читает выше — держится верха, и новое внизу не
+/// сдвигает читаемое. Прежде после подгрузки 500 сообщений вместо 60
+/// экран прыгал к старым (видео владельца 2026-12-13). На iOS 17 такого
+/// якоря нет — там переписку возвращает вниз `bottomPin`.
+struct ChatScrollAnchor: ViewModifier {
+    let atBottom: Bool
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content
+                .defaultScrollAnchor(.bottom, for: .initialOffset)
+                .defaultScrollAnchor(.bottom, for: .alignment)
+                .defaultScrollAnchor(atBottom ? .bottom : .top, for: .sizeChanges)
+        } else {
+            content.defaultScrollAnchor(.bottom)
+        }
     }
 }
 
@@ -2166,27 +2265,34 @@ struct MessageButtons: View {
             ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, row in
                 HStack(spacing: 6) {
                     ForEach(Array(row.enumerated()), id: \.offset) { columnIndex, cell in
-                        Button { onPress(rowIndex, columnIndex) } label: {
-                            HStack(spacing: 4) {
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            onPress(rowIndex, columnIndex)
+                        } label: {
+                            HStack(spacing: 6) {
                                 Text(cell.label).lineLimit(1)
                                 if cell.isWebApp {
-                                    Image(systemName: "square.grid.2x2.fill").font(.system(size: 12))
+                                    Image(systemName: "square.grid.2x2.fill").font(.system(size: 12, weight: .semibold))
                                 } else if cell.isLink {
-                                    Image(systemName: "arrow.up.right.square").font(.system(size: 12))
+                                    Image(systemName: "arrow.up.right").font(.system(size: 12, weight: .bold))
                                 }
                             }
-                            .font(GasFont.text(14, .semibold))
+                            .font(GasFont.text(15, .semibold))
                             .foregroundStyle(GasAppColor.accent)
-                            .frame(maxWidth: .infinity, minHeight: 40)
-                            .background(RoundedRectangle(cornerRadius: 12).fill(GasAppColor.bgCard))
-                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(GasAppColor.line, lineWidth: 1))
+                            .padding(.horizontal, 12)
+                            .frame(maxWidth: .infinity, minHeight: 44)
                         }
+                        // Кнопка — ступенью «управление» (DESIGN.md, Three Steps):
+                        // светлее пузыря, со светлой кромкой сверху, а не
+                        // цветом входящего пузыря, с которым она сливалась.
+                        .buttonStyle(ControlButtonStyle())
                     }
                 }
             }
         }
-        .frame(maxWidth: 300, alignment: .leading)
+        .frame(maxWidth: MessageBubble.maxWidth - 40, alignment: .leading)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.trailing, 52)
     }
 }
 

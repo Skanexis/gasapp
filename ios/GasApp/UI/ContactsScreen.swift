@@ -158,14 +158,7 @@ struct ProfileSheet: View {
                 VStack(spacing: 14) {
                     Image("Logo").resizable().scaledToFit().frame(width: 110)
                         .accessibilityHidden(true)
-                    if let qr {
-                        QRView(matrix: qr)
-                            .padding(10)
-                            .background(RoundedRectangle(cornerRadius: 24).fill(.white))
-                            .frame(maxWidth: 270)
-                    } else {
-                        ProgressView().tint(GasAppColor.accent).frame(height: 270)
-                    }
+                    QRPanel(matrix: qr, side: 270)
                     Text("@\(username)").font(GasFont.display(24))
                         .foregroundStyle(GasAppColor.textPrimary)
                     Text(L10n.t("Сканируйте в GasApp", "Scan in GasApp", "Scansiona in GasApp"))

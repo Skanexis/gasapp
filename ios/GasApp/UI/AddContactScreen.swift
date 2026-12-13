@@ -34,83 +34,85 @@ struct AddContactScreen: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 18) {
-                Card {
-                    Text(L10n.t("Найти по имени", "Find by username", "Cerca per nome"))
-                        .font(GasFont.text(17, .bold))
-                        .foregroundStyle(GasAppColor.textPrimary)
-                    Text(L10n.t("Человека или бота — по @имени. Ключ назовёт сервер, а журнал ключей будет его сторожить: сменится — приложение предупредит. Надёжнее всего — QR при встрече.",
-                                "A person or a bot, by @username. The server names the key and the key log watches it: if it changes, the app warns you. Scanning their QR in person is the strongest check.",
-                                "Una persona o un bot, con il @nome. La chiave la indica il server e il registro delle chiavi la sorveglia: se cambia, l’app ti avvisa. Il controllo più sicuro è il QR di persona."))
-                        .font(GasFont.text(14)).foregroundStyle(GasAppColor.textSecondary)
-                    HStack(spacing: 10) {
-                        Text("@").foregroundStyle(GasAppColor.textTertiary)
-                        Field(title: L10n.t("Имя", "Username", "Nome"), text: $name, placeholder: L10n.t("имя", "username", "nome"))
+            VStack(alignment: .leading, spacing: 28) {
+                // По @имени — первым: так ищут чаще всего (человека или бота).
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(L10n.t("По имени", "By username", "Per nome")).gasLabel()
+                    UsernameField(text: $name) { if !name.isEmpty, !addingName { addByName() } }
+                    if let nameError {
+                        Label(nameError, systemImage: "exclamationmark.circle.fill")
+                            .font(GasFont.caption).foregroundStyle(GasAppColor.error)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .transition(.opacity)
                     }
-                    GoldButton(title: L10n.t("Написать", "Message", "Scrivi"), isLoading: addingName) {
+                    GoldButton(title: L10n.t("Написать", "Message", "Scrivi"), isLoading: addingName,
+                               isEnabled: !name.trimmingCharacters(in: .whitespaces).isEmpty) {
                         if !name.isEmpty, !addingName { addByName() }
                     }
-                    if let nameError {
-                        Text(nameError).font(GasFont.caption).foregroundStyle(GasAppColor.error)
-                    }
+                    Text(L10n.t("Человек или бот. Ключ назовёт сервер, а журнал ключей будет его сторожить: сменится — приложение предупредит.",
+                                "A person or a bot. The server names the key and the key log watches it: if it changes, the app warns you.",
+                                "Una persona o un bot. La chiave la indica il server e il registro delle chiavi la sorveglia: se cambia, l’app ti avvisa."))
+                        .font(GasFont.caption).foregroundStyle(GasAppColor.textTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
+                .animation(.easeOut(duration: 0.16), value: nameError)
 
-                Card {
-                    Text(L10n.t("Добавить собеседника", "Add someone", "Aggiungi qualcuno"))
-                        .font(GasFont.text(17, .bold))
-                        .foregroundStyle(GasAppColor.textPrimary)
-                    Text(L10n.t("Отсканируйте QR на его телефоне или вставьте ссылку, которую он прислал.",
-                                "Scan the QR on their phone or paste the link they sent you.",
-                                "Scansiona il QR sul suo telefono o incolla il link che ti ha inviato."))
-                        .font(GasFont.text(14)).foregroundStyle(GasAppColor.textSecondary)
-                    OutlineButton(title: L10n.t("Сканировать QR", "Scan QR", "Scansiona QR"), isEnabled: !working) { scanning = true }
+                // QR и ссылка — двумя большими плитками, а не полем ссылки с
+                // двумя кнопками под ним.
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(L10n.t("QR или ссылка", "QR or link", "QR o link")).gasLabel()
                     HStack(spacing: 10) {
-                        Field(title: L10n.t("Ссылка", "Link", "Link"), text: $link, placeholder: "https://gasapp.eu/add/#…")
+                        Button { scanning = true } label: {
+                            AddTile(icon: "qrcode.viewfinder", title: L10n.t("Сканировать QR", "Scan QR", "Scansiona QR"))
+                        }
+                        .buttonStyle(ControlButtonStyle())
+                        Button { pasteLink() } label: {
+                            AddTile(icon: "doc.on.clipboard", title: L10n.t("Вставить ссылку", "Paste link", "Incolla link"),
+                                    busy: working)
+                        }
+                        .buttonStyle(ControlButtonStyle())
                     }
-                    HStack(spacing: 10) {
-                        OutlineButton(title: L10n.t("Вставить", "Paste", "Incolla")) {
-                            if let pasted = UIPasteboard.general.string {
-                                link = pasted
-                                addFromLink(pasted)
-                            }
-                        }
-                        OutlineButton(title: L10n.t("Добавить", "Add", "Aggiungi"), isEnabled: !link.isEmpty && !working) {
-                            addFromLink(link)
-                        }
+                    .disabled(working)
+                    Text(L10n.t("Надёжнее всего: ключ в QR и ссылке — от самого собеседника.",
+                                "The strongest way: the key in a QR or link comes from the person themselves.",
+                                "Il modo più sicuro: la chiave nel QR o nel link viene dalla persona stessa."))
+                        .font(GasFont.caption).foregroundStyle(GasAppColor.textTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let error {
+                        Banner(title: L10n.t("Не получилось", "Didn’t work", "Non ha funzionato"), message: error, tone: .error)
+                            .transition(.opacity)
                     }
                 }
+                .animation(.easeOut(duration: 0.16), value: error)
 
-                if let error {
-                    Banner(title: L10n.t("Не получилось", "Didn’t work", "Non ha funzionato"), message: error, tone: .error)
-                }
-
-                Card {
-                    Text(L10n.t("Ваш QR", "Your QR", "Il tuo QR")).font(GasFont.text(17, .bold))
-                        .foregroundStyle(GasAppColor.textPrimary)
+                // Свой QR — чтобы показать или отправить.
+                VStack(spacing: 14) {
+                    Text(L10n.t("Ваш QR", "Your QR", "Il tuo QR")).gasLabel()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    QRPanel(matrix: ownQR, side: 230)
                     Text(L10n.t("Покажите его собеседнику или отправьте ссылку — и он сможет написать вам сразу.",
                                 "Show it to the other person or send the link — they can message you right away.",
                                 "Mostralo all’altra persona o invia il link: potrà scriverti subito."))
                         .font(GasFont.text(14)).foregroundStyle(GasAppColor.textSecondary)
-                    if let ownQR {
-                        QRView(matrix: ownQR)
-                            .padding(8)
-                            .background(RoundedRectangle(cornerRadius: 22).fill(.white))
-                            .frame(maxWidth: 240).frame(maxWidth: .infinity)
-                    } else {
-                        ProgressView().tint(GasAppColor.accent).frame(maxWidth: .infinity).frame(height: 120)
-                    }
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
                     if let ownLink {
                         ShareLink(item: ProfileSheet.shareText(username: ownName, link: ownLink)) {
                             Label(L10n.t("Отправить свою ссылку", "Send my link", "Invia il mio link"), systemImage: "square.and.arrow.up")
-                                .font(GasFont.text(16, .bold))
+                                .font(GasFont.sign(16))
                                 .foregroundStyle(GasAppColor.accent)
-                                .frame(maxWidth: .infinity)
+                                .frame(maxWidth: .infinity, minHeight: 44)
                         }
                     }
                 }
+                .padding(18)
+                .background(RoundedRectangle(cornerRadius: GasRadius.card, style: .continuous).fill(GasAppColor.bgCard))
+                .overlay(RoundedRectangle(cornerRadius: GasRadius.card, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.06), lineWidth: 1))
             }
             .padding(16)
         }
+        .scrollDismissesKeyboard(.interactively)
         .gasScreen()
         .navigationTitle(L10n.t("Новый чат", "New chat", "Nuova chat"))
         .gasPushed()
@@ -118,6 +120,19 @@ struct AddContactScreen: View {
             QRScanner { code in link = code; addFromLink(code) }
         }
         .task { await loadOwn() }
+    }
+
+    /// «Вставить ссылку»: сразу добавить из буфера; не ссылка — сказать.
+    private func pasteLink() {
+        guard let pasted = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !pasted.isEmpty else {
+            error = L10n.t("В буфере нет ссылки. Скопируйте ссылку собеседника и нажмите ещё раз.",
+                           "There’s no link on the clipboard. Copy their link and tap again.",
+                           "Negli appunti non c’è un link. Copia il link dell’altra persona e tocca di nuovo.")
+            return
+        }
+        link = pasted
+        addFromLink(pasted)
     }
 
     private func loadOwn() async {
@@ -188,6 +203,82 @@ struct AddContactScreen: View {
                                     "Non è un link o un QR di GasApp, oppure è il tuo.")
             }
         }
+    }
+}
+
+/// Плитка действия «Новый чат»: значок над подписью, вся плитка — кнопка.
+private struct AddTile: View {
+    let icon: String
+    let title: String
+    var busy = false
+
+    var body: some View {
+        VStack(spacing: 8) {
+            ZStack {
+                if busy {
+                    ProgressView().tint(GasAppColor.accent)
+                } else {
+                    Image(systemName: icon).font(.system(size: 24, weight: .semibold))
+                }
+            }
+            .frame(height: 28)
+            Text(title)
+                .font(GasFont.text(14, .semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .foregroundStyle(GasAppColor.accent)
+        .frame(maxWidth: .infinity, minHeight: 88)
+        .padding(.horizontal, 8)
+        .contentShape(Rectangle())
+    }
+}
+
+/// Поле @имени: «@» — внутри поля, а не отдельной буквой рядом с ним;
+/// «Перейти» на клавиатуре — то же, что кнопка «Написать».
+private struct UsernameField: View {
+    @Binding var text: String
+    let onSubmit: () -> Void
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 2) {
+            Text("@")
+                .font(GasFont.text(17, .semibold))
+                .foregroundStyle(focused ? GasAppColor.accent : GasAppColor.textTertiary)
+            TextField("", text: $text,
+                      prompt: Text(L10n.t("имя", "username", "nome")).foregroundStyle(GasAppColor.textTertiary))
+                .focused($focused)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.asciiCapable)
+                .textContentType(.username)
+                .submitLabel(.go)
+                .onSubmit(onSubmit)
+                .font(GasFont.text(17))
+                .foregroundStyle(GasAppColor.textPrimary)
+                .tint(GasAppColor.accent)
+            if !text.isEmpty {
+                Button { text = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 17))
+                        .foregroundStyle(GasAppColor.textTertiary)
+                        .frame(width: 32, height: 32)
+                }
+                .accessibilityLabel(L10n.t("Стереть", "Clear", "Cancella"))
+            }
+        }
+        .padding(.leading, 14).padding(.trailing, 8)
+        .frame(minHeight: 50)
+        .background(RoundedRectangle(cornerRadius: GasRadius.field, style: .continuous).fill(GasAppColor.bgRaised))
+        .overlay(RoundedRectangle(cornerRadius: GasRadius.field, style: .continuous)
+            .strokeBorder(focused ? GasAppColor.accent : GasAppColor.line, lineWidth: focused ? 1.5 : 1))
+        // Ореол фокуса — снаружи поля, как у `Field`.
+        .background(RoundedRectangle(cornerRadius: GasRadius.field + 4, style: .continuous)
+            .fill(GasAppColor.accentDim).padding(-4).opacity(focused ? 1 : 0))
+        .contentShape(Rectangle())
+        .onTapGesture { focused = true }
+        .animation(.easeOut(duration: 0.16), value: focused)
     }
 }
 

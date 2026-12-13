@@ -561,6 +561,71 @@ struct EmptyScene: View {
     }
 }
 
+/// Тихое пустое состояние — внутри экрана, а не верхний пустой список:
+/// «всё прочитано», «ничего не найдено», «начните искать». Значок в
+/// круглой плашке, заголовок и строка пояснения; без ночной сцены
+/// (DESIGN.md: сцена — только у пустых верхних списков). Прежде здесь
+/// стояла одна серая строка посреди пустоты.
+struct QuietEmpty: View {
+    let icon: String
+    let title: String
+    var text: String?
+    /// Тон значка: золото — то, чего ждём; приглушённый — просто пусто.
+    var tint: Color = GasAppColor.textTertiary
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.system(size: 26, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: 68, height: 68)
+                .background(Circle().fill(GasAppColor.bgCard))
+                .overlay(Circle().strokeBorder(Color.white.opacity(0.06), lineWidth: 1))
+                .accessibilityHidden(true)
+            Text(title)
+                .font(GasFont.text(17, .semibold))
+                .foregroundStyle(GasAppColor.textPrimary)
+                .multilineTextAlignment(.center)
+            if let text {
+                Text(text)
+                    .font(GasFont.text(14))
+                    .foregroundStyle(GasAppColor.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: 300)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 40)
+        .padding(.horizontal, 24)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// QR в белой рамке постоянного размера: пока код считается — то же
+/// место с индикатором, а не индикатор другой высоты. Прежде карточка с
+/// QR прыгала, когда код появлялся (видео владельца 2026-12-13).
+struct QRPanel: View {
+    let matrix: FfiQrMatrix?
+    var side: CGFloat = 260
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 24, style: .continuous).fill(.white)
+            if let matrix {
+                QRView(matrix: matrix)
+                    .padding(10)
+                    .transition(.opacity)
+            } else {
+                ProgressView().tint(GasAppColor.bgHover)
+            }
+        }
+        .frame(maxWidth: side)
+        .aspectRatio(1, contentMode: .fit)
+        .animation(.easeOut(duration: 0.2), value: matrix == nil)
+    }
+}
+
 /// Перечитывание по сигналу «появилось новое» — по одному за раз.
 ///
 /// Пачка входящих — несколько сигналов подряд, и каждый запускал своё

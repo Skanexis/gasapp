@@ -104,10 +104,17 @@ struct ChannelsScreen: View {
                     .accessibilityLabel(L10n.t("Каналы: добавить", "Add a channel", "Aggiungi un canale"))
                 }
             }
-            .alert(L10n.t("Ссылка на канал", "Channel link", "Link del canale"), isPresented: $showJoin) {
-                TextField("https://…", text: $joinLink)
-                Button(L10n.t("Вступить", "Join", "Entra")) { join() }
-                Button(L10n.t("Отмена", "Cancel", "Annulla"), role: .cancel) {}
+            // Шторка, а не системный алерт с полем: сквозь стеклянный фон
+            // алерта просвечивала страница (видео 2026-12-13), и вставить
+            // ссылку там можно было только долгим нажатием.
+            .sheet(isPresented: $showJoin) {
+                JoinLinkSheet(link: $joinLink) {
+                    showJoin = false
+                    join()
+                }
+                .presentationDetents([.height(270)])
+                .presentationDragIndicator(.visible)
+                .presentationBackground(GasAppColor.bgRaised)
             }
             .alert(L10n.t("Нужен премиум", "Premium needed", "Serve premium"), isPresented: Binding(
                 get: { premiumNote != nil }, set: { if !$0 { premiumNote = nil } }
@@ -294,6 +301,68 @@ struct ChannelsScreen: View {
                 message = L10n.t("Не удалось вступить", "Could not join", "Impossibile entrare")
             }
         }
+    }
+}
+
+/// «Вступить по ссылке»: поле с кнопкой «Вставить» и одно действие.
+struct JoinLinkSheet: View {
+    @Binding var link: String
+    let onJoin: () -> Void
+    @FocusState private var focused: Bool
+
+    private var canJoin: Bool { !link.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(L10n.t("Ссылка на канал", "Channel link", "Link del canale"))
+                .font(GasFont.display(22))
+                .foregroundStyle(GasAppColor.textPrimary)
+            HStack(spacing: 8) {
+                TextField("", text: $link,
+                          prompt: Text("https://gasapp.eu/c/#…").foregroundStyle(GasAppColor.textTertiary))
+                    .focused($focused)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.join)
+                    .onSubmit { if canJoin { onJoin() } }
+                    .font(GasFont.text(16))
+                    .foregroundStyle(GasAppColor.textPrimary)
+                    .tint(GasAppColor.accent)
+                if link.isEmpty {
+                    Button {
+                        if let pasted = UIPasteboard.general.string { link = pasted }
+                    } label: {
+                        Text(L10n.t("Вставить", "Paste", "Incolla"))
+                            .font(GasFont.text(14, .semibold))
+                            .foregroundStyle(GasAppColor.accent)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 34)
+                            .background(Capsule().fill(GasAppColor.bgHover))
+                    }
+                    .buttonStyle(PressScale())
+                } else {
+                    Button { link = "" } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 17))
+                            .foregroundStyle(GasAppColor.textTertiary)
+                            .frame(width: 34, height: 34)
+                    }
+                    .accessibilityLabel(L10n.t("Стереть", "Clear", "Cancella"))
+                }
+            }
+            .padding(.leading, 14).padding(.trailing, 8)
+            .frame(minHeight: 52)
+            .background(RoundedRectangle(cornerRadius: GasRadius.field, style: .continuous).fill(GasAppColor.bgCard))
+            .overlay(RoundedRectangle(cornerRadius: GasRadius.field, style: .continuous)
+                .strokeBorder(focused ? GasAppColor.accent : GasAppColor.line, lineWidth: focused ? 1.5 : 1))
+            .animation(.easeOut(duration: 0.16), value: focused)
+            GoldButton(title: L10n.t("Вступить", "Join", "Entra"), isEnabled: canJoin) { onJoin() }
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 24)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .task { focused = true }
     }
 }
 

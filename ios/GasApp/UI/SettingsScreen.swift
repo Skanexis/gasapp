@@ -12,6 +12,11 @@ import UniformTypeIdentifiers
 struct SettingsScreen: View {
     @Environment(AppModel.self) private var model
 
+    /// Версия сборки, как в App Store: «1.3.7».
+    static var appVersion: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+    }
+
     @State private var username = ""
     @State private var wipeAfterTen = PinAttempts.wipeEnabled
     @State private var pushEnabled = Push.shared.enabled
@@ -410,7 +415,10 @@ struct SettingsScreen: View {
                 } header: {
                     Text(L10n.t("О приложении", "About", "Informazioni")).gasLabel()
                 } footer: {
-                    Text("GasApp · \(L10n.t("ядро", "core", "core")) \(coreVersion()) · \(L10n.t("протокол", "protocol", "protocollo")) \(protocolVersion())")
+                    // Версия приложения — первой: её спрашивают в поддержке.
+                    // Прежде стояло только «ядро 0.1.0», и по нему было не
+                    // понять, какая сборка у человека.
+                    Text("GasApp \(Self.appVersion) · \(L10n.t("ядро", "core", "core")) \(coreVersion()) · \(L10n.t("протокол", "protocol", "protocollo")) \(protocolVersion())")
                         .font(GasFont.caption).foregroundStyle(GasAppColor.textTertiary)
                 }
 
