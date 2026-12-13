@@ -1768,7 +1768,8 @@ impl Messenger {
 /// Контакты и поиск.
 #[uniffi::export]
 impl Messenger {
-    /// Нажали `@имя` в приложении: контакт, чат и отправка — сразу (см.
+    /// Нажали `@имя` в приложении или нашли по @имени на экране «Новый
+    /// чат» (человека или бота): контакт, чат и отправка — сразу (см.
     /// `Client::add_contact_by_mention`). Сетевой вызов.
     ///
     /// # Errors
@@ -1784,32 +1785,6 @@ impl Messenger {
         let client = self.client()?;
         let contact =
             guard(|| client.add_contact_by_mention(&username, Timestamp::from_millis(now_millis)))?;
-        Ok(contact_to_ffi(&contact))
-    }
-
-    /// Заводит бота по имени и открывает с ним переписку.
-    ///
-    /// 🔴 Прежде боту нельзя было написать вовсе: контакт заводился
-    /// только по QR или ссылке собеседника, а у бота нет ни того, ни
-    /// другого — экран чата упирался в «сверьте код безопасности»
-    /// с программой. Ключ бота называет сервер и сторожит журнал
-    /// ключей (`Client::add_bot_by_name`).
-    ///
-    /// Сетевой вызов.
-    ///
-    /// # Errors
-    ///
-    /// [`FfiError::Core`] с [`GasAppError::InvalidUsername`] — имя не
-    /// кончается на `bot`; [`FfiError::Core`] — имени нет или нет связи;
-    /// [`FfiError::IdentityChanged`] — сервер называет другой ключ.
-    pub fn add_bot_by_name(
-        &self,
-        username: String,
-        now_millis: i64,
-    ) -> Result<FfiContact, FfiError> {
-        let client = self.client()?;
-        let contact =
-            guard(|| client.add_bot_by_name(&username, Timestamp::from_millis(now_millis)))?;
         Ok(contact_to_ffi(&contact))
     }
 

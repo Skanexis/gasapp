@@ -2,13 +2,16 @@
 
 import SwiftUI
 
-/// Новый чат — по QR или ссылке собеседника. Здесь же — свой QR и своя
-/// ссылка, чтобы показать или отправить их.
+/// Новый чат — по @имени (человек или бот), QR или ссылке собеседника.
+/// Здесь же — свой QR и своя ссылка, чтобы показать или отправить их.
 ///
-/// Поиска по имени нет (решение владельца, 2026-11-26): ключ из QR или
-/// ссылки — ключ самого собеседника, писать можно сразу; по имени ключ
-/// назвал бы сервер. Нажатое в приложении `@имя` работает как ссылка
-/// (`AppModel.route`).
+/// Поиск по имени — решение владельца 2026-12-13 (прежде, с 2026-11-26,
+/// его не было): как у нажатого `@имя` (`addContactByMention`), ключ
+/// называет сервер — доверие при первом использовании, событие в журнале
+/// безопасности, дальше ключ сторожит журнал ключей, а смена ключа
+/// известного имени запрещает отправку до решения человека. QR и ссылка
+/// по-прежнему надёжнее: ключ в них — от самого собеседника. Отдельного
+/// «Написать боту» больше нет: бот находится по имени так же.
 struct AddContactScreen: View {
     @Environment(AppModel.self) private var model
     /// Контакт добавлен: имя и чат (если уже есть).
@@ -19,9 +22,9 @@ struct AddContactScreen: View {
     }
 
     @State private var link = ""
-    @State private var botName = ""
-    @State private var botError: String?
-    @State private var addingBot = false
+    @State private var name = ""
+    @State private var nameError: String?
+    @State private var addingName = false
     @State private var error: String?
     @State private var working = false
     @State private var ownLink: String?
@@ -33,6 +36,26 @@ struct AddContactScreen: View {
         ScrollView {
             VStack(spacing: 18) {
                 Card {
+                    Text(L10n.t("Найти по имени", "Find by username", "Cerca per nome"))
+                        .font(GasFont.text(17, .bold))
+                        .foregroundStyle(GasAppColor.textPrimary)
+                    Text(L10n.t("Человека или бота — по @имени. Ключ назовёт сервер, а журнал ключей будет его сторожить: сменится — приложение предупредит. Надёжнее всего — QR при встрече.",
+                                "A person or a bot, by @username. The server names the key and the key log watches it: if it changes, the app warns you. Scanning their QR in person is the strongest check.",
+                                "Una persona o un bot, con il @nome. La chiave la indica il server e il registro delle chiavi la sorveglia: se cambia, l’app ti avvisa. Il controllo più sicuro è il QR di persona."))
+                        .font(GasFont.text(14)).foregroundStyle(GasAppColor.textSecondary)
+                    HStack(spacing: 10) {
+                        Text("@").foregroundStyle(GasAppColor.textTertiary)
+                        Field(title: L10n.t("Имя", "Username", "Nome"), text: $name, placeholder: L10n.t("имя", "username", "nome"))
+                    }
+                    GoldButton(title: L10n.t("Написать", "Message", "Scrivi"), isLoading: addingName) {
+                        if !name.isEmpty, !addingName { addByName() }
+                    }
+                    if let nameError {
+                        Text(nameError).font(GasFont.caption).foregroundStyle(GasAppColor.error)
+                    }
+                }
+
+                Card {
                     Text(L10n.t("Добавить собеседника", "Add someone", "Aggiungi qualcuno"))
                         .font(GasFont.text(17, .bold))
                         .foregroundStyle(GasAppColor.textPrimary)
@@ -40,7 +63,7 @@ struct AddContactScreen: View {
                                 "Scan the QR on their phone or paste the link they sent you.",
                                 "Scansiona il QR sul suo telefono o incolla il link che ti ha inviato."))
                         .font(GasFont.text(14)).foregroundStyle(GasAppColor.textSecondary)
-                    GoldButton(title: L10n.t("Сканировать QR", "Scan QR", "Scansiona QR"), isLoading: working) { scanning = true }
+                    OutlineButton(title: L10n.t("Сканировать QR", "Scan QR", "Scansiona QR"), isEnabled: !working) { scanning = true }
                     HStack(spacing: 10) {
                         Field(title: L10n.t("Ссылка", "Link", "Link"), text: $link, placeholder: "https://gasapp.eu/add/#…")
                     }
@@ -59,29 +82,6 @@ struct AddContactScreen: View {
 
                 if let error {
                     Banner(title: L10n.t("Не получилось", "Didn’t work", "Non ha funzionato"), message: error, tone: .error)
-                }
-
-                // 🔴 Боту написать было нечем: QR он не покажет, ссылку не
-                // пришлёт, а имя упиралось в «сверьте код безопасности»
-                // с программой. Здесь — по имени; что это значит для
-                // безопасности, сказано прямо под полем.
-                Card {
-                    Text(L10n.t("Написать боту", "Message a bot", "Scrivere a un bot"))
-                        .font(GasFont.text(17, .bold))
-                        .foregroundStyle(GasAppColor.textPrimary)
-                    Text(L10n.t("Бот — программа, а не человек: его имя кончается на bot. Сверить код безопасности с ним не с кем, поэтому ключ берётся у сервера при первом обращении и дальше сторожится журналом ключей — сменится, и приложение предупредит.",
-                                "A bot is a program, not a person: its name ends with bot. There is nobody to compare a safety number with, so the key is taken from the server on first contact and then watched in the key log — if it changes, the app warns you.",
-                                "Un bot è un programma, non una persona: il suo nome finisce con bot. Non c’è nessuno con cui confrontare il numero di sicurezza, quindi la chiave viene presa dal server al primo contatto e poi sorvegliata dal registro delle chiavi: se cambia, l’app ti avvisa."))
-                        .font(GasFont.text(14)).foregroundStyle(GasAppColor.textSecondary)
-                    HStack(spacing: 10) {
-                        Text("@").foregroundStyle(GasAppColor.textTertiary)
-                        Field(title: L10n.t("Имя бота", "Bot name", "Nome del bot"), text: $botName, placeholder: L10n.t("имя_bot", "name_bot", "nome_bot"))
-                    }
-                    OutlineButton(title: L10n.t("Открыть переписку", "Open the chat", "Apri la chat"),
-                                  isEnabled: !botName.isEmpty && !addingBot) { addBot() }
-                    if let botError {
-                        Text(botError).font(GasFont.caption).foregroundStyle(GasAppColor.error)
-                    }
                 }
 
                 Card {
@@ -132,34 +132,35 @@ struct AddContactScreen: View {
         }
     }
 
-    /// Бот по имени: контакт, чат и право писать — сразу
-    /// (`Messenger.addBotByName`). Сетевой вызов: ключ называет сервер.
-    private func addBot() {
+    /// По @имени — человек или бот: контакт, чат и право писать — сразу
+    /// (`Messenger.addContactByMention`). Сетевой вызов: ключ называет сервер.
+    private func addByName() {
         guard let messenger = try? CoreStore.shared.current() else { return }
-        let name = botName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let wanted = name.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "@", with: "")
-        addingBot = true
-        botError = nil
+            .lowercased()
+        addingName = true
+        nameError = nil
         Task {
-            defer { addingBot = false }
+            defer { addingName = false }
             do {
                 let contact = try await Background.run {
-                    try messenger.addBotByName(username: name, nowMillis: CoreStore.nowMillis)
+                    try messenger.addContactByMention(username: wanted, nowMillis: CoreStore.nowMillis)
                 }
                 Inbox.shared.touch()
-                onAdded(contact.username ?? name, contact.chatId)
+                onAdded(contact.username ?? wanted, contact.chatId)
             } catch FfiError.InvalidArgument {
-                botError = L10n.t("Имя бота кончается на bot — например, gas_bot.",
-                                  "A bot name ends with bot — for example, gas_bot.",
-                                  "Il nome di un bot finisce con bot, per esempio gas_bot.")
+                nameError = L10n.t("Имя — от 3 до 32 латинских букв, цифр и _, и не ваше собственное.",
+                                   "A username is 3–32 Latin letters, digits and _, and not your own.",
+                                   "Un nome è di 3–32 lettere latine, cifre e _, e non il tuo.")
             } catch FfiError.IdentityChanged {
-                botError = L10n.t("Сервер называет для этого имени другой ключ. Откройте переписку и выберите ключ.",
-                                  "The server names a different key for this name. Open the chat and choose the key.",
-                                  "Il server indica una chiave diversa per questo nome. Apri la chat e scegli la chiave.")
+                nameError = L10n.t("Сервер называет для этого имени другой ключ. Откройте переписку и выберите ключ.",
+                                   "The server names a different key for this name. Open the chat and choose the key.",
+                                   "Il server indica una chiave diversa per questo nome. Apri la chat e scegli la chiave.")
             } catch {
-                botError = L10n.t("Такого бота нет — или нет связи с сервером.",
-                                  "No such bot — or no connection to the server.",
-                                  "Nessun bot con questo nome, oppure manca la connessione al server.")
+                nameError = L10n.t("Такого имени нет — или нет связи с сервером.",
+                                   "No such username — or no connection to the server.",
+                                   "Nessun utente con questo nome, oppure manca la connessione al server.")
             }
         }
     }
