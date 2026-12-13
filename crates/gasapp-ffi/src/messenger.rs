@@ -494,6 +494,9 @@ pub struct Messenger {
     writer: Mutex<Client<Offline>>,
     /// Путь базы — чтобы переоткрыть читающее соединение после смены ключа.
     database_path: String,
+    /// Копии собираются по одной (`backup`): ручная и автоматическая,
+    /// начавшиеся вместе, продолжили бы одно и то же звено цепочки.
+    pub(crate) backup_running: Mutex<()>,
     /// Когда своё имя последний раз сверялось с журналом ключей
     /// (`maintain_prekeys`), мс.
     kt_self_checked_at: Mutex<Option<i64>>,
@@ -855,6 +858,7 @@ impl Messenger {
             reader: Mutex::new(Client::new(Offline, reading)),
             writer: Mutex::new(Client::new(Offline, writing)),
             database_path,
+            backup_running: Mutex::new(()),
             kt_self_checked_at: Mutex::new(None),
             outbox_version: std::sync::atomic::AtomicU64::new(0),
         };
@@ -1160,7 +1164,9 @@ impl Messenger {
     /// [`FfiError::Core`] — сервер недоступен либо аккаунт не
     /// зарегистрирован.
     pub fn receive_messages(&self, device_id: String, now_millis: i64) -> Result<u32, FfiError> {
-        Ok(self.receive_messages_report(device_id, now_millis)?.accepted)
+        Ok(self
+            .receive_messages_report(device_id, now_millis)?
+            .accepted)
     }
 
     /// То же, что [`Messenger::receive_messages`], но с числом всех
@@ -1172,7 +1178,11 @@ impl Messenger {
     /// # Errors
     ///
     /// Как у [`Messenger::receive_messages`].
-    pub fn receive_messages_report(&self, device_id: String, now_millis: i64) -> Result<FfiReceived, FfiError> {
+    pub fn receive_messages_report(
+        &self,
+        device_id: String,
+        now_millis: i64,
+    ) -> Result<FfiReceived, FfiError> {
         let now = Timestamp::from_millis(now_millis);
         // Следом — квитанции о доставке и, скорее всего, ответ.
         crate::tor::prepare_send();

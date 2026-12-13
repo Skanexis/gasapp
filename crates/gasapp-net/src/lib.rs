@@ -39,7 +39,9 @@ pub use api::{
     AccountDeletedResponse, BundleResponse, DiscoveryResponse, EnvelopeResponse,
     PublishKeysRequest, RegisterRequest, RegisterResponse,
 };
-pub use client::{ApiClient, HttpRequest, HttpResponse, Method, Transport};
+pub use client::{
+    ApiClient, BackupPut, HttpRequest, HttpResponse, Method, ServerBackupLink, Transport,
+};
 pub use pinning::{pin_from_spki, PinSet, MIN_PINS, PIN_LEN};
 pub use queue::{OfflineQueue, QueuedRequest, MAX_ATTEMPTS, MAX_QUEUE_LEN};
 

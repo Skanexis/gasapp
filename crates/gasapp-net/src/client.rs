@@ -2274,6 +2274,92 @@ impl<T: Transport> ApiClient<T> {
         parse(&response)
     }
 
+    /// Звенья резервной копии в ячейке на сервере, по порядку; ячейки
+    /// нет — пустой список.
+    ///
+    /// # 🔐 Почему анонимно
+    ///
+    /// Ячейку открывает секрет из recovery key
+    /// (`gasapp_backup::server::slot_secret_hex`), а не подпись: подпись
+    /// сказала бы серверу, чья это копия. Секрет — в заголовке, не в
+    /// пути: путь попадает в журнал балансировщика.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Network`] — сервер недоступен;
+    /// [`GasAppError::Malformed`] — ответ не разбирается.
+    pub fn server_backup_links(&self, secret_hex: &str) -> Result<Vec<ServerBackupLink>> {
+        let response = self.dispatch(backup_request(Method::Get, "/v1/backups", secret_hex))?;
+        check_status(&response)?;
+        parse(&response)
+    }
+
+    /// Кладёт звено резервной копии в ячейку.
+    ///
+    /// Право на место — proof-of-work над звеном, как у вложений
+    /// (`pow::upload_challenge`).
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Network`] — сервер недоступен либо его место для
+    /// копий исчерпано (повторить позже);
+    /// [`GasAppError::Malformed`] — звено больше предела сервера.
+    pub fn put_server_backup(
+        &self,
+        secret_hex: &str,
+        generation: u32,
+        payload: Vec<u8>,
+        pow_nonce: u64,
+    ) -> Result<BackupPut> {
+        let mut request = backup_request(
+            Method::Put,
+            &format!("/v1/backups/{generation}"),
+            secret_hex,
+        );
+        request.binary_body = Some(payload);
+        request
+            .headers
+            .push((UPLOAD_POW_HEADER.to_owned(), pow_nonce.to_string()));
+
+        let response = self.dispatch(request)?;
+        match response.status {
+            // Цепочки на сервере нет, она другая либо переполнена.
+            404 | 409 => Ok(BackupPut::Restart),
+            // Общее место копий на сервере кончилось — это пройдёт.
+            507 => Err(GasAppError::Network),
+            _ => {
+                check_status(&response)?;
+                Ok(BackupPut::Stored)
+            }
+        }
+    }
+
+    /// Скачивает звено резервной копии.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Network`] — сервер недоступен;
+    /// [`GasAppError::SessionNotFound`] — звена нет.
+    pub fn server_backup_link(&self, secret_hex: &str, generation: u32) -> Result<Vec<u8>> {
+        let response = self.dispatch(backup_request(
+            Method::Get,
+            &format!("/v1/backups/{generation}"),
+            secret_hex,
+        ))?;
+        check_status(&response)?;
+        Ok(response.binary_body)
+    }
+
+    /// Удаляет ячейку резервной копии со всеми звеньями.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Network`] — сервер недоступен.
+    pub fn delete_server_backup(&self, secret_hex: &str) -> Result<()> {
+        let response = self.dispatch(backup_request(Method::Delete, "/v1/backups", secret_hex))?;
+        check_status(&response)
+    }
+
     /// Скачивает шифроблоб вложения — **без подписи**.
     ///
     /// # 🔐 Почему анонимно
@@ -2461,6 +2547,41 @@ fn check_status(response: &HttpResponse) -> Result<()> {
         // 429 и 5xx лечатся повтором, поэтому попадают в очередь.
         429 | 500..=599 => Err(GasAppError::Network),
         _ => Err(GasAppError::Malformed),
+    }
+}
+
+/// Заголовок с секретом ячейки резервной копии (сервер: `backups`).
+pub const BACKUP_KEY_HEADER: &str = "x-gasapp-backup-key";
+
+/// Звено резервной копии в ячейке на сервере.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+pub struct ServerBackupLink {
+    /// Номер звена: 0 — полный снимок.
+    pub generation: u32,
+    /// Размер шифроблоба в байтах.
+    pub size: u64,
+}
+
+/// Итог загрузки звена резервной копии.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackupPut {
+    /// Звено принято.
+    Stored,
+    /// Звено не продолжает цепочку на сервере — её нет, она другая либо
+    /// переросла предел ячейки. Начинать заново полным снимком.
+    Restart,
+}
+
+/// Анонимный запрос к ячейке резервной копии.
+fn backup_request(method: Method, path: &str, secret_hex: &str) -> HttpRequest {
+    HttpRequest {
+        method,
+        path: path.to_owned(),
+        body: None,
+        binary_body: None,
+        headers: vec![(BACKUP_KEY_HEADER.to_owned(), secret_hex.to_owned())],
+        anonymous: true,
+        group: 0,
     }
 }
 
@@ -3113,7 +3234,11 @@ mod tests {
         let client = ApiClient::new(transport);
 
         client.discover("bob").unwrap();
-        assert_eq!(client.transport.last_request().group, 0, "без группы — как было");
+        assert_eq!(
+            client.transport.last_request().group,
+            0,
+            "без группы — как было"
+        );
 
         let number = {
             let _group = Grouping::peer("bob");
@@ -3421,5 +3546,79 @@ mod tests {
             request.path,
             "/v1/channels/reader/dev/6f9619ff-8b86-d011-b42d-00c04fc964ff/seen"
         );
+    }
+
+    /// 🔐 Ячейка копии открывается секретом в заголовке — без подписи,
+    /// анонимно и не в пути (путь пишется в журнал балансировщика).
+    #[test]
+    fn server_backup_requests_carry_the_slot_secret_only_in_a_header() {
+        let secret = "ab".repeat(32);
+        let api = ApiClient::new(FakeTransport::with(
+            200,
+            r#"[{"generation":0,"size":10},{"generation":1,"size":3}]"#,
+        ));
+        let links = api.server_backup_links(&secret).unwrap();
+        assert_eq!(
+            links,
+            vec![
+                ServerBackupLink {
+                    generation: 0,
+                    size: 10
+                },
+                ServerBackupLink {
+                    generation: 1,
+                    size: 3
+                },
+            ]
+        );
+        let request = api.transport.last_request();
+        assert_eq!(request.path, "/v1/backups");
+        assert!(request.anonymous);
+        assert_eq!(header(&request, BACKUP_KEY_HEADER), secret);
+        assert!(!request.path.contains(&secret));
+        assert!(!request
+            .headers
+            .iter()
+            .any(|(name, _)| name.starts_with("x-gasapp-signature")));
+    }
+
+    /// Звено уходит сырыми байтами с решением работы; ответы «нет
+    /// цепочки» и «не продолжает» — сигнал начать заново, а не ошибка.
+    #[test]
+    fn server_backup_put_maps_chain_conflicts_to_a_restart() {
+        let secret = "cd".repeat(32);
+
+        let api = ApiClient::new(FakeTransport::with(204, ""));
+        assert_eq!(
+            api.put_server_backup(&secret, 3, vec![1, 2, 3], 42)
+                .unwrap(),
+            BackupPut::Stored
+        );
+        let request = api.transport.last_request();
+        assert_eq!(request.method, Method::Put);
+        assert_eq!(request.path, "/v1/backups/3");
+        assert_eq!(request.binary_body.as_deref(), Some([1u8, 2, 3].as_slice()));
+        assert_eq!(header(&request, UPLOAD_POW_HEADER), "42");
+        assert!(request.anonymous);
+
+        for status in [404, 409] {
+            let api = ApiClient::new(FakeTransport::with(status, ""));
+            assert_eq!(
+                api.put_server_backup(&secret, 1, vec![1], 0).unwrap(),
+                BackupPut::Restart,
+                "{status}"
+            );
+        }
+
+        let api = ApiClient::new(FakeTransport::with(507, ""));
+        assert!(matches!(
+            api.put_server_backup(&secret, 0, vec![1], 0),
+            Err(GasAppError::Network)
+        ));
+        let api = ApiClient::new(FakeTransport::with(413, ""));
+        assert!(matches!(
+            api.put_server_backup(&secret, 0, vec![1], 0),
+            Err(GasAppError::Malformed)
+        ));
     }
 }

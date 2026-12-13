@@ -69,6 +69,7 @@ pub mod archive;
 pub mod bundle;
 pub mod kdf;
 pub mod recovery_key;
+pub mod server;
 
 pub use archive::{ArchiveHeader, ArchiveKind, ArchiveMeta};
 pub use bundle::BackupBundle;

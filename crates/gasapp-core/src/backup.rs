@@ -121,6 +121,188 @@ impl core::fmt::Debug for BackupService<'_> {
     }
 }
 
+/// Шаг 1 сборки копии: то, что прочитано из базы ([`BackupService::plan`]).
+///
+/// # Зачем шаги
+///
+/// Argon2id с 256 МиБ памяти идёт секунды, и прежде вся сборка шла под
+/// главным замком ядра: ежедневная автоматическая копия замораживала
+/// приложение — ни отправить, ни принять. Теперь базы касаются только
+/// первый и последний шаги, а вывод ключа ([`BackupPlan::prepare`])
+/// идёт без неё.
+#[derive(Clone)]
+pub struct BackupPlan {
+    previous: Option<BackupChainState>,
+    key_check: Option<String>,
+    params: KdfParams,
+}
+
+impl core::fmt::Debug for BackupPlan {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("BackupPlan")
+            .field("generation", &self.generation())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Шаг 2 сборки копии: цепочка с выведенным ключом, готовая к записи
+/// звена ([`BackupService::seal`]).
+pub struct PreparedBackup {
+    chain: BackupChain,
+    is_full: bool,
+    since: Option<Timestamp>,
+    /// Поколение и хеш, которые продолжает инкремент.
+    continues: Option<(u32, Vec<u8>)>,
+}
+
+impl core::fmt::Debug for PreparedBackup {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("PreparedBackup")
+            .field("is_full", &self.is_full)
+            .field("generation", &self.chain.generation())
+            .finish_non_exhaustive()
+    }
+}
+
+impl PreparedBackup {
+    /// Будет ли звено полным снимком.
+    #[must_use]
+    pub const fn is_full(&self) -> bool {
+        self.is_full
+    }
+}
+
+impl BackupPlan {
+    /// Номер последнего звена цепочки на устройстве; `None` — цепочки нет.
+    #[must_use]
+    pub fn generation(&self) -> Option<u32> {
+        self.previous.as_ref().map(|state| state.generation)
+    }
+
+    /// Шаг 2: выводит ключ цепочки (Argon2id — секунды). Базы не касается
+    /// и замка не требует.
+    ///
+    /// `fresh` — начать цепочку заново полным снимком, даже если прежняя
+    /// цела. Так поступает копия на сервер, когда там не то, что помнит
+    /// устройство: звено потерялось при обрыве связи, и инкремент поверх
+    /// него не восстановился бы.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Crypto`] — ключ не тот, которым начата цепочка,
+    /// либо сбой Argon2id;
+    /// [`GasAppError::Malformed`] — параметры вне границ.
+    pub fn prepare<R: RngCore + CryptoRng>(
+        &self,
+        recovery_key: &RecoveryKey,
+        fresh: bool,
+        rng: &mut R,
+    ) -> Result<PreparedBackup> {
+        // 🔐 Тот ли ключ продолжает цепочку.
+        //
+        // Прежде ключ не сверялся: любой годный по контрольной сумме ключ —
+        // старый с бумажки после смены или чужой, введённый тем, кому
+        // дали разблокированный телефон, — дописывал инкремент, который
+        // настоящим ключом не открывается. Состояние цепочки при этом
+        // сдвигалось, и всё, что попало в это звено, из копий пропадало
+        // молча. Теперь неверный ключ — отказ до сборки файла.
+        //
+        // Цепочка, заведённая до проверочного значения, сверить нечем:
+        // она начинается заново полным снимком, и значение заводится.
+        let verified = match self.previous.as_ref() {
+            Some(state) => self.verified_chain(recovery_key, state)?,
+            None => None,
+        };
+
+        // Инкремент возможен, только если прежняя цепочка цела, сверена
+        // и не слишком длинная.
+        let continuing = !fresh
+            && self.previous.as_ref().is_some_and(|state| {
+                state.generation < INCREMENTS_BEFORE_FULL
+                    && state.last_digest.len() == gasapp_backup::archive::DIGEST_LEN
+            });
+
+        let (chain, is_full) = match verified {
+            Some(chain) if continuing => (chain, false),
+            // Заново по требованию — на уже выведенном ключе: второй
+            // Argon2id ради новой соли ничего не дал бы.
+            Some(chain) if fresh => (chain, true),
+            _ => (BackupChain::start(recovery_key, self.params, rng)?, true),
+        };
+
+        // Полный снимок берёт всё; инкремент — изменившееся после
+        // отметки прошлой копии.
+        let (since, continues) = match self.previous.as_ref() {
+            Some(state) if !is_full => (
+                Some(state.watermark),
+                Some((state.generation, state.last_digest.clone())),
+            ),
+            _ => (None, None),
+        };
+
+        Ok(PreparedBackup {
+            chain,
+            is_full,
+            since,
+            continues,
+        })
+    }
+
+    /// Цепочка, продолженная этим ключом, — если он её ключ.
+    ///
+    /// `Ok(None)` — сверить нечем (цепочка заведена до проверочного
+    /// значения либо её состояние испорчено): начинать заново.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Crypto`] — ключ не тот.
+    fn verified_chain(
+        &self,
+        recovery_key: &RecoveryKey,
+        state: &BackupChainState,
+    ) -> Result<Option<BackupChain>> {
+        let Some(record) = self.key_check.as_deref() else {
+            return Ok(None);
+        };
+        let Ok(salt) = to_salt(&state.salt) else {
+            return Ok(None);
+        };
+        // Значение другой цепочки (после смены ключа или восстановления
+        // состояние сброшено, а запись осталась) — сверять не с чем.
+        let Some(expected) = parse_key_check_record(record, &salt) else {
+            return Ok(None);
+        };
+
+        let digest =
+            to_digest(&state.last_digest).unwrap_or([0u8; gasapp_backup::archive::DIGEST_LEN]);
+        let chain = BackupChain::resume(
+            recovery_key,
+            salt,
+            KdfParams {
+                memory_kib: state.memory_kib,
+                iterations: state.iterations,
+                parallelism: state.parallelism,
+            },
+            state.generation,
+            digest,
+        )?;
+
+        let presented = chain.key_check()?;
+        let same = presented
+            .iter()
+            .zip(expected.iter())
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+            == 0;
+        if !same {
+            return Err(GasAppError::Crypto);
+        }
+
+        Ok(Some(chain))
+    }
+}
+
 impl<'a> BackupService<'a> {
     /// Создаёт службу с параметрами растягивания по умолчанию.
     #[must_use]
@@ -159,6 +341,10 @@ impl<'a> BackupService<'a> {
     /// цепочка уже начата и не переросла [`INCREMENTS_BEFORE_FULL`];
     /// полный снимок в остальных случаях.
     ///
+    /// Три шага подряд — [`Self::plan`], [`BackupPlan::prepare`] и
+    /// [`Self::seal`]. Вызывающий, которому нельзя держать базу всё время
+    /// Argon2id, делает их по отдельности.
+    ///
     /// # 🔐 Про recovery key
     ///
     /// Ключ используется здесь и не сохраняется. После возврата
@@ -167,7 +353,8 @@ impl<'a> BackupService<'a> {
     /// # Errors
     ///
     /// [`GasAppError::Storage`] — чтение или запись базы не удались;
-    /// [`GasAppError::Crypto`] — сбой вывода ключей или шифрования;
+    /// [`GasAppError::Crypto`] — сбой вывода ключей или шифрования либо
+    /// ключ не тот, которым начата цепочка;
     /// [`GasAppError::Malformed`] — данные не помещаются в пределы
     /// формата копии.
     pub fn create<R: RngCore + CryptoRng>(
@@ -177,43 +364,59 @@ impl<'a> BackupService<'a> {
         now: Timestamp,
         rng: &mut R,
     ) -> Result<BackupOutcome> {
-        let previous = self.storage.backup_chain_state()?;
+        let prepared = self.plan()?.prepare(recovery_key, false, rng)?;
+        self.seal(prepared, device_label, now, rng)
+    }
 
-        // 🔐 Тот ли ключ продолжает цепочку.
-        //
-        // Прежде ключ не сверялся: любой годный по контрольной сумме ключ —
-        // старый с бумажки после смены или чужой, введённый тем, кому
-        // дали разблокированный телефон, — дописывал инкремент, который
-        // настоящим ключом не открывается. Состояние цепочки при этом
-        // сдвигалось, и всё, что попало в это звено, из копий пропадало
-        // молча. Теперь неверный ключ — отказ до сборки файла.
-        //
-        // Цепочка, заведённая до проверочного значения, сверить нечем:
-        // она начинается заново полным снимком, и значение заводится.
-        let verified = match previous.as_ref() {
-            Some(state) => self.verified_chain(recovery_key, state)?,
-            None => None,
-        };
+    /// Шаг 1: состояние цепочки и проверочное значение ключа — всё, что
+    /// нужно взять из базы до Argon2id. Миллисекунды.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Storage`] — чтение не удалось.
+    pub fn plan(&self) -> Result<BackupPlan> {
+        Ok(BackupPlan {
+            previous: self.storage.backup_chain_state()?,
+            key_check: self.storage.setting_text(KEY_CHECK_SETTING)?,
+            params: self.params,
+        })
+    }
 
-        // Инкремент возможен, только если прежняя цепочка цела, сверена
-        // и не слишком длинная.
-        let continuing = verified.filter(|(_, state)| {
-            state.generation < INCREMENTS_BEFORE_FULL
-                && state.last_digest.len() == gasapp_backup::archive::DIGEST_LEN
-        });
+    /// Шаг 3: выгрузка, шифрование звена и запись состояния цепочки.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Storage`] — чтение или запись базы не удались либо
+    /// цепочку сдвинула другая копия, пока шёл Argon2id;
+    /// [`GasAppError::Crypto`] — сбой шифрования;
+    /// [`GasAppError::Malformed`] — данные не помещаются в пределы
+    /// формата копии.
+    pub fn seal<R: RngCore + CryptoRng>(
+        &self,
+        prepared: PreparedBackup,
+        device_label: Option<&str>,
+        now: Timestamp,
+        rng: &mut R,
+    ) -> Result<BackupOutcome> {
+        let PreparedBackup {
+            mut chain,
+            is_full,
+            since,
+            continues,
+        } = prepared;
 
-        let (mut chain, is_full) = match continuing {
-            Some((chain, _)) => (chain, false),
-            None => (BackupChain::start(recovery_key, self.params, rng)?, true),
-        };
-
-        // Полный снимок берёт всё; инкремент — изменившееся после
-        // отметки прошлой копии.
-        let since = if is_full {
-            None
-        } else {
-            previous.as_ref().map(|state| state.watermark)
-        };
+        // Инкремент продолжает ровно то состояние, от которого выведен:
+        // если его сдвинули между шагами, звено сослалось бы не на то
+        // предыдущее и цепочка порвалась бы.
+        if let Some((generation, digest)) = continues {
+            let current = self.storage.backup_chain_state()?;
+            let same = current
+                .as_ref()
+                .is_some_and(|state| state.generation == generation && state.last_digest == digest);
+            if !same {
+                return Err(GasAppError::Storage);
+            }
+        }
 
         let export = self.storage.export_for_backup(since, now)?;
         let record_count = export.record_count();
@@ -253,59 +456,6 @@ impl<'a> BackupService<'a> {
             is_full,
             record_count,
         })
-    }
-
-    /// Цепочка, продолженная этим ключом, — если он её ключ.
-    ///
-    /// `Ok(None)` — сверить нечем (цепочка заведена до проверочного
-    /// значения либо её состояние испорчено): начинать заново.
-    ///
-    /// # Errors
-    ///
-    /// [`GasAppError::Crypto`] — ключ не тот;
-    /// [`GasAppError::Storage`] — чтение не удалось.
-    fn verified_chain<'s>(
-        &self,
-        recovery_key: &RecoveryKey,
-        state: &'s BackupChainState,
-    ) -> Result<Option<(BackupChain, &'s BackupChainState)>> {
-        let Some(record) = self.storage.setting_text(KEY_CHECK_SETTING)? else {
-            return Ok(None);
-        };
-        let Ok(salt) = to_salt(&state.salt) else {
-            return Ok(None);
-        };
-        // Значение другой цепочки (после смены ключа или восстановления
-        // состояние сброшено, а запись осталась) — сверять не с чем.
-        let Some(expected) = parse_key_check_record(&record, &salt) else {
-            return Ok(None);
-        };
-
-        let digest =
-            to_digest(&state.last_digest).unwrap_or([0u8; gasapp_backup::archive::DIGEST_LEN]);
-        let chain = BackupChain::resume(
-            recovery_key,
-            salt,
-            KdfParams {
-                memory_kib: state.memory_kib,
-                iterations: state.iterations,
-                parallelism: state.parallelism,
-            },
-            state.generation,
-            digest,
-        )?;
-
-        let presented = chain.key_check()?;
-        let same = presented
-            .iter()
-            .zip(expected.iter())
-            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
-            == 0;
-        if !same {
-            return Err(GasAppError::Crypto);
-        }
-
-        Ok(Some((chain, state)))
     }
 
     /// Читает метаданные копии, не расшифровывая тело.
@@ -1268,5 +1418,100 @@ mod tests {
         assert!(service
             .maintain(later(VACUUM_INTERVAL_MILLIS))
             .expect("обслуживание"));
+    }
+
+    /// Копия по шагам: план читает цепочку, ключ выводится без базы,
+    /// и «заново» даёт полный снимок, который восстанавливается сам.
+    #[test]
+    fn stepwise_backup_restarts_the_chain_on_request() {
+        let (storage, _dir) = open_storage();
+        populate(&storage);
+        let service = cheap_service(&storage);
+        let key = RecoveryKey::generate(&mut OsRng);
+
+        assert_eq!(service.plan().expect("план").generation(), None);
+
+        service
+            .create(&key, None, now(), &mut OsRng)
+            .expect("полный");
+        let increment = service
+            .create(&key, None, later(1_000), &mut OsRng)
+            .expect("инкремент");
+        assert!(!increment.is_full);
+        assert_eq!(increment.generation, 1);
+
+        let plan = service.plan().expect("план");
+        assert_eq!(plan.generation(), Some(1));
+
+        let prepared = plan.prepare(&key, true, &mut OsRng).expect("ключ");
+        assert!(prepared.is_full());
+        let restarted = service
+            .seal(prepared, None, later(2_000), &mut OsRng)
+            .expect("заново");
+        assert!(restarted.is_full);
+        assert_eq!(restarted.generation, 0);
+        assert_eq!(service.plan().expect("план").generation(), Some(0));
+
+        // Полный снимок «заново» открывается сам, без прежних звеньев.
+        let (target, _target_dir) = open_storage();
+        cheap_service(&target)
+            .restore(&key, &[restarted.archive], later(3_000))
+            .expect("восстановление");
+
+        // И цепочка продолжается от него инкрементом.
+        let next = service
+            .create(&key, None, later(4_000), &mut OsRng)
+            .expect("инкремент");
+        assert!(!next.is_full);
+        assert_eq!(next.generation, 1);
+    }
+
+    /// 🔐 Чужой ключ отвергается и при «заново»: цепочку не перехватить
+    /// ключом, введённым на разблокированном телефоне.
+    #[test]
+    fn restarting_still_checks_the_key() {
+        let (storage, _dir) = open_storage();
+        populate(&storage);
+        let service = cheap_service(&storage);
+        service
+            .create(&RecoveryKey::generate(&mut OsRng), None, now(), &mut OsRng)
+            .expect("копия");
+
+        let stranger = RecoveryKey::generate(&mut OsRng);
+        let plan = service.plan().expect("план");
+        assert!(matches!(
+            plan.prepare(&stranger, true, &mut OsRng),
+            Err(GasAppError::Crypto)
+        ));
+    }
+
+    /// Инкремент, чью цепочку сдвинули между выводом ключа и записью,
+    /// не собирается: он сослался бы не на то звено.
+    #[test]
+    fn increment_refuses_a_chain_moved_meanwhile() {
+        let (storage, _dir) = open_storage();
+        populate(&storage);
+        let service = cheap_service(&storage);
+        let key = RecoveryKey::generate(&mut OsRng);
+        service
+            .create(&key, None, now(), &mut OsRng)
+            .expect("полный");
+
+        let prepared = service
+            .plan()
+            .expect("план")
+            .prepare(&key, false, &mut OsRng)
+            .expect("ключ");
+        assert!(!prepared.is_full());
+
+        // Пока шёл Argon2id, копию сделал кто-то ещё.
+        service
+            .create(&key, None, later(1_000), &mut OsRng)
+            .expect("другая копия");
+
+        assert!(matches!(
+            service.seal(prepared, None, later(2_000), &mut OsRng),
+            Err(GasAppError::Storage)
+        ));
     }
 }

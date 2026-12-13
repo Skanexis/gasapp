@@ -49,6 +49,8 @@ pub struct Purged {
     pub evidence: u64,
     /// Почасовых замеров скорости старше 60 дней (миграция 0034).
     pub perf: u64,
+    /// Ячеек резервных копий, которых не касались год (миграция 0035).
+    pub backups: u64,
 }
 
 /// Удаляет истёкшее — конверты, вложения, коды, ящики, улики — один раз.
@@ -67,6 +69,7 @@ pub async fn purge_once(pool: &PgPool) -> Result<Purged, RepoError> {
         link_boxes: gasapp_server_db::devices::purge_expired_boxes(pool).await?,
         evidence: repo::purge_old_evidence(pool).await?,
         perf: gasapp_server_db::perf::purge_old(pool).await?,
+        backups: gasapp_server_db::backups::purge_stale(pool).await?,
     })
 }
 
@@ -87,13 +90,15 @@ pub async fn run(pool: PgPool) {
                 if purged.envelopes > 0
                     || purged.attachments > 0
                     || purged.accounts > 0
-                    || purged.evidence > 0 =>
+                    || purged.evidence > 0
+                    || purged.backups > 0 =>
             {
                 tracing::info!(
                     envelopes = purged.envelopes,
                     attachments = purged.attachments,
                     accounts = purged.accounts,
                     evidence = purged.evidence,
+                    backups = purged.backups,
                     "удалено истёкшее"
                 );
             }

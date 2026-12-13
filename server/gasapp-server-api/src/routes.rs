@@ -367,6 +367,20 @@ async fn limit_attachment_downloads(
     hold_download(&state, permits, request, next).await
 }
 
+/// Как [`limit_downloads`], но для звена резервной копии: оно не больше
+/// 32 МиБ и занимает в бюджете столько мегабайт, а не место целого
+/// вложения.
+async fn limit_backup_downloads(
+    State(state): State<Arc<AppState>>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    hold_download(&state, BACKUP_DOWNLOAD_PERMITS, request, next).await
+}
+
+/// Мест бюджета скачиваний на звено копии: его предел в мегабайтах.
+const BACKUP_DOWNLOAD_PERMITS: u32 = 32;
+
 /// Держит `permits` мест бюджета скачиваний, пока тело ответа не отдано.
 async fn hold_download(
     state: &AppState,
@@ -1017,6 +1031,29 @@ pub fn router(state: Arc<AppState>) -> Router {
                 state.clone(),
                 limit_attachment_downloads,
             )),
+        )
+        // Автоматические резервные копии (`backups`): ячейка по секрету
+        // из recovery key, без подписи и без аккаунта.
+        .route(
+            "/v1/backups",
+            get(crate::backups::list).delete(crate::backups::delete),
+        )
+        .route(
+            "/v1/backups/:generation",
+            put(crate::backups::put)
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    crate::backups::MAX_BACKUP_BODY,
+                ))
+                .layer(axum::middleware::from_fn_with_state(
+                    state.clone(),
+                    limit_uploads,
+                ))
+                .merge(
+                    get(crate::backups::get).layer(axum::middleware::from_fn_with_state(
+                        state.clone(),
+                        limit_backup_downloads,
+                    )),
+                ),
         )
         // 🔐 Подписанные запросы — через проверку подписи и тела
         // (`authz::verify_signed_request`). `route_layer`, а не `layer`:
@@ -1957,7 +1994,9 @@ async fn fetch_messages(
                     Ok(Err(broadcast::error::RecvError::Lagged(_))) => break,
                     // Канал закрыт (узел останавливается) либо вышло
                     // время — ответить пустой очередью.
-                    Ok(Err(broadcast::error::RecvError::Closed)) | Err(_) => return Ok(Json(vec![])),
+                    Ok(Err(broadcast::error::RecvError::Closed)) | Err(_) => {
+                        return Ok(Json(vec![]))
+                    }
                 }
             }
             envelopes = repo::fetch_envelopes(&state.pool, device_id, 100).await?;
@@ -2186,7 +2225,7 @@ async fn upload_attachment(
 }
 
 /// Заголовок с решением proof-of-work загрузки.
-const UPLOAD_POW_HEADER: &str = "x-gasapp-upload-pow";
+pub(crate) const UPLOAD_POW_HEADER: &str = "x-gasapp-upload-pow";
 
 /// Отдаёт зашифрованное вложение.
 ///

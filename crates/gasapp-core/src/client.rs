@@ -51,7 +51,7 @@ use gasapp_protocol::prekeys::{self, PreKeySecrets};
 use gasapp_protocol::{Fingerprint, SafetyNumber};
 use gasapp_storage::{MessageStatus, Storage, StoredMessage, VaultFileRow};
 
-use crate::backup::{BackupOutcome, BackupService, RestoreOutcome};
+use crate::backup::{BackupOutcome, BackupPlan, BackupService, PreparedBackup, RestoreOutcome};
 use crate::vault::{SealedVaultFile, Vault, VaultGuard};
 
 mod admin_grants;
@@ -959,7 +959,9 @@ impl<T: Transport> Client<T> {
 
         for target in self.peer_targets(&peer, &peer_identity, &peer_pq, &peer_kem, now)? {
             let session_id = session::device_session_id(&chat_id, &peer_identity, &target.identity);
-            if self.storage.load_session(&session_id)?.is_some() || self.bundle_ready(&target.device_id, now) {
+            if self.storage.load_session(&session_id)?.is_some()
+                || self.bundle_ready(&target.device_id, now)
+            {
                 continue;
             }
             let response = self.api.fetch_bundle(&target.device_id)?;
@@ -3801,7 +3803,10 @@ impl<T: Transport> Client<T> {
         let depth = u32::try_from(queue.len()).unwrap_or(u32::MAX);
         let oldest = queue
             .iter()
-            .map(|message| now.as_millis().saturating_sub(message.timestamp.as_millis()))
+            .map(|message| {
+                now.as_millis()
+                    .saturating_sub(message.timestamp.as_millis())
+            })
             .max()
             .unwrap_or(0);
 
@@ -5282,6 +5287,92 @@ impl<T: Transport> Client<T> {
         rng: &mut R,
     ) -> Result<BackupOutcome> {
         BackupService::new(&self.storage).create(recovery_key, device_label, now, rng)
+    }
+
+    /// Шаг 1 копии — то, что нужно прочитать из базы до Argon2id
+    /// ([`BackupService::plan`]). Шаг 2 ([`BackupPlan::prepare`]) идёт
+    /// без базы, а значит, и без замка ядра.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Storage`] — чтение не удалось.
+    pub fn backup_plan(&self) -> Result<BackupPlan> {
+        BackupService::new(&self.storage).plan()
+    }
+
+    /// Шаг 3 копии: выгрузка, шифрование звена и запись состояния
+    /// цепочки ([`BackupService::seal`]).
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Storage`] — база либо цепочку сдвинули между шагами;
+    /// [`GasAppError::Crypto`] — сбой шифрования;
+    /// [`GasAppError::Malformed`] — данные вне пределов формата копии.
+    pub fn seal_backup<R: RngCore + CryptoRng>(
+        &self,
+        prepared: PreparedBackup,
+        device_label: Option<&str>,
+        now: Timestamp,
+        rng: &mut R,
+    ) -> Result<BackupOutcome> {
+        BackupService::new(&self.storage).seal(prepared, device_label, now, rng)
+    }
+
+    /// Звенья копии в ячейке на сервере (`gasapp_backup::server`).
+    /// Сетевой шаг: состояния клиента не касается.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Network`] — сервер недоступен;
+    /// [`GasAppError::Malformed`] — ответ не разбирается.
+    pub fn server_backup_links(
+        &self,
+        secret_hex: &str,
+    ) -> Result<Vec<gasapp_net::ServerBackupLink>> {
+        self.api.server_backup_links(secret_hex)
+    }
+
+    /// Кладёт звено копии в ячейку на сервере — с решением
+    /// proof-of-work над ним, как у вложений.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Network`] — сервер недоступен либо место копий
+    /// на нём исчерпано;
+    /// [`GasAppError::Malformed`] — звено больше предела сервера;
+    /// [`GasAppError::Crypto`] — решение не нашлось.
+    pub fn put_server_backup(
+        &self,
+        secret_hex: &str,
+        generation: u32,
+        archive: Vec<u8>,
+    ) -> Result<gasapp_net::BackupPut> {
+        let nonce = gasapp_net::pow::solve(
+            &gasapp_net::pow::upload_challenge(&archive),
+            gasapp_net::pow::upload_difficulty(archive.len()),
+        )
+        .ok_or(GasAppError::Crypto)?;
+        self.api
+            .put_server_backup(secret_hex, generation, archive, nonce)
+    }
+
+    /// Скачивает звено копии из ячейки на сервере.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Network`] — сервер недоступен;
+    /// [`GasAppError::SessionNotFound`] — звена нет.
+    pub fn server_backup_link(&self, secret_hex: &str, generation: u32) -> Result<Vec<u8>> {
+        self.api.server_backup_link(secret_hex, generation)
+    }
+
+    /// Удаляет ячейку копии на сервере.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Network`] — сервер недоступен.
+    pub fn delete_server_backup(&self, secret_hex: &str) -> Result<()> {
+        self.api.delete_server_backup(secret_hex)
     }
 
     /// Восстанавливает данные из цепочки копий.

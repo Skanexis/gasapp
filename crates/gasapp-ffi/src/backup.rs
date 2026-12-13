@@ -93,6 +93,35 @@ pub struct FfiRecoveredAccount {
     pub restore: FfiRestore,
 }
 
+/// Копия в ячейке на нашем сервере.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiServerBackupInfo {
+    /// Сколько звеньев цепочки: 0 — копии этого ключа на сервере нет.
+    pub links: u32,
+    /// Сколько байт они занимают.
+    pub bytes: u64,
+}
+
+/// Итог автоматической копии на сервер.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiServerBackup {
+    /// Положено ли звено.
+    ///
+    /// `false` — на сервере уже лежит копия этого ключа, а у этого
+    /// устройства своей цепочки нет (новый телефон, на который копию
+    /// не восстанавливали). Ничего не тронуто: заменить её можно только
+    /// явно (`allow_replace`), иначе пустой телефон стёр бы переписку.
+    pub stored: bool,
+    /// Номер звена в цепочке.
+    pub generation: u32,
+    /// Полный ли это снимок.
+    pub is_full: bool,
+    /// Сколько строк вошло в звено.
+    pub record_count: u32,
+    /// Размер звена в байтах.
+    pub size_bytes: u64,
+}
+
 /// Состояние резервного копирования для Recovery Center.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct FfiBackupStatus {
@@ -198,12 +227,13 @@ impl Messenger {
     /// Делает резервную копию и отдаёт зашифрованный файл.
     ///
     /// Операция долгая: Argon2id с 256 МиБ памяти плюс чтение всей
-    /// базы. Вызывать в фоновом потоке.
+    /// базы. Вызывать в фоновом потоке. Замок ядра она не держит.
     ///
     /// # Errors
     ///
     /// [`FfiError::InvalidArgument`] — recovery key не разбирается;
-    /// [`FfiError::Core`] — сбой чтения базы или шифрования.
+    /// [`FfiError::Core`] — сбой чтения базы или шифрования либо ключ
+    /// не тот, которым начата цепочка.
     pub fn create_backup(
         &self,
         recovery_key: String,
@@ -211,16 +241,15 @@ impl Messenger {
         now_millis: i64,
     ) -> Result<FfiBackup, FfiError> {
         let key = RecoveryKey::parse(&recovery_key).map_err(|_| FfiError::InvalidArgument)?;
-        let client = self.client()?;
+        let _running = self.backup_running.lock().map_err(|_| FfiError::Panic)?;
 
-        let outcome = guard(|| {
-            client.create_backup(
-                &key,
-                device_label.as_deref(),
-                Timestamp::from_millis(now_millis),
-                &mut rand_core::OsRng,
-            )
-        })?;
+        // По шагам (`BackupService::plan`): Argon2id идёт без замка ядра,
+        // и копия больше не замораживает отправку и приём.
+        let plan = {
+            let reader = self.reader()?;
+            guard(|| reader.backup_plan())?
+        };
+        let outcome = self.seal_step(&plan, &key, false, device_label.as_deref(), now_millis)?;
 
         Ok(FfiBackup {
             archive: outcome.archive,
@@ -228,6 +257,158 @@ impl Messenger {
             is_full: outcome.is_full,
             record_count: u32::try_from(outcome.record_count).unwrap_or(u32::MAX),
         })
+    }
+
+    /// Копия этого ключа на нашем сервере: сколько звеньев и байт.
+    ///
+    /// Нужна до включения автоматической копии — сказать человеку «копия
+    /// этого ключа уже есть, восстановить её?» — и на экране копий.
+    ///
+    /// # Errors
+    ///
+    /// [`FfiError::InvalidArgument`] — recovery key не разбирается;
+    /// [`FfiError::Network`] — сервер недоступен.
+    pub fn server_backup_info(
+        &self,
+        recovery_key: String,
+    ) -> Result<FfiServerBackupInfo, FfiError> {
+        let secret = slot_secret(&recovery_key)?;
+        let links = guard(|| self.client.server_backup_links(&secret))?;
+
+        Ok(FfiServerBackupInfo {
+            links: u32::try_from(links.len()).unwrap_or(u32::MAX),
+            bytes: links.iter().map(|link| link.size).sum(),
+        })
+    }
+
+    /// Автоматическая копия: следующее звено цепочки — на наш сервер.
+    ///
+    /// Звено — инкремент к тому, что уже лежит в ячейке; если там не то,
+    /// что помнит устройство (звено потерялось при обрыве связи, копию
+    /// клали с другого телефона), цепочка начинается заново полным
+    /// снимком, и он заменяет прежние звенья.
+    ///
+    /// Долго (Argon2id, загрузка через Tor) — в фоновом потоке. Замок ядра
+    /// не держит: отправка и приём идут, пока копия собирается.
+    ///
+    /// # 🔐 Пустой телефон не стирает копию
+    ///
+    /// Устройство без своей цепочки при непустой ячейке ничего не кладёт
+    /// ([`FfiServerBackup::stored`] — `false`), пока `allow_replace` не
+    /// скажет иначе: человек либо восстановил эту копию, либо сам решил
+    /// её заменить.
+    ///
+    /// # Errors
+    ///
+    /// [`FfiError::InvalidArgument`] — recovery key не разбирается;
+    /// [`FfiError::Network`] — сервер недоступен либо место копий на нём
+    /// исчерпано;
+    /// [`FfiError::Core`] — ключ не тот, которым начата цепочка, сбой
+    /// базы или шифрования либо звено больше предела сервера.
+    pub fn backup_to_server(
+        &self,
+        recovery_key: String,
+        device_label: Option<String>,
+        allow_replace: bool,
+        now_millis: i64,
+    ) -> Result<FfiServerBackup, FfiError> {
+        let key = RecoveryKey::parse(&recovery_key).map_err(|_| FfiError::InvalidArgument)?;
+        let secret = slot_secret(&recovery_key)?;
+        let _running = self.backup_running.lock().map_err(|_| FfiError::Panic)?;
+
+        let links = guard(|| self.client.server_backup_links(&secret))?;
+        let plan = {
+            let reader = self.reader()?;
+            guard(|| reader.backup_plan())?
+        };
+
+        if plan.generation().is_none() && !links.is_empty() && !allow_replace {
+            return Ok(FfiServerBackup {
+                stored: false,
+                generation: 0,
+                is_full: false,
+                record_count: 0,
+                size_bytes: 0,
+            });
+        }
+
+        // Инкремент — только поверх ровно той цепочки, что помнит
+        // устройство: звенья 0..=n подряд и n — его последнее.
+        let fresh = chain_end(&links) != plan.generation();
+
+        let mut outcome =
+            self.seal_step(&plan, &key, fresh, device_label.as_deref(), now_millis)?;
+        let mut size = outcome.archive.len();
+        let mut put = guard(|| {
+            self.client.put_server_backup(
+                &secret,
+                outcome.generation,
+                std::mem::take(&mut outcome.archive),
+            )
+        })?;
+
+        // Ячейку сдвинули между списком и загрузкой — заново, один раз.
+        if put == gasapp_net::BackupPut::Restart && !outcome.is_full {
+            let plan = {
+                let reader = self.reader()?;
+                guard(|| reader.backup_plan())?
+            };
+            outcome = self.seal_step(&plan, &key, true, device_label.as_deref(), now_millis)?;
+            size = outcome.archive.len();
+            put = guard(|| {
+                self.client.put_server_backup(
+                    &secret,
+                    outcome.generation,
+                    std::mem::take(&mut outcome.archive),
+                )
+            })?;
+        }
+        if put == gasapp_net::BackupPut::Restart {
+            return Err(FfiError::Network);
+        }
+
+        Ok(FfiServerBackup {
+            stored: true,
+            generation: outcome.generation,
+            is_full: outcome.is_full,
+            record_count: u32::try_from(outcome.record_count).unwrap_or(u32::MAX),
+            size_bytes: u64::try_from(size).unwrap_or(u64::MAX),
+        })
+    }
+
+    /// Звенья копии этого ключа с нашего сервера — по порядку, готовые
+    /// для [`Messenger::restore_backup`] и [`Messenger::recover_account`].
+    /// Копии нет — пустой список.
+    ///
+    /// # Errors
+    ///
+    /// [`FfiError::InvalidArgument`] — recovery key не разбирается;
+    /// [`FfiError::Network`] — сервер недоступен;
+    /// [`FfiError::Core`] — цепочка на сервере разорвана.
+    pub fn fetch_server_backup(&self, recovery_key: String) -> Result<Vec<Vec<u8>>, FfiError> {
+        let secret = slot_secret(&recovery_key)?;
+        let links = guard(|| self.client.server_backup_links(&secret))?;
+        if links.is_empty() {
+            return Ok(Vec::new());
+        }
+        let Some(last) = chain_end(&links) else {
+            return Err(FfiError::Core(gasapp_types::GasAppError::Malformed));
+        };
+
+        (0..=last)
+            .map(|generation| guard(|| self.client.server_backup_link(&secret, generation)))
+            .collect()
+    }
+
+    /// Удаляет копию этого ключа с нашего сервера.
+    ///
+    /// # Errors
+    ///
+    /// [`FfiError::InvalidArgument`] — recovery key не разбирается;
+    /// [`FfiError::Network`] — сервер недоступен.
+    pub fn delete_server_backup(&self, recovery_key: String) -> Result<(), FfiError> {
+        let secret = slot_secret(&recovery_key)?;
+        guard(|| self.client.delete_server_backup(&secret))
     }
 
     /// Восстанавливает данные из цепочки копий.
@@ -690,5 +871,290 @@ mod tests {
     fn file_id_must_be_a_uuid() {
         assert!(parse_file_id("не uuid").is_err());
         assert!(parse_file_id(&MessageId::generate().to_string()).is_ok());
+    }
+}
+
+impl Messenger {
+    /// Шаги 2 и 3 копии (`BackupService::plan`): ключ выводится без
+    /// замков, звено собирается под замком записи.
+    fn seal_step(
+        &self,
+        plan: &gasapp_core::BackupPlan,
+        key: &RecoveryKey,
+        fresh: bool,
+        device_label: Option<&str>,
+        now_millis: i64,
+    ) -> Result<gasapp_core::BackupOutcome, FfiError> {
+        let prepared = guard(|| plan.prepare(key, fresh, &mut rand_core::OsRng))?;
+        let writer = self.writer()?;
+        guard(|| {
+            writer.seal_backup(
+                prepared,
+                device_label,
+                Timestamp::from_millis(now_millis),
+                &mut rand_core::OsRng,
+            )
+        })
+    }
+}
+
+/// Секрет ячейки на сервере из записи recovery key.
+fn slot_secret(recovery_key: &str) -> Result<String, FfiError> {
+    let key = RecoveryKey::parse(recovery_key).map_err(|_| FfiError::InvalidArgument)?;
+    guard(|| gasapp_backup::server::slot_secret_hex(&key))
+}
+
+/// Последнее звено цепочки в ячейке, если звенья идут подряд с нуля.
+fn chain_end(links: &[gasapp_net::ServerBackupLink]) -> Option<u32> {
+    let contiguous = links
+        .iter()
+        .enumerate()
+        .all(|(index, link)| u32::try_from(index).ok() == Some(link.generation));
+    if !contiguous {
+        return None;
+    }
+    links.last().map(|link| link.generation)
+}
+
+#[cfg(test)]
+mod server_tests {
+    use super::chain_end;
+    use gasapp_net::ServerBackupLink;
+
+    fn links(generations: &[u32]) -> Vec<ServerBackupLink> {
+        generations
+            .iter()
+            .map(|&generation| ServerBackupLink {
+                generation,
+                size: 1,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn only_contiguous_chains_have_an_end() {
+        assert_eq!(chain_end(&links(&[])), None);
+        assert_eq!(chain_end(&links(&[0])), Some(0));
+        assert_eq!(chain_end(&links(&[0, 1, 2])), Some(2));
+        assert_eq!(chain_end(&links(&[1, 2])), None);
+        assert_eq!(chain_end(&links(&[0, 2])), None);
+    }
+}
+
+/// Копия на сервер целиком — против поддельного сервера с правилами
+/// настоящих ячеек (`server/gasapp-server-db/src/backups.rs`).
+#[cfg(test)]
+mod server_flow_tests {
+    use std::collections::{BTreeMap, HashMap};
+    use std::sync::{Arc, Mutex};
+
+    use crate::messenger::{
+        FfiHeader, FfiHttpResponse, FfiTransportError, HttpTransport, Messenger,
+    };
+
+    /// Ячейки в памяти: звено `n` — только поверх `n − 1` или вместо `n`,
+    /// `0` начинает ячейку заново.
+    #[derive(Default)]
+    struct FakeServer {
+        slots: Mutex<HashMap<String, BTreeMap<u32, Vec<u8>>>>,
+        /// Следующая загрузка «теряется»: звено доходит, ответ — нет…
+        drop_next_put: Mutex<bool>,
+    }
+
+    fn reply(status: u16, body: String, binary: Vec<u8>) -> FfiHttpResponse {
+        FfiHttpResponse {
+            status,
+            body,
+            binary_body: binary,
+        }
+    }
+
+    impl HttpTransport for FakeServer {
+        fn execute(
+            &self,
+            method: String,
+            path: String,
+            _body: Option<String>,
+            binary_body: Option<Vec<u8>>,
+            headers: Vec<FfiHeader>,
+            anonymous: bool,
+            _group: u32,
+        ) -> Result<FfiHttpResponse, FfiTransportError> {
+            assert!(anonymous, "копия ходит анонимно");
+            let secret = headers
+                .iter()
+                .find(|header| header.name == "x-gasapp-backup-key")
+                .map(|header| header.value.clone())
+                .expect("секрет ячейки в заголовке");
+            assert_eq!(secret.len(), 64);
+            assert!(!path.contains(&secret), "секрет не в пути");
+
+            let mut slots = self.slots.lock().unwrap();
+            let generation = path
+                .strip_prefix("/v1/backups/")
+                .map(|raw| raw.parse::<u32>().unwrap());
+            match (method.as_str(), generation) {
+                ("GET", None) => {
+                    let links: Vec<String> = slots
+                        .get(&secret)
+                        .map(|slot| {
+                            slot.iter()
+                                .map(|(generation, payload)| {
+                                    format!(
+                                        r#"{{"generation":{generation},"size":{}}}"#,
+                                        payload.len()
+                                    )
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    Ok(reply(200, format!("[{}]", links.join(",")), Vec::new()))
+                }
+                ("GET", Some(generation)) => Ok(slots
+                    .get(&secret)
+                    .and_then(|slot| slot.get(&generation))
+                    .map_or_else(
+                        || reply(404, String::new(), Vec::new()),
+                        |payload| reply(200, String::new(), payload.clone()),
+                    )),
+                ("PUT", Some(generation)) => {
+                    assert!(
+                        headers
+                            .iter()
+                            .any(|header| header.name == "x-gasapp-upload-pow"),
+                        "работа над звеном"
+                    );
+                    let payload = binary_body.expect("звено сырыми байтами");
+                    if generation == 0 {
+                        slots.insert(secret, BTreeMap::from([(0, payload)]));
+                    } else {
+                        let Some(slot) = slots.get_mut(&secret) else {
+                            return Ok(reply(404, String::new(), Vec::new()));
+                        };
+                        let last = slot.keys().next_back().copied();
+                        if last != Some(generation - 1) && last != Some(generation) {
+                            return Ok(reply(409, String::new(), Vec::new()));
+                        }
+                        slot.insert(generation, payload);
+                    }
+                    let mut dropped = self.drop_next_put.lock().unwrap();
+                    if *dropped {
+                        *dropped = false;
+                        return Err(FfiTransportError::Network);
+                    }
+                    Ok(reply(204, String::new(), Vec::new()))
+                }
+                ("DELETE", None) => {
+                    slots.remove(&secret);
+                    Ok(reply(204, String::new(), Vec::new()))
+                }
+                other => panic!("неожиданный запрос {other:?}"),
+            }
+        }
+    }
+
+    fn open(server: &Arc<FakeServer>, dir: &tempfile::TempDir, name: &str) -> Messenger {
+        let path = dir.path().join(name).to_string_lossy().into_owned();
+        Messenger::open(
+            path,
+            vec![7; 32],
+            Arc::clone(server) as Arc<dyn HttpTransport>,
+        )
+        .expect("база открывается")
+    }
+
+    fn generations(server: &FakeServer, key: &str) -> Vec<u32> {
+        let secret = super::slot_secret(key).unwrap();
+        server
+            .slots
+            .lock()
+            .unwrap()
+            .get(&secret)
+            .map(|slot| slot.keys().copied().collect())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn automatic_backup_survives_a_lost_upload_and_restores_on_a_new_phone() {
+        let server = Arc::new(FakeServer::default());
+        let dir = tempfile::tempdir().unwrap();
+        let phone = open(&server, &dir, "phone.db");
+        let key = crate::backup::generate_recovery_key().unwrap().display;
+
+        phone
+            .set_setting_bool("backup_probe".to_owned(), true)
+            .unwrap();
+        assert_eq!(phone.server_backup_info(key.clone()).unwrap().links, 0);
+
+        // Первый раз — полный снимок, дальше — инкремент.
+        let first = phone
+            .backup_to_server(key.clone(), None, false, 1_000)
+            .unwrap();
+        assert!(first.stored && first.is_full && first.generation == 0);
+        let second = phone
+            .backup_to_server(key.clone(), None, false, 2_000)
+            .unwrap();
+        assert!(second.stored && !second.is_full && second.generation == 1);
+        assert_eq!(generations(&server, &key), vec![0, 1]);
+
+        // Звено 2 дошло, а ответ на него — нет: ошибка сети. Следующая
+        // копия видит в ячейке ровно то, что помнит, и идёт инкрементом.
+        *server.drop_next_put.lock().unwrap() = true;
+        assert!(phone
+            .backup_to_server(key.clone(), None, false, 3_000)
+            .is_err());
+        let third = phone
+            .backup_to_server(key.clone(), None, false, 3_500)
+            .unwrap();
+        assert!(third.stored && !third.is_full && third.generation == 3);
+        assert_eq!(generations(&server, &key), vec![0, 1, 2, 3]);
+
+        // Звено 3 не дошло вовсе: устройство помнит 3, в ячейке — до 2.
+        server.slots.lock().unwrap().values_mut().for_each(|slot| {
+            slot.remove(&3);
+        });
+
+        // Следующая копия видит расхождение и начинает заново.
+        let restarted = phone
+            .backup_to_server(key.clone(), None, false, 4_000)
+            .unwrap();
+        assert!(restarted.stored && restarted.is_full && restarted.generation == 0);
+        assert_eq!(generations(&server, &key), vec![0]);
+        let after = phone
+            .backup_to_server(key.clone(), None, false, 5_000)
+            .unwrap();
+        assert_eq!(after.generation, 1);
+
+        let info = phone.server_backup_info(key.clone()).unwrap();
+        assert_eq!(info.links, 2);
+        assert!(info.bytes > 0);
+
+        // Новый телефон: пустая база не стирает копию.
+        let new_phone = open(&server, &dir, "new.db");
+        let refused = new_phone
+            .backup_to_server(key.clone(), None, false, 6_000)
+            .unwrap();
+        assert!(!refused.stored);
+        assert_eq!(generations(&server, &key), vec![0, 1]);
+
+        // Ключ — и переписка на месте.
+        let links = new_phone.fetch_server_backup(key.clone()).unwrap();
+        assert_eq!(links.len(), 2);
+        let restored = new_phone.restore_backup(key.clone(), links, 7_000).unwrap();
+        assert_eq!(restored.links, 2);
+        assert!(new_phone
+            .setting_bool("backup_probe".to_owned(), false)
+            .unwrap());
+
+        // После восстановления телефон продолжает копию сам — заново.
+        let continued = new_phone
+            .backup_to_server(key.clone(), None, true, 8_000)
+            .unwrap();
+        assert!(continued.stored && continued.is_full);
+        assert_eq!(generations(&server, &key), vec![0]);
+
+        // Удаление убирает ячейку.
+        new_phone.delete_server_backup(key.clone()).unwrap();
+        assert_eq!(new_phone.server_backup_info(key).unwrap().links, 0);
     }
 }

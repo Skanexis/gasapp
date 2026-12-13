@@ -37,7 +37,7 @@ pub mod lock;
 pub mod session;
 pub mod vault;
 
-pub use backup::{BackupOutcome, BackupService, RestoreOutcome};
+pub use backup::{BackupOutcome, BackupPlan, BackupService, PreparedBackup, RestoreOutcome};
 pub use events::{ConnState, DeliveryStatus, GasAppEvent, SecurityAlert};
 pub use lock::{LockGuard, LockState, DEFAULT_AUTO_LOCK_MILLIS};
 pub use vault::{VaultGuard, VaultState, DEFAULT_IDLE_TIMEOUT_MILLIS};
