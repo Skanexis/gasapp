@@ -70,6 +70,27 @@ struct MainTabs: View {
         .onChange(of: model.pendingMention, initial: true) { _, name in
             if name != nil { tab = .chats }
         }
+        // Нажатое `@имя` ищется через сеть — видно сразу, поверх любого
+        // экрана, а не через несколько секунд тишины.
+        .overlay(alignment: .top) {
+            if let name = model.mentionOpening {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small).tint(GasAppColor.accent)
+                    Text(L10n.t("Открываем @\(name)…", "Opening @\(name)…", "Apertura di @\(name)…"))
+                        .font(GasFont.text(14, .semibold))
+                        .foregroundStyle(GasAppColor.textPrimary)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(Capsule().fill(GasAppColor.bgRaised))
+                .overlay(Capsule().stroke(GasAppColor.line, lineWidth: 0.6))
+                .padding(.top, 4)
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .allowsHitTesting(false)
+            }
+        }
+        .animation(.snappy(duration: 0.22), value: model.mentionOpening)
         // Ссылка на канал — к каналам: там вход или заявка.
         .onChange(of: model.pendingChannelLink, initial: true) { _, link in
             if link != nil { tab = .channels }

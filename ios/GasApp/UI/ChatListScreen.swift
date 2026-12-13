@@ -300,12 +300,20 @@ struct ChatListScreen: View {
         // ждало круга через Tor и несколько секунд ничего не показывало.
         // Ключ такого контакта уже закреплён — сервер здесь не нужен.
         let wanted = name.lowercased()
+        // Имя того, с кем этот чат и так открыт: путь не меняется, и
+        // касание осталось бы без ответа — хотя бы лёгкий отклик.
+        if case let .chat(open)? = path.last, open.peerUsername.lowercased() == wanted {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            return
+        }
         if let row = rows.first(where: { $0.peerUsername.lowercased() == wanted }) {
             path = [.chat(row)]
             return
         }
         guard let messenger = try? CoreStore.shared.current() else { return }
+        model.mentionOpening = name
         Task {
+            defer { model.mentionOpening = nil }
             do {
                 let contact = try await Background.run {
                     try messenger.addContactByMention(username: name, nowMillis: CoreStore.nowMillis)

@@ -1932,20 +1932,28 @@ struct MessageBubble: View {
     /// сообщение — одна строка; длинное — время в конце последней строки,
     /// если там есть место, иначе строкой ниже.
     private var textWithMeta: some View {
-        // Ссылки — нажимаются: GasApp (контакт, канал) — в приложении,
-        // остальные — в браузере (`AppModel.route`).
-        (Text(LinkText.attributed(message.text,
-                                  link: message.outgoing ? GasAppColor.bubbleOutgoingText : GasAppColor.accent))
-            .font(GasFont.text(16))
+        // Ссылки — нажимаются: GasApp (контакт, канал, `@имя`) — в
+        // приложении, остальные — в браузере (`AppModel.route`).
+        // Одной строкой с атрибутами, а не склейкой двух `Text` через `+`:
+        // ссылка — в том же `Text`, что получает касание.
+        Text(textWithPlaceholder)
             .foregroundStyle(textColor)
-         + Text(metaPlaceholder)
-            .font(GasFont.text(11))
-            .foregroundStyle(Color.clear))
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
             .overlay(alignment: .bottomTrailing) {
                 meta.offset(y: 3)
             }
+    }
+
+    /// Текст сообщения и невидимое место под время — одной строкой.
+    private var textWithPlaceholder: AttributedString {
+        var text = LinkText.attributed(message.text,
+                                       link: message.outgoing ? GasAppColor.bubbleOutgoingText : GasAppColor.accent)
+        text.font = GasFont.text(16)
+        var placeholder = AttributedString(metaPlaceholder)
+        placeholder.font = GasFont.text(11)
+        placeholder.foregroundColor = Color.clear
+        return text + placeholder
     }
 
     /// Невидимое место под время: неразрывные пробелы, чтобы оно не
