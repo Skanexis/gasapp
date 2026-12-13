@@ -1633,7 +1633,7 @@ class ChatActivity : AppCompatActivity() {
                     val outcome = withContext(Dispatchers.IO) {
                         runCatching {
                             Core.messenger()
-                                .receiveMessages(device, System.currentTimeMillis())
+                                .receiveMessagesReport(device, System.currentTimeMillis())
                         }
                     }
                     if (outcome.isSuccess) {
@@ -1645,7 +1645,11 @@ class ChatActivity : AppCompatActivity() {
                             runCatching { Core.messenger().sendDeliveryReceipts(System.currentTimeMillis()) }
                         }
                     }
-                    val received = outcome.getOrDefault(0u)
+                    val report = outcome.getOrNull()
+                    // Служебные конверты (кнопки бота под уже показанным
+                    // сообщением) в число сообщений не входят — но экран
+                    // перечитать им тоже нужно.
+                    val received = if (report == null) 0u else report.accepted + report.envelopes
 
                     // По уведомлению сервера экран перечитывается всегда: пришедшее
                     // могло быть не сообщением, а кнопками бота под уже показанным

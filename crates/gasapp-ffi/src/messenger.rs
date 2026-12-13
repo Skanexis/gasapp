@@ -563,6 +563,16 @@ pub struct FfiOutboxReport {
     pub offline: bool,
 }
 
+/// Итог приёма запросом ([`Messenger::receive_messages_report`]).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiReceived {
+    /// Сколько сообщений принято.
+    pub accepted: u32,
+    /// Конвертов в очереди, со служебными (квитанции, кнопки бота): не
+    /// ноль — экрану есть что перечитать, даже если сообщений нет.
+    pub envelopes: u32,
+}
+
 /// Итог приёма конвертов из сокета ([`Messenger::receive_pushed`]).
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct FfiPushed {
@@ -1150,6 +1160,19 @@ impl Messenger {
     /// [`FfiError::Core`] — сервер недоступен либо аккаунт не
     /// зарегистрирован.
     pub fn receive_messages(&self, device_id: String, now_millis: i64) -> Result<u32, FfiError> {
+        Ok(self.receive_messages_report(device_id, now_millis)?.accepted)
+    }
+
+    /// То же, что [`Messenger::receive_messages`], но с числом всех
+    /// конвертов: кнопки бота приходят отдельным конвертом и в число
+    /// сообщений не входят. Пришли следом за текстом, отдельным приёмом, —
+    /// экран без этого числа не перечитывался, и сообщение бота висело без
+    /// кнопки до повторного входа в чат (2026-12-13).
+    ///
+    /// # Errors
+    ///
+    /// Как у [`Messenger::receive_messages`].
+    pub fn receive_messages_report(&self, device_id: String, now_millis: i64) -> Result<FfiReceived, FfiError> {
         let now = Timestamp::from_millis(now_millis);
         // Следом — квитанции о доставке и, скорее всего, ответ.
         crate::tor::prepare_send();
@@ -1158,6 +1181,7 @@ impl Messenger {
         let envelopes = crate::perf::time("receive fetch", || {
             guard(|| self.client.fetch_incoming(&device_id, now))
         })?;
+        let fetched = envelopes.len();
         // Сообщения — сразу, подтверждение сервера — следом
         // (`flush_acknowledgements`): показ не ждёт сетевого запроса.
         // Обработка входящего — миллисекунды, без сети: раньше фоновой
@@ -1195,7 +1219,10 @@ impl Messenger {
         // (`run_post_send`): копии своим устройствам не теряются.
         let _ = self.run_post_send(now_millis);
 
-        u32::try_from(count).map_err(|_| FfiError::InvalidArgument)
+        Ok(FfiReceived {
+            accepted: u32::try_from(count).map_err(|_| FfiError::InvalidArgument)?,
+            envelopes: u32::try_from(fetched).unwrap_or(u32::MAX),
+        })
     }
 
     /// Перечисляет чаты в порядке последней активности.

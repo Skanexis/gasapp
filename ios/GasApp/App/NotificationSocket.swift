@@ -215,13 +215,39 @@ final class NotificationSocket {
     func send(text: String) async -> Bool {
         guard connected, let socket = task else { return false }
         return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-            socket.send(.string(text)) { error in continuation.resume(returning: error == nil) }
+            let once = ResumeOnce(continuation)
+            socket.send(.string(text)) { error in once.resume(error == nil) }
         }
     }
 
     private nonisolated func ping(_ socket: URLSessionWebSocketTask) async -> Bool {
         await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-            socket.sendPing { error in continuation.resume(returning: error == nil) }
+            let once = ResumeOnce(continuation)
+            socket.sendPing { error in once.resume(error == nil) }
         }
+    }
+}
+
+/// Продолжение, которое возобновляется не больше одного раза.
+///
+/// `URLSessionWebSocketTask` зовёт обработчик `sendPing`/`send` иногда
+/// дважды — при обрыве соединения (смена маршрута, сокет закрыт): второй
+/// `resume` того же продолжения Swift считает ошибкой программы и роняет
+/// приложение (1.3.7, 2026-12-13: `.ips` — `CheckedContinuation.resume`
+/// на очереди `NSURLSession-delegate`). Ответ — первый, остальные молча.
+private final class ResumeOnce<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<T, Never>?
+
+    init(_ continuation: CheckedContinuation<T, Never>) {
+        self.continuation = continuation
+    }
+
+    func resume(_ value: T) {
+        lock.lock()
+        let pending = continuation
+        continuation = nil
+        lock.unlock()
+        pending?.resume(returning: value)
     }
 }

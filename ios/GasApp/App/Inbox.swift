@@ -234,9 +234,10 @@ final class Inbox {
             return
         }
         do {
-            let received = try await Background.run {
-                try messenger.receiveMessages(deviceId: device, nowMillis: CoreStore.nowMillis)
+            let report = try await Background.run {
+                try messenger.receiveMessagesReport(deviceId: device, nowMillis: CoreStore.nowMillis)
             }
+            let received = report.accepted
             network.requestSucceeded()
             failuresInRow = 0
             setLastError(nil)
@@ -256,6 +257,10 @@ final class Inbox {
                 revision += 1
                 interval = Self.fastInterval
             } else {
+                // Пришли одни служебные конверты — кнопки бота под уже
+                // показанным сообщением, квитанции: экран перечитывается,
+                // иначе кнопка появлялась только после повторного входа.
+                if report.envelopes > 0 { revision += 1 }
                 if NotificationSocket.shared.connected {
                     // Сокет открыт — новое придёт уведомлением сразу.
                     interval = Self.socketInterval
