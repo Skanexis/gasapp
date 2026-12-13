@@ -376,7 +376,7 @@
       не существует и не может существовать.
     -->
     <string name="recovery_title">Восстановление</string>
-    <string name="recovery_intro">Резервная копия зашифрована ключом восстановления. Ключ есть только у вас: ни сервер, ни мы расшифровать копию не можем.</string>
+    <string name="recovery_intro">Копию открывает только ваш ключ восстановления. Сервер GasApp не знает, чья она, и прочесть её не может.</string>
     <string name="recovery_section_actions">Действия</string>
     <string name="recovery_pill_encrypted">Копия зашифрована</string>
     <string name="recovery_pill_server_cannot">Сервер расшифровать не может</string>
@@ -406,7 +406,7 @@
     <!-- Показ ключа восстановления. -->
     <string name="recovery_key_title">Ключ восстановления</string>
     <string name="recovery_key_explain">Перепишите этот ключ на бумагу и храните отдельно от телефона. Он расшифровывает все ваши резервные копии.</string>
-    <string name="recovery_key_once">Ключ показывается один раз. Приложение его не сохраняет — посмотреть повторно будет негде.</string>
+    <string name="recovery_key_once">Запишите ключ: на новом телефоне только он вернёт переписку. Этот телефон хранит его лишь для ежедневных копий.</string>
     <string name="recovery_key_no_screenshot">Снимок экрана здесь заблокирован: ключ на скриншоте попал бы в галерею, а оттуда в облако.</string>
     <string name="recovery_key_written">Я записал ключ</string>
     <string name="recovery_key_failed">Не удалось создать ключ</string>
@@ -422,8 +422,8 @@
 
     <!-- Восстановление из копии. -->
     <string name="restore_title">Восстановление из копии</string>
-    <string name="restore_intro">Выберите файлы копии в порядке создания: сначала полный снимок, затем инкременты. Если не хватает файла в середине, восстановление не выполняется. Последних файлов приложение проверить не может: без них восстановление пройдёт и вернёт более раннее состояние — вместе с сообщениями, удалёнными позже.</string>
-    <string name="restore_section_files">Файлы копии</string>
+    <string name="restore_intro">Введите ключ восстановления — копия скачается с сервера GasApp. Если копии сохранялись файлами, выберите их ниже: сначала полный снимок, затем добавки.</string>
+    <string name="restore_section_files">Файлы копии (если есть)</string>
     <string name="restore_section_key">Ключ восстановления</string>
     <string name="restore_pick">Выбрать файлы</string>
     <string name="restore_no_files">Файлы не выбраны</string>
@@ -1204,4 +1204,39 @@
     <string name="max_protection_on_done">Максимальная защита включена</string>
     <string name="max_protection_off_done">Максимальная защита выключена</string>
     <string name="max_protection_failed">Не удалось сменить защиту — ничего не изменено</string>
+    <string name="auto_backup_title">Автоматическая копия</string>
+    <string name="auto_backup_on">Автоматическая копия включена</string>
+    <string name="auto_backup_off">Автоматическая копия выключена</string>
+    <string name="auto_backup_explain">Каждый день приложение само сохраняет зашифрованную копию переписки на сервере GasApp. Потеряете телефон — введите ключ на новом, и всё вернётся.</string>
+    <string name="auto_backup_turn_on">Включить автоматическую копию</string>
+    <string name="auto_backup_saving">Сохраняется…</string>
+    <string name="auto_backup_not_yet">Включена, ещё не сохранялась</string>
+    <string name="auto_backup_size">На сервере: %1$s</string>
+    <string name="auto_backup_failed">Последняя попытка не удалась — нет связи с сервером. Повторим позже сами.</string>
+    <string name="auto_backup_saved">Копия сохранена.</string>
+    <string name="auto_backup_enabled_done">Готово: копия сохранена и дальше будет делаться сама каждый день.</string>
+    <string name="auto_backup_enabled_offline">Копия включена, но первая не сохранилась — нет связи. Повторим сами.</string>
+    <string name="auto_backup_own_key">У меня уже есть ключ</string>
+    <string name="auto_backup_show_key">Показать ключ</string>
+    <string name="auto_backup_key_note">Перепишите группы по порядку. Не фотографируйте ключ и не делайте снимок экрана.</string>
+    <string name="auto_backup_file">Копия файлом</string>
+    <string name="auto_backup_turn_off">Выключить автоматическую копию</string>
+    <string name="auto_backup_off_title">Выключить копию?</string>
+    <string name="auto_backup_off_message">Ключ уйдёт с телефона, ежедневные копии прекратятся.</string>
+    <string name="auto_backup_off_delete">Выключить и удалить с сервера</string>
+    <string name="auto_backup_off_keep">Только выключить</string>
+    <string name="auto_backup_deleted">Копия удалена с сервера.</string>
+    <string name="auto_backup_delete_failed">Нет связи с сервером — копия не удалена.</string>
+    <string name="auto_backup_turned_off">Копия выключена. Прежняя копия на сервере открывается тем же ключом.</string>
+    <string name="auto_backup_found_title">Для этого ключа уже есть копия</string>
+    <string name="auto_backup_found_message">На сервере лежит копия (%1$s) — скорее всего, с прежнего телефона. Восстановите её, чтобы вернуть переписку.</string>
+    <string name="auto_backup_found_restore">Восстановить копию</string>
+    <string name="auto_backup_found_replace">Заменить копией этого телефона</string>
+    <string name="auto_backup_replace_title">Заменить копию на сервере?</string>
+    <string name="auto_backup_replace_message">Переписка из прежней копии пропадёт: её заменит то, что есть на этом телефоне.</string>
+    <string name="auto_backup_replace_confirm">Заменить</string>
+    <string name="auto_backup_elsewhere">Для этого ключа на сервере лежит копия с другого телефона. Восстановите её или замените.</string>
+    <string name="auto_backup_no_connection">Нет связи с сервером — попробуйте ещё раз.</string>
+    <string name="restore_downloading">Скачиваем копию…</string>
+    <string name="restore_server_empty">На сервере нет копии для этого ключа. Если копия сохранялась файлами — выберите их.</string>
 </resources>

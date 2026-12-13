@@ -256,8 +256,12 @@ final class PlatformTransport: HttpTransport, @unchecked Sendable {
     static func isBinaryDownload(method: String, path: String) -> Bool {
         guard method.uppercased() == "GET" else { return false }
         if path.hasPrefix("/v1/attachments/") { return true }
+        // Звено резервной копии с сервера — сырые байты (`AutoBackup`).
+        if path.range(of: backupLinkPattern, options: .regularExpression) != nil { return true }
         return path.range(of: channelMediaPattern, options: .regularExpression) != nil
     }
+
+    private static let backupLinkPattern = "^/v1/backups/[0-9]+$"
 
     private static let channelMediaPattern =
         "^/v1/channels/(feed|reader/[0-9a-f-]{36})/[0-9a-f-]{36}/media/[0-9a-f-]{36}$"

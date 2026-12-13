@@ -148,8 +148,8 @@ class RecoveryConfirmActivity : AppCompatActivity() {
     }
 
     private fun done(key: String) {
-        // Ключ уезжает в Recovery Center, чтобы первая копия делалась
-        // без повторного набора 52 символов.
+        // Ключ уезжает в Recovery Center и включает там автоматическую
+        // копию: первая делается сразу, без повторного набора 52 символов.
         startActivity(
             Intent(this, RecoveryCenterActivity::class.java)
                 .putExtra(RecoveryCenterActivity.EXTRA_RECOVERY_KEY, key)

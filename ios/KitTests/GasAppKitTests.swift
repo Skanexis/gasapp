@@ -113,6 +113,11 @@ final class NetworkTests: XCTestCase {
         let uuid = "123e4567-e89b-12d3-a456-426614174000"
         XCTAssertTrue(PlatformTransport.isBinaryDownload(method: "GET", path: "/v1/channels/feed/\(uuid)/media/\(uuid)"))
         XCTAssertFalse(PlatformTransport.isBinaryDownload(method: "GET", path: "/v1/channels/feed/\(uuid)/posts"))
+        // Звено копии — байты; список звеньев — JSON.
+        XCTAssertTrue(PlatformTransport.isBinaryDownload(method: "GET", path: "/v1/backups/0"))
+        XCTAssertTrue(PlatformTransport.isBinaryDownload(method: "GET", path: "/v1/backups/17"))
+        XCTAssertFalse(PlatformTransport.isBinaryDownload(method: "GET", path: "/v1/backups"))
+        XCTAssertFalse(PlatformTransport.isBinaryDownload(method: "PUT", path: "/v1/backups/1"))
     }
 
     func testClosedRouteHasNoSession() {

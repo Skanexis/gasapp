@@ -162,6 +162,8 @@ final class AppModel {
         // только сейчас, при открытой базе.
         Push.shared.sync()
         Push.shared.send()
+        // Автоматическая копия на сервер — раз в сутки, при входе.
+        AutoBackup.shared.runIfDue()
     }
 
     /// Регистрация, прерванная на шаге кода: база открыта, имя и почта —
@@ -265,6 +267,7 @@ final class AppModel {
                 NotificationSocket.shared.reconnectNow()
                 Inbox.shared.hurry()
                 ConnectionStatus.shared.start()
+                AutoBackup.shared.runIfDue()
             }
             backgroundSince = nil
         case .inactive:

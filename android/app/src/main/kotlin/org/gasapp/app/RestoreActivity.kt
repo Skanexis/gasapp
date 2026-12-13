@@ -19,6 +19,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.gasapp.app.components.GasAppButton
 import org.gasapp.app.core.AccountWipe
+import org.gasapp.app.core.AutoBackup
 import org.gasapp.app.core.Core
 import org.gasapp.app.core.SecureWindow
 import uniffi.gasapp.validateRecoveryKey
@@ -28,9 +29,11 @@ import uniffi.gasapp.validateRecoveryKey
  *
  * # Порядок
  *
- * Выбрать файлы цепочки → ввести ключ → восстановить. Кнопка
- * восстановления недоступна, пока не сделано и то, и другое: нажатие,
- * заведомо кончающееся ошибкой, — это не подсказка, а раздражение.
+ * Обычный путь — только ключ: звенья копии скачиваются с сервера GasApp
+ * (`fetchServerBackup`), куда их кладёт автоматическая копия
+ * ([AutoBackup]). Файлы — для тех, кто хранил копии сам: выбранные
+ * файлы применяются вместо сервера. Кнопка доступна, как только ключ
+ * выглядит верным.
  *
  * # 🔐 Про цепочку
  *
@@ -100,6 +103,13 @@ class RestoreActivity : AppCompatActivity() {
 
         findViewById<ImageView>(R.id.restore_back).setOnClickListener { leave() }
 
+        // Ключ уже введён на экране копий (нашлась копия под своим
+        // ключом) — второй раз набирать 52 символа незачем.
+        if (savedInstanceState == null) {
+            intent?.getStringExtra(EXTRA_PRESET_KEY)?.let { findViewById<EditText>(R.id.restore_key).setText(it) }
+        }
+        intent?.removeExtra(EXTRA_PRESET_KEY)
+
         if (recovering) {
             findViewById<TextView>(R.id.restore_title).setText(R.string.recover_title)
             findViewById<TextView>(R.id.restore_intro).setText(R.string.recover_intro)
@@ -158,8 +168,8 @@ class RestoreActivity : AppCompatActivity() {
             },
         )
 
-        findViewById<GasAppButton>(R.id.restore_confirm).isEnabled =
-            keyLooksValid && chosen.isNotEmpty()
+        // Файлы не обязательны: без них копия скачивается с сервера.
+        findViewById<GasAppButton>(R.id.restore_confirm).isEnabled = keyLooksValid
     }
 
     private fun restore() {
@@ -167,14 +177,27 @@ class RestoreActivity : AppCompatActivity() {
         val button = findViewById<GasAppButton>(R.id.restore_confirm)
 
         button.isLoading = true
+        val fromServer = chosen.isEmpty()
+        if (fromServer) showStatus(getString(R.string.restore_downloading))
 
         lifecycleScope.launch {
             val outcome = withContext(Dispatchers.IO) {
                 runCatching {
-                    val links = chosen.map { uri ->
-                        contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                            ?: error("файл не читается")
+                    val links = if (fromServer) {
+                        try {
+                            Core.messenger().fetchServerBackup(key)
+                        } catch (failure: Exception) {
+                            throw DownloadFailed(failure)
+                        }
+                    } else {
+                        chosen.map { uri ->
+                            contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                                ?: error("файл не читается")
+                        }
                     }
+                    // Под этим ключом на сервере пусто: не ошибка ключа и
+                    // не разрыв цепочки — сказать прямо, что копии нет.
+                    if (links.isEmpty()) return@runCatching null
 
                     if (recovering) {
                         // 🔐 Аккаунт — с прежним именем, на новой identity:
@@ -201,7 +224,18 @@ class RestoreActivity : AppCompatActivity() {
             button.isLoading = false
 
             outcome.onSuccess { restored ->
+                if (restored == null) {
+                    showStatus(getString(R.string.restore_server_empty))
+                    return@onSuccess
+                }
                 recovered = true
+                // Копия пришла с сервера — значит, человек ею и пользуется:
+                // ежедневная копия продолжается под тем же ключом. Цепочка
+                // на сервере заменяется полным снимком этого телефона.
+                if (fromServer) {
+                    AutoBackup.enable(this@RestoreActivity, key, allowReplace = true)
+                    AutoBackup.runIfDue(this@RestoreActivity)
+                }
                 showStatus(
                     getString(
                         R.string.restore_done_as_of,
@@ -225,13 +259,20 @@ class RestoreActivity : AppCompatActivity() {
                     )
                     finish()
                 }
-            }.onFailure {
+            }.onFailure { failure ->
                 button.isError = true
-                // Причина не уточняется: «не тот ключ» и «цепочка
+                // Не скачалось — значит, нет связи, и ключ тут ни при чём.
+                // Дальше причина не уточняется: «не тот ключ» и «цепочка
                 // разорвана» различать здесь нечем, а гадать вслух
                 // хуже, чем сказать честно.
                 showStatus(
-                    getString(if (recovering) R.string.recover_failed else R.string.restore_failed),
+                    getString(
+                        when {
+                            failure is DownloadFailed -> R.string.auto_backup_no_connection
+                            recovering -> R.string.recover_failed
+                            else -> R.string.restore_failed
+                        },
+                    ),
                 )
             }
         }
@@ -258,8 +299,14 @@ class RestoreActivity : AppCompatActivity() {
         }
     }
 
+    /** Копия не скачалась с сервера — нет связи, а не ошибка ключа. */
+    private class DownloadFailed(cause: Throwable) : Exception(cause)
+
     companion object {
         /** Режим возвращения аккаунта: `true` — с экрана регистрации. */
         const val EXTRA_RECOVER_ACCOUNT = "recover_account"
+
+        /** Ключ, уже введённый на экране копий. */
+        const val EXTRA_PRESET_KEY = "preset_key"
     }
 }

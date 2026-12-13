@@ -2,7 +2,7 @@
 
 # GasApp Privacy Policy
 
-**Version:** 2026-12-05. This is a translation of
+**Version:** 2026-12-14. This is a translation of
 [the Russian text](privacy-policy.md); if the two differ, the Russian
 text is the reference and the difference is a bug — please report it.
 
@@ -145,6 +145,7 @@ check — it would mean storing a hint for guessing somewhere.
 | In which month the account was active | On which day and at what time |
 | A hash of the email address the account was created with | The address itself (it is not stored after registration) |
 | Whether the account has premium and which channels it created | What the channels say and who reads them |
+| The encrypted automatic backup, if you turned it on: its size and the day it was last updated | Whose backup it is and what is in it: its place is derived from the recovery key, not from the account |
 
 🔐 The server **does not know the sender** of any message. The right to
 send is proven with the recipient's access key, not with the sender's
@@ -508,6 +509,23 @@ We have no access to this database and cannot restore it for you. A
 backup is your choice, and it is encrypted with a recovery key that only
 you know.
 
+**Automatic backup to the GasApp server.** If you turn it on, once a day
+the app encrypts a backup on the phone with your recovery key and puts it
+on our server. The server keeps the ciphertext, its size and the day it
+was last updated — nothing else: the backup's place is derived from the
+recovery key, not from the account, so the server does not know whose
+backup it is and cannot read it. On a new phone the same key brings it
+back — and only that key.
+
+So that backups happen by themselves, the recovery key is kept on the
+phone — in hardware-backed storage (Keychain on iPhone, Android Keystore)
+— and is shown only after your PIN. The backup is deleted from the server
+with "Turn off and delete from server", when you delete your account (the
+app deletes it first), and by itself if it has not been updated for 365
+days. An emergency wipe of the phone removes the key from it, but not the
+backup on the server: the same key still restores it. The app can still
+make a backup to a file, without the server.
+
 🔐 **Disappearing messages are not included in backups.** An uploaded
 backup lives with whoever stores it, and nothing can erase a message from
 it on a timer. So a restore never brings disappearing messages back — even
@@ -570,6 +588,7 @@ server sees it; with the built-in Tor it does not — see
 | Push notification token | To wake your phone when something arrives, if you turn notifications on | Performance of the contract (Art. 6(1)(b)); you can turn it off at any time |
 | Reports, the proof attached to them, moderation decisions | To keep the service safe and enforce the rules | Legitimate interest (Art. 6(1)(f)) and, where applicable, legal obligations (Art. 6(1)(c)) |
 | Anonymous speed summaries (no account or device) | To find and fix delivery delays | Legitimate interest (Art. 6(1)(f)); the data is anonymous |
+| The encrypted automatic backup (if you turned it on) | To bring your messages back on a new phone | Performance of the contract (Art. 6(1)(b)); you can turn it off and delete it at any time |
 | Emails you send to our addresses | To answer you | Legitimate interest (Art. 6(1)(f)) |
 | Information we must preserve or disclose by law | To comply with the law, including reports of child sexual abuse | Legal obligation (Art. 6(1)(c)) |
 
@@ -675,8 +694,8 @@ Removed from the server: the username, the identity key, all devices of
 the account, signed and one-time prekeys, undelivered envelopes, push
 tokens and sealed-sender access keys, as well as the hash of the email
 address, the premium flag and every channel you created together with
-its posts. The address is then free: a new account can be created with
-it.
+its posts, as well as the automatic backup if it is on for this phone.
+The address is then free: a new account can be created with it.
 
 ⚠️ Not removed: posts of your channels that readers have already
 downloaded stay on their phones, and the mail service's log of the code

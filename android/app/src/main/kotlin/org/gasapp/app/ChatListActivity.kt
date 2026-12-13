@@ -299,6 +299,8 @@ class ChatListActivity : AppCompatActivity() {
         warnAboutScreenReaders()
         // Приложение открыто: уведомление «есть новое» больше не нужно.
         NotifySetup.onAppOpened(this)
+        // Автоматическая копия на сервер — раз в сутки, при входе.
+        org.gasapp.app.core.AutoBackup.runIfDue(this)
 
         // Сначала — то, что уже лежит на устройстве: это миллисекунды.
         // Очередь с сервера забирается следом и список не задерживает.

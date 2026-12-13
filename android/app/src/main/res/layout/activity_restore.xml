@@ -60,29 +60,6 @@
             <TextView
                 style="@style/GasAppSectionLabel"
                 android:layout_marginTop="@dimen/space_l"
-                android:text="@string/restore_section_files" />
-
-            <LinearLayout style="@style/GasAppPanel">
-
-                <org.gasapp.app.components.GasAppButton
-                    android:id="@+id/restore_pick"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="@string/restore_pick"
-                    app:buttonVariant="secondary" />
-
-                <TextView
-                    android:id="@+id/restore_files"
-                    style="@style/GasAppText.Caption.Muted"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="@dimen/space_s"
-                    android:text="@string/restore_no_files" />
-            </LinearLayout>
-
-            <TextView
-                style="@style/GasAppSectionLabel"
-                android:layout_marginTop="@dimen/space_l"
                 android:text="@string/restore_section_key" />
 
             <LinearLayout style="@style/GasAppPanel">
@@ -118,6 +95,29 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="@dimen/space_s"
                     android:text="@string/restore_key_empty" />
+            </LinearLayout>
+
+            <TextView
+                style="@style/GasAppSectionLabel"
+                android:layout_marginTop="@dimen/space_l"
+                android:text="@string/restore_section_files" />
+
+            <LinearLayout style="@style/GasAppPanel">
+
+                <org.gasapp.app.components.GasAppButton
+                    android:id="@+id/restore_pick"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/restore_pick"
+                    app:buttonVariant="secondary" />
+
+                <TextView
+                    android:id="@+id/restore_files"
+                    style="@style/GasAppText.Caption.Muted"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/space_s"
+                    android:text="@string/restore_no_files" />
             </LinearLayout>
 
             <TextView

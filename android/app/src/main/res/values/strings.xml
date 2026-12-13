@@ -378,7 +378,7 @@ No GasApp yet? The link shows where to get it.</string>
 
     <!-- Recovery -->
     <string name="recovery_title">Recovery</string>
-    <string name="recovery_intro">Your backup is encrypted with a recovery key. Only you have that key: neither we nor the server can decrypt the backup.</string>
+    <string name="recovery_intro">Only your recovery key opens the backup. The GasApp server doesn\'t know whose it is and can\'t read it.</string>
     <string name="recovery_section_actions">Actions</string>
     <string name="recovery_pill_encrypted">Backup is encrypted</string>
     <string name="recovery_pill_server_cannot">The server cannot decrypt it</string>
@@ -404,7 +404,7 @@ No GasApp yet? The link shows where to get it.</string>
     <string name="recovery_warning">If you lose this key, your data cannot be recovered. Not even by us. There is no reset by email or SMS — and that is exactly why nobody else can read your messages.</string>
     <string name="recovery_key_title">Recovery key</string>
     <string name="recovery_key_explain">Write this key down on paper and keep it away from your phone. It decrypts all of your backups.</string>
-    <string name="recovery_key_once">The key is shown only once. The app does not keep it, so you will not be able to look it up later.</string>
+    <string name="recovery_key_once">Write the key down: on a new phone it is the only way to get your chats back. This phone keeps it only to make daily backups.</string>
     <string name="recovery_key_no_screenshot">Screenshots are blocked here: a key in a screenshot would land in your gallery, and from there in the cloud.</string>
     <string name="recovery_key_written">I have written the key down</string>
     <string name="recovery_key_failed">Could not create the key</string>
@@ -418,8 +418,8 @@ No GasApp yet? The link shows where to get it.</string>
 
     <!-- Restore -->
     <string name="restore_title">Restore from a backup</string>
-    <string name="restore_intro">Pick the backup files in the order they were made: the full snapshot first, then the increments. If a file in the middle is missing, nothing is restored. The app cannot check for the newest files: without them, the restore still succeeds but brings back an older state — including messages you deleted later.</string>
-    <string name="restore_section_files">Backup files</string>
+    <string name="restore_intro">Enter your recovery key — the backup downloads from the GasApp server. If you saved backups to files, choose them below: the full snapshot first, then the increments.</string>
+    <string name="restore_section_files">Backup files (optional)</string>
     <string name="restore_section_key">Recovery key</string>
     <string name="restore_pick">Choose files</string>
     <string name="restore_no_files">No files chosen</string>
@@ -1151,4 +1151,39 @@ No GasApp yet? The link shows where to get it.</string>
     <string name="max_protection_on_done">Maximum protection is on</string>
     <string name="max_protection_off_done">Maximum protection is off</string>
     <string name="max_protection_failed">Could not change the protection — nothing was changed</string>
+    <string name="auto_backup_title">Automatic backup</string>
+    <string name="auto_backup_on">Automatic backup is on</string>
+    <string name="auto_backup_off">Automatic backup is off</string>
+    <string name="auto_backup_explain">Every day the app saves an encrypted copy of your chats to the GasApp server by itself. Lose your phone — enter the key on a new one and everything comes back.</string>
+    <string name="auto_backup_turn_on">Turn on automatic backup</string>
+    <string name="auto_backup_saving">Saving…</string>
+    <string name="auto_backup_not_yet">On, not saved yet</string>
+    <string name="auto_backup_size">On the server: %1$s</string>
+    <string name="auto_backup_failed">The last attempt failed — no connection to the server. We\'ll retry later by ourselves.</string>
+    <string name="auto_backup_saved">Backup saved.</string>
+    <string name="auto_backup_enabled_done">Done: the backup is saved and will now run by itself every day.</string>
+    <string name="auto_backup_enabled_offline">Backup is on, but the first one didn\'t save — no connection. We\'ll retry by ourselves.</string>
+    <string name="auto_backup_own_key">I already have a key</string>
+    <string name="auto_backup_show_key">Show the key</string>
+    <string name="auto_backup_key_note">Copy the groups in order. Don\'t photograph the key or take a screenshot.</string>
+    <string name="auto_backup_file">Back up to a file</string>
+    <string name="auto_backup_turn_off">Turn off automatic backup</string>
+    <string name="auto_backup_off_title">Turn off backup?</string>
+    <string name="auto_backup_off_message">The key will be removed from this phone and daily backups will stop.</string>
+    <string name="auto_backup_off_delete">Turn off and delete from server</string>
+    <string name="auto_backup_off_keep">Just turn off</string>
+    <string name="auto_backup_deleted">The backup was deleted from the server.</string>
+    <string name="auto_backup_delete_failed">No connection — the backup wasn\'t deleted.</string>
+    <string name="auto_backup_turned_off">Backup is off. The earlier backup on the server still opens with the same key.</string>
+    <string name="auto_backup_found_title">This key already has a backup</string>
+    <string name="auto_backup_found_message">There is a backup on the server (%1$s), probably from your previous phone. Restore it to get your chats back.</string>
+    <string name="auto_backup_found_restore">Restore the backup</string>
+    <string name="auto_backup_found_replace">Replace with this phone\'s data</string>
+    <string name="auto_backup_replace_title">Replace the backup on the server?</string>
+    <string name="auto_backup_replace_message">Messages in the earlier backup will be lost: it will be replaced by what is on this phone.</string>
+    <string name="auto_backup_replace_confirm">Replace</string>
+    <string name="auto_backup_elsewhere">The server holds a backup for this key made on another phone. Restore it or replace it.</string>
+    <string name="auto_backup_no_connection">No connection to the server — try again.</string>
+    <string name="restore_downloading">Downloading the backup…</string>
+    <string name="restore_server_empty">There is no backup for this key on the server. If you saved it to files, choose them.</string>
 </resources>

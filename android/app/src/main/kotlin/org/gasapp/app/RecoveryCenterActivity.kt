@@ -17,6 +17,7 @@ import kotlinx.coroutines.withContext
 import org.gasapp.app.components.GasAppButton
 import org.gasapp.app.components.GasAppDialog
 import org.gasapp.app.components.GasAppTextField
+import org.gasapp.app.core.AutoBackup
 import org.gasapp.app.core.Core
 import org.gasapp.app.core.Reauth
 import org.gasapp.app.core.SecureWindow
@@ -29,32 +30,35 @@ import java.util.Locale
 /**
  * Recovery Center (раздел 12.4 плана).
  *
- * # Что здесь можно сделать
+ * # Главное здесь — автоматическая копия
  *
- * Создать ключ восстановления, сделать копию, восстановиться из копии
- * и сменить ключ. Всё, кроме первого, требует уже созданного ключа —
- * поэтому кнопки включаются по состоянию, а не показываются всегда.
+ * Включить — записать ключ восстановления — и дальше копия на сервер
+ * GasApp делается сама, раз в сутки ([AutoBackup]). На новом телефоне
+ * достаточно ввести тот же ключ. Копия файлом осталась строкой для тех,
+ * кто хранит копии сам.
  *
- * # 🔐 Чего здесь нет и не будет
+ * # 🔐 Про ключ
  *
- * Показа существующего ключа. Ключ показывается **один раз**, в момент
- * создания, и нигде не хранится — ни в базе, ни в файле. Кнопка
- * «показать ключ» потребовала бы его хранить, а хранимый ключ
- * означает, что изъятое устройство отдаёт вместе с собой и все копии.
- *
- * Поэтому «проверить ключ» здесь — это ввести его заново на экране
- * восстановления, а не посмотреть.
+ * Для ежедневной копии ключ хранится на телефоне — зашифрованным ключом
+ * Android Keystore (решение владельца, 2026-12-13) — и показывается
+ * только после PIN. Сервер ключа не видит и не знает, чья это копия:
+ * место копии выводится из ключа, а не из аккаунта.
  */
 class RecoveryCenterActivity : AppCompatActivity() {
 
+    /** Сколько копия занимает на сервере — подпись под состоянием. */
+    private var serverBytes: Long? = null
+
     /**
-     * Ключ, показанный пользователю в этой сессии.
-     *
-     * 🔐 Живёт в памяти экрана и только до его закрытия: нужен, чтобы
-     * сделать первую копию сразу после создания ключа, не заставляя
-     * человека набирать 52 символа. Обнуляется в [onDestroy].
+     * Ключ, только что созданный и сверенный на соседнем экране: с ним
+     * включается автоматическая копия. Берётся только при первом
+     * создании экрана — после поворота intent приходит прежним, и копия
+     * включилась бы второй раз.
      */
-    private var pendingKey: String? = null
+    private var keyToEnable: String? = null
+
+    /** Копию на сервер начал этот экран — «Сохраняется…» с первого кадра. */
+    private var saving = false
 
     /** Куда сохранить собранный файл копии. */
     private var pendingArchive: ByteArray? = null
@@ -90,6 +94,9 @@ class RecoveryCenterActivity : AppCompatActivity() {
 
         setContentView(R.layout.activity_recovery_center)
 
+        if (savedInstanceState == null) keyToEnable = intent?.getStringExtra(EXTRA_RECOVERY_KEY)
+        intent?.removeExtra(EXTRA_RECOVERY_KEY)
+
         findViewById<ImageView>(R.id.recovery_back).setOnClickListener { finish() }
 
         // 🔐 Новый ключ восстановления — только владельцу (аудит
@@ -100,7 +107,25 @@ class RecoveryCenterActivity : AppCompatActivity() {
                 startActivity(Intent(this, RecoveryKeyActivity::class.java))
             }
         }
-        findViewById<GasAppButton>(R.id.recovery_backup_now).setOnClickListener { backupNow() }
+        findViewById<GasAppButton>(R.id.recovery_backup_now).setOnClickListener { backupToServerNow() }
+        SettingsRow.bind(
+            root = findViewById(R.id.recovery_own_key),
+            label = R.string.auto_backup_own_key,
+            icon = R.drawable.ic_key,
+            onClick = ::useOwnKey,
+        )
+        SettingsRow.bind(
+            root = findViewById(R.id.recovery_show_key),
+            label = R.string.auto_backup_show_key,
+            icon = R.drawable.ic_eye_small,
+            onClick = ::showStoredKey,
+        )
+        SettingsRow.bind(
+            root = findViewById(R.id.recovery_file_backup),
+            label = R.string.auto_backup_file,
+            icon = R.drawable.ic_file,
+            onClick = ::backupNow,
+        )
         SettingsRow.bind(
             root = findViewById(R.id.recovery_restore),
             label = R.string.recovery_restore,
@@ -113,109 +138,294 @@ class RecoveryCenterActivity : AppCompatActivity() {
             icon = R.drawable.ic_key,
             onClick = ::newKey,
         )
+        SettingsRow.bind(
+            root = findViewById(R.id.recovery_turn_off),
+            label = R.string.auto_backup_turn_off,
+            icon = R.drawable.ic_trash,
+            destructive = true,
+            onClick = ::turnOff,
+        )
     }
 
     override fun onStart() {
         super.onStart()
 
-        // Ключ, только что созданный на соседнем экране, приезжает сюда
-        // через intent: держать его в статическом поле значило бы
-        // оставить его в памяти процесса после закрытия экрана.
-        intent?.getStringExtra(EXTRA_RECOVERY_KEY)?.let {
-            pendingKey = it
-            intent.removeExtra(EXTRA_RECOVERY_KEY)
+        // Ключ, только что созданный и сверенный на соседнем экране,
+        // приезжает сюда через intent и сразу включает автоматическую
+        // копию: первая делается тут же, без второго ввода ключа.
+        keyToEnable?.let { key ->
+            keyToEnable = null
+            turnOn(key, replace = false)
         }
 
         render()
+        refreshServerSize()
+        // Ежедневная копия упёрлась в копию другого телефона: сказать
+        // здесь, а «Сохранить сейчас» откроет выбор.
+        if (AutoBackup.enabled(this) && AutoBackup.outcome == AutoBackup.Outcome.ExistsElsewhere) {
+            showStatus(getString(R.string.auto_backup_elsewhere))
+        }
+        // Ежедневная копия уже идёт (начата при входе в приложение):
+        // дождаться её и показать итог, а не застывшее «Сохраняется…».
+        if (AutoBackup.running && !saving) {
+            lifecycleScope.launch {
+                while (AutoBackup.running) kotlinx.coroutines.delay(RUNNING_POLL_MILLIS)
+                refreshServerSize()
+                render()
+            }
+        }
     }
 
-    /**
-     * 🔐 Ключ не переживает экран.
-     *
-     * Строка Kotlin не обнуляется явно — сборщик мусора делает это
-     * когда захочет, — но ссылка снимается сразу, и после этого ключ
-     * недостижим. Это предел того, что даёт JVM; настоящее обнуление
-     * секретов живёт в Rust, где для этого есть `Secret<T>`.
-     */
+    /** Собранный файл копии не переживает экран. */
     override fun onDestroy() {
-        pendingKey = null
         pendingArchive = null
+        keyToEnable = null
 
         super.onDestroy()
     }
 
     private fun render() {
+        val auto = AutoBackup.enabled(this)
         val status = runCatching { Core.messenger().backupStatus() }.getOrNull()
-
         val configured = status?.configured == true
 
         // Состояние не только цветом (раздел 20.5): значок и слова
-        // тоже разные — щит с галочкой у настроенной копии, ключ
-        // у ненастроенной.
+        // тоже разные — щит с галочкой у включённой копии, ключ
+        // у выключенной.
         val stateColor = androidx.core.content.ContextCompat.getColor(
             this,
-            if (configured) R.color.status_ok else R.color.status_warn,
+            if (auto) R.color.status_ok else R.color.status_warn,
         )
         findViewById<ImageView>(R.id.recovery_state_icon).apply {
-            setImageResource(if (configured) R.drawable.ic_shield_check else R.drawable.ic_key)
+            setImageResource(if (auto) R.drawable.ic_shield_check else R.drawable.ic_key)
             imageTintList = android.content.res.ColorStateList.valueOf(stateColor)
             backgroundTintList = android.content.res.ColorStateList.valueOf(
                 androidx.core.content.ContextCompat.getColor(
                     this@RecoveryCenterActivity,
-                    if (configured) R.color.status_ok_dim else R.color.status_warn_dim,
+                    if (auto) R.color.status_ok_dim else R.color.status_warn_dim,
                 ),
             )
         }
         findViewById<TextView>(R.id.recovery_state_title).setText(
-            if (configured) R.string.recovery_state_on else R.string.recovery_state_off,
+            if (auto) R.string.auto_backup_on else R.string.auto_backup_off,
         )
 
-        findViewById<TextView>(R.id.recovery_last).text = when (val at = status?.lastBackupAtMillis) {
-            null -> getString(R.string.recovery_never)
-            else -> getString(R.string.recovery_last, formatMoment(at))
+        val running = saving || AutoBackup.running
+        findViewById<TextView>(R.id.recovery_last).text = when {
+            running -> getString(R.string.auto_backup_saving)
+            auto -> listOfNotNull(
+                AutoBackup.lastSavedMillis(this)?.let { getString(R.string.recovery_last, formatMoment(it)) }
+                    ?: getString(R.string.auto_backup_not_yet),
+                serverBytes?.let { getString(R.string.auto_backup_size, formatSize(it)) },
+            ).joinToString(" · ")
+            else -> when (val at = status?.lastBackupAtMillis) {
+                null -> getString(R.string.recovery_never)
+                else -> getString(R.string.recovery_last, formatMoment(at))
+            }
+        }
+        findViewById<View>(R.id.recovery_explain).visibility = if (auto) View.GONE else View.VISIBLE
+
+        // Главное действие — одно на экран (UI kit): пока копия выключена —
+        // включить её, когда включена — сохранить сейчас.
+        findViewById<GasAppButton>(R.id.recovery_create).visibility = if (auto) View.GONE else View.VISIBLE
+        findViewById<GasAppButton>(R.id.recovery_backup_now).apply {
+            visibility = if (auto) View.VISIBLE else View.GONE
+            isLoading = running
         }
 
-        // Копию можно сделать, только когда есть чем её зашифровать:
-        // либо ключ создан прямо сейчас, либо цепочка уже начата и
-        // ключ надо ввести.
-        val hasKey = pendingKey != null || configured
-        // Главное действие — одно на экран (UI kit): пока ключа нет —
-        // создать его, когда есть — сделать копию. Погашенная кнопка
-        // «Сделать копию» рядом с «Создать ключ» только мешала.
-        findViewById<GasAppButton>(R.id.recovery_backup_now).visibility = if (hasKey) View.VISIBLE else View.GONE
-        findViewById<GasAppButton>(R.id.recovery_create).visibility = if (hasKey) View.GONE else View.VISIBLE
+        findViewById<View>(R.id.recovery_own_key).visibility = if (auto) View.GONE else View.VISIBLE
+        findViewById<View>(R.id.recovery_show_key).visibility = if (auto) View.VISIBLE else View.GONE
+        // Копия файлом и копия на сервер ведут одну цепочку звеньев:
+        // вперемешку в файлах остались бы дыры. Файлом — пока
+        // автоматическая выключена.
+        findViewById<View>(R.id.recovery_file_backup).visibility = if (auto) View.GONE else View.VISIBLE
         // Сменить можно только существующий ключ.
-        findViewById<View>(R.id.recovery_new_key).visibility = if (configured) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.recovery_new_key).visibility = if (configured || auto) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.recovery_turn_off).visibility = if (auto) View.VISIBLE else View.GONE
     }
 
-    /**
-     * Собирает резервную копию и предлагает сохранить её файлом.
-     *
-     * Ключ берётся из этой сессии, если он только что создан; иначе
-     * пользователя просят ввести его. Второго пути нет — ключ нигде
-     * не хранится.
-     */
-    private fun backupNow() {
-        // Ключа под рукой нет — значит, его надо спросить: приложение
-        // его не хранит и достать неоткуда.
-        // 🔐 Копия под введённым ключом — только по PIN: иначе тот, кому
-        // дали разблокированный телефон, ввёл бы свой ключ и унёс копию
-        // (а с ней и аккаунт). Ключ этой сессии создан уже после PIN.
-        val key = pendingKey ?: return Reauth.require(this, R.string.reauth_recovery) {
-            askForKey { typed -> runBackup(typed, entered = true) }
+    private fun refreshServerSize() {
+        if (!AutoBackup.enabled(this)) return
+        lifecycleScope.launch {
+            serverBytes = AutoBackup.serverBytes(this@RecoveryCenterActivity)
+            render()
         }
+    }
 
-        runBackup(key)
+    /** Новая цепочка под этим ключом и первая копия сразу. */
+    private fun turnOn(key: String, replace: Boolean) {
+        lifecycleScope.launch {
+            // Прежняя цепочка (копии файлом под другим ключом) забыта:
+            // первое звено на сервере будет полным снимком.
+            withContext(Dispatchers.IO) { runCatching { Core.messenger().forgetBackupChain() } }
+            if (!AutoBackup.enable(this@RecoveryCenterActivity, key, allowReplace = replace)) {
+                // Keystore отказал: ключ сохранить негде, и копия
+                // не включена — сказать, а не делать вид.
+                showStatus(getString(R.string.recovery_failed))
+                render()
+                return@launch
+            }
+            report(runSaving(replace), key, first = true)
+        }
+    }
+
+    private fun backupToServerNow() {
+        val key = AutoBackup.storedKey(this) ?: return
+        lifecycleScope.launch {
+            report(runSaving(replace = false), key, first = false)
+        }
+    }
+
+    private suspend fun runSaving(replace: Boolean): AutoBackup.Outcome {
+        saving = true
+        render()
+        return try {
+            AutoBackup.run(this, replace)
+        } finally {
+            saving = false
+        }
+    }
+
+    private suspend fun report(outcome: AutoBackup.Outcome, key: String, first: Boolean) {
+        when (outcome) {
+            AutoBackup.Outcome.Saved ->
+                showStatus(getString(if (first) R.string.auto_backup_enabled_done else R.string.auto_backup_saved))
+            AutoBackup.Outcome.ExistsElsewhere -> {
+                // Под этим ключом лежит цепочка другого телефона, а своей
+                // у этого нет: молча заменять нельзя. Решает человек —
+                // восстановить её или заменить (как «Разобраться» на iOS).
+                showStatus(getString(R.string.auto_backup_elsewhere))
+                showFound(key, AutoBackup.serverBytes(this) ?: 0L)
+            }
+            AutoBackup.Outcome.Failed ->
+                showStatus(getString(if (first) R.string.auto_backup_enabled_offline else R.string.auto_backup_failed))
+            AutoBackup.Outcome.None -> Unit
+        }
+        refreshServerSize()
+        render()
     }
 
     /**
-     * Спрашивает ключ восстановления для очередной копии.
+     * Свой ключ: сначала — нет ли под ним копии с другого телефона.
      *
-     * 🔐 Введённый ключ не запоминается дальше одной операции:
-     * поле [pendingKey] заполняется только тем ключом, который
-     * приложение само что создало и ещё не дало забыть.
+     * 🔐 Только по PIN: иначе тот, кому дали разблокированный телефон,
+     * завёл бы копию под своим ключом и унёс переписку.
      */
-    private fun askForKey(onEntered: (String) -> Unit) {
+    private fun useOwnKey() = Reauth.require(this, R.string.reauth_recovery) {
+        askForKey(R.string.auto_backup_turn_on) { key ->
+            lifecycleScope.launch {
+                val found = withContext(Dispatchers.IO) {
+                    runCatching { Core.messenger().serverBackupInfo(key) }
+                }
+                found.onSuccess { info ->
+                    if (info.links > 0u) showFound(key, info.bytes.toLong()) else turnOn(key, replace = false)
+                }.onFailure { showStatus(getString(R.string.auto_backup_no_connection)) }
+            }
+        }
+    }
+
+    /**
+     * Под этим ключом на сервере уже есть копия: восстановить её —
+     * или, явно и со второго подтверждения, заменить данными телефона.
+     */
+    private fun showFound(key: String, bytes: Long) {
+        GasAppDialog(this)
+            .title(R.string.auto_backup_found_title)
+            .message(getString(R.string.auto_backup_found_message, formatSize(bytes)))
+            .secondary(R.string.auto_backup_found_replace) { confirmReplace(key) }
+            .primary(R.string.auto_backup_found_restore) {
+                startActivity(
+                    Intent(this, RestoreActivity::class.java)
+                        .putExtra(RestoreActivity.EXTRA_PRESET_KEY, key),
+                )
+            }
+            .show()
+    }
+
+    private fun confirmReplace(key: String) {
+        GasAppDialog(this)
+            .title(R.string.auto_backup_replace_title)
+            .message(R.string.auto_backup_replace_message)
+            .secondary()
+            .primary(R.string.auto_backup_replace_confirm, GasAppDialog.Tone.Danger) { turnOn(key, replace = true) }
+            .show()
+    }
+
+    /** 🔐 Сохранённый ключ — только после PIN и без снимков экрана. */
+    private fun showStoredKey() = Reauth.require(this, R.string.reauth_recovery) {
+        val key = AutoBackup.storedKey(this) ?: return@require
+        val parts = key.split('-')
+        val prefix = parts.firstOrNull().orEmpty()
+        // Те же строки по три группы, что и на экране создания ключа.
+        val wrapped = parts.drop(1)
+            .chunked(KEY_GROUPS_PER_LINE)
+            .mapIndexed { index, line ->
+                if (index == 0) "$prefix-${line.joinToString("-")}" else line.joinToString("-")
+            }
+            .joinToString("\n")
+        val keyView = TextView(this).apply {
+            text = wrapped
+            typeface = android.graphics.Typeface.MONOSPACE
+            textSize = 17f
+            setLineSpacing(0f, 1.25f)
+            setTextColor(androidx.core.content.ContextCompat.getColor(context, R.color.text_primary))
+            setTextIsSelectable(false)
+        }
+        GasAppDialog(this)
+            .title(R.string.recovery_key_title)
+            .message(R.string.auto_backup_key_note)
+            .content(keyView)
+            .primary(R.string.action_close)
+            .alwaysSecure()
+            .show()
+    }
+
+    /** Выключить; второй вопрос — удалить ли копию с сервера. */
+    private fun turnOff() {
+        GasAppDialog(this)
+            .title(R.string.auto_backup_off_title)
+            .message(R.string.auto_backup_off_message)
+            .secondary(R.string.auto_backup_off_keep) {
+                AutoBackup.disable(this)
+                serverBytes = null
+                showStatus(getString(R.string.auto_backup_turned_off))
+                render()
+            }
+            .primary(R.string.auto_backup_off_delete, GasAppDialog.Tone.Danger) {
+                lifecycleScope.launch {
+                    val deleted = AutoBackup.deleteFromServer(this@RecoveryCenterActivity)
+                    if (deleted) serverBytes = null
+                    showStatus(
+                        getString(if (deleted) R.string.auto_backup_deleted else R.string.auto_backup_delete_failed),
+                    )
+                    render()
+                }
+            }
+            .show()
+    }
+
+    /**
+     * Собирает резервную копию и предлагает сохранить её файлом —
+     * для тех, кто хранит копии сам, а не на сервере.
+     *
+     * 🔐 Копия под введённым ключом — только по PIN: иначе тот, кому
+     * дали разблокированный телефон, ввёл бы свой ключ и унёс копию
+     * (а с ней и аккаунт).
+     */
+    private fun backupNow() = Reauth.require(this, R.string.reauth_recovery) {
+        askForKey { typed -> runBackup(typed, entered = true) }
+    }
+
+    /**
+     * Спрашивает ключ восстановления.
+     *
+     * 🔐 Введённый ключ живёт одну операцию; сохраняется он только
+     * явным включением автоматической копии ([AutoBackup.enable]).
+     */
+    private fun askForKey(
+        @androidx.annotation.StringRes action: Int = R.string.recovery_backup_now,
+        onEntered: (String) -> Unit,
+    ) {
         val input = GasAppTextField(this).apply {
             setHint(R.string.restore_key_hint)
             inputType = android.text.InputType.TYPE_CLASS_TEXT or
@@ -237,7 +447,7 @@ class RecoveryCenterActivity : AppCompatActivity() {
             .title(R.string.recovery_key_needed)
             .content(input)
             .secondary()
-            .primary(R.string.recovery_backup_now, closeOnClick = false) { dialog ->
+            .primary(action, closeOnClick = false) { dialog ->
                 val entered = input.text.toString()
 
                 // Контрольная сумма проверяется до дорогого Argon2id:
@@ -258,8 +468,7 @@ class RecoveryCenterActivity : AppCompatActivity() {
     }
 
     private fun runBackup(key: String, entered: Boolean = false) {
-        val button = findViewById<GasAppButton>(R.id.recovery_backup_now)
-        button.isLoading = true
+        showStatus(getString(R.string.auto_backup_saving))
 
         lifecycleScope.launch {
             // Argon2id с 256 МиБ памяти и чтение всей базы: главный
@@ -274,8 +483,6 @@ class RecoveryCenterActivity : AppCompatActivity() {
                 }
             }
 
-            button.isLoading = false
-
             outcome.onSuccess { backup ->
                 pendingArchive = backup.archive
                 showStatus(
@@ -288,7 +495,6 @@ class RecoveryCenterActivity : AppCompatActivity() {
                 )
                 askWhereToSave(backup.generation.toInt())
             }.onFailure { error ->
-                button.isError = true
                 // Введённый ключ не того ряда копий: ядро отказало до
                 // сборки файла (см. `BackupService::create`).
                 val wrongKey = entered &&
@@ -357,7 +563,10 @@ class RecoveryCenterActivity : AppCompatActivity() {
             .primary(R.string.recovery_new_key_confirm) {
                 runCatching { Core.messenger().forgetBackupChain() }
                     .onSuccess {
-                        pendingKey = null
+                        // Новый ключ — новая копия на сервере: подтверждение
+                        // ключа включит её заново (см. onStart).
+                        AutoBackup.disable(this)
+                        serverBytes = null
                         startActivity(Intent(this, RecoveryKeyActivity::class.java))
                     }
                     .onFailure { showStatus(getString(R.string.recovery_failed)) }
@@ -374,6 +583,9 @@ class RecoveryCenterActivity : AppCompatActivity() {
         }
     }
 
+    private fun formatSize(bytes: Long): String =
+        android.text.format.Formatter.formatShortFileSize(this, bytes)
+
     private fun formatMoment(millis: Long): String =
         SimpleDateFormat("d MMMM, HH:mm", Locale.getDefault()).format(Date(millis))
 
@@ -387,6 +599,12 @@ class RecoveryCenterActivity : AppCompatActivity() {
 
         /** Ключ восстановления, переданный с экрана его создания. */
         const val EXTRA_RECOVERY_KEY: String = "recovery_key"
+
+        /** Групп ключа в строке — как на экране создания ключа. */
+        private const val KEY_GROUPS_PER_LINE = 3
+
+        /** Как часто смотреть, закончилась ли начатая без экрана копия. */
+        private const val RUNNING_POLL_MILLIS = 500L
 
         /**
          * Тип файла копии.

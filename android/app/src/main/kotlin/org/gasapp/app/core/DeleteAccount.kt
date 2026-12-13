@@ -57,6 +57,11 @@ object DeleteAccount {
      *   здесь: экран обязан отличить «не удалено» от «удалено».
      */
     fun run(context: Context): Outcome {
+        // Автоматическая копия на сервере с аккаунтом не связана: сервер
+        // не знает, чья она, и сам удалить её вместе с аккаунтом не может.
+        // Удаляет приложение — ключом, пока он есть, и до аккаунта: нет
+        // связи — исключение, и на устройстве снова ничего не тронуто.
+        AutoBackup.storedKey(context)?.let { key -> Core.messenger().deleteServerBackup(key) }
         val report = Core.messenger().deleteAccount(System.currentTimeMillis())
 
         return Outcome(report = report, wiped = AccountWipe.wipe(context))

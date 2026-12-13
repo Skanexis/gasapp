@@ -3,6 +3,10 @@
 <!--
   Recovery Center (раздел 12.4 плана).
 
+  Главное — автоматическая копия на сервер GasApp (AutoBackup): включить
+  её и забыть. Копия файлом осталась строкой группы для тех, кто хранит
+  копии сам.
+
   Сверху — состояние копии одной карточкой и одно главное действие
   (UI kit: одна главная кнопка на экран): пока ключа нет — создать
   его, когда есть — сделать копию. Прочие действия — строками группы,
@@ -91,6 +95,18 @@
                     android:layout_marginTop="@dimen/space_xs"
                     tools:text="No backups yet" />
 
+                <!-- Что даёт автоматическая копия — пока она выключена. -->
+                <TextView
+                    android:id="@+id/recovery_explain"
+                    style="@style/GasAppText.Body.Secondary"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/space_m"
+                    android:gravity="center"
+                    android:text="@string/auto_backup_explain"
+                    android:visibility="gone"
+                    tools:visibility="visible" />
+
                 <!--
                   Два свойства копии, верные всегда: галочкой, а не
                   абзацем — их видно, не читая.
@@ -116,7 +132,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="@dimen/space_l"
-                    android:text="@string/recovery_create"
+                    android:text="@string/auto_backup_turn_on"
                     app:buttonVariant="primary" />
 
                 <org.gasapp.app.components.GasAppButton
@@ -149,6 +165,15 @@
 
             <org.gasapp.app.components.GasAppGroup style="@style/GasAppGroup">
 
+                <!-- Свой ключ — пока автоматическая копия выключена. -->
+                <include android:id="@+id/recovery_own_key" layout="@layout/item_settings_row" />
+
+                <!-- Сохранённый ключ — после PIN, когда копия включена. -->
+                <include android:id="@+id/recovery_show_key" layout="@layout/item_settings_row" />
+
+                <!-- Копия файлом — вручную, пока автоматическая выключена. -->
+                <include android:id="@+id/recovery_file_backup" layout="@layout/item_settings_row" />
+
                 <include android:id="@+id/recovery_restore" layout="@layout/item_settings_row" />
 
                 <!--
@@ -156,6 +181,8 @@
                   прежние копии недоступными этим устройством.
                 -->
                 <include android:id="@+id/recovery_new_key" layout="@layout/item_settings_row" />
+
+                <include android:id="@+id/recovery_turn_off" layout="@layout/item_settings_row" />
             </org.gasapp.app.components.GasAppGroup>
 
             <TextView

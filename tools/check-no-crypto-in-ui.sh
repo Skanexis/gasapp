@@ -82,7 +82,12 @@ FORBIDDEN_ANDROID='javax\.crypto|java\.security\.(KeyPairGenerator|Signature|Mes
 # * `Net/Pinning.swift` — пиннинг SPKI SHA-256. На Android его делает
 #   система (`network_security_config.xml`), в iOS такого механизма нет,
 #   и проверка цепочки возможна только в коде платформы.
-ALLOWED='ios/GasApp/Platform/KeyProtection.swift|ios/GasApp/Core/EnclaveKey.swift|ios/GasApp/Core/OpenedKey.swift|ios/GasApp/Net/Pinning.swift|android/app/src/main/kotlin/org/gasapp/platform/KeyProtection.kt|android/app/src/main/kotlin/org/gasapp/app/core/HardwareKey.kt|android/app/src/main/kotlin/org/gasapp/app/core/BiometricUnlock.kt|android/app/src/main/kotlin/org/gasapp/app/core/KeyAttestation.kt|android/app/src/main/kotlin/org/gasapp/app/core/AppSignature.kt|android/app/src/main/kotlin/org/gasapp/app/core/OpenedKey.kt|android/app/src/main/kotlin/org/gasapp/app/core/TeeKey.kt|/src/test/|/src/androidTest/'
+# `core/BackupKeyVault.kt` (2026-12-13) — обёртка Keystore для ключа
+# восстановления, который хранит автоматическая копия на сервер
+# (решение владельца): AES-256-GCM ключом Keystore прячет и достаёт
+# строку ключа. Логика копии (`AutoBackup.kt`) про `javax.crypto`
+# не знает; копию шифрует ядро.
+ALLOWED='ios/GasApp/Platform/KeyProtection.swift|ios/GasApp/Core/EnclaveKey.swift|ios/GasApp/Core/OpenedKey.swift|ios/GasApp/Net/Pinning.swift|android/app/src/main/kotlin/org/gasapp/platform/KeyProtection.kt|android/app/src/main/kotlin/org/gasapp/app/core/HardwareKey.kt|android/app/src/main/kotlin/org/gasapp/app/core/BiometricUnlock.kt|android/app/src/main/kotlin/org/gasapp/app/core/KeyAttestation.kt|android/app/src/main/kotlin/org/gasapp/app/core/AppSignature.kt|android/app/src/main/kotlin/org/gasapp/app/core/OpenedKey.kt|android/app/src/main/kotlin/org/gasapp/app/core/TeeKey.kt|android/app/src/main/kotlin/org/gasapp/app/core/BackupKeyVault.kt|/src/test/|/src/androidTest/'
 
 violations=0
 

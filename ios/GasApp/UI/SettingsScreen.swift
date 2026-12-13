@@ -363,7 +363,9 @@ struct SettingsScreen: View {
 
                 Section {
                     NavigationLink { BackupScreen() } label: {
-                        SettingRow(icon: "externaldrive.fill", tone: .sky, title: L10n.t("Резервная копия", "Backup", "Backup"))
+                        SettingRow(icon: "externaldrive.fill", tone: .sky, title: L10n.t("Резервная копия", "Backup", "Backup"),
+                                   value: AutoBackup.shared.enabled ? L10n.t("Авто", "Auto", "Auto")
+                                                                    : L10n.t("Выкл", "Off", "Off"))
                     }
                     NavigationLink { RestoreScreen(recovering: false) { Inbox.shared.touch() } } label: {
                         SettingRow(icon: "arrow.counterclockwise", tone: .teal, title: L10n.t("Восстановить из копии", "Restore from backup", "Ripristina da backup"))
@@ -762,9 +764,16 @@ struct SettingsScreen: View {
         guard let messenger = try? CoreStore.shared.current() else { return }
         deleting = true
         error = nil
+        // Автоматическая копия на сервере с аккаунтом не связана: сервер не
+        // знает, чья она, и сам удалить её не может. Удаляет приложение —
+        // ключом, пока он есть, и до аккаунта: нет связи — не тронуто ничего.
+        let backupKey = AutoBackup.shared.storedKey
         Task {
             do {
-                deletion = try await Background.run { try messenger.deleteAccount(nowMillis: CoreStore.nowMillis) }
+                deletion = try await Background.run {
+                    if let backupKey { try messenger.deleteServerBackup(recoveryKey: backupKey) }
+                    return try messenger.deleteAccount(nowMillis: CoreStore.nowMillis)
+                }
             } catch {
                 self.error = L10n.t("Нет связи с сервером — аккаунт не удалён.", "No connection — the account was not deleted.", "Nessuna connessione: l’account non è stato eliminato.")
             }

@@ -155,7 +155,7 @@ class PlatformTransport(private val baseUrl: String) : HttpTransport {
      */
     private fun binaryDownload(method: String, path: String): Boolean =
         method.equals("GET", ignoreCase = true) &&
-            (path.startsWith("/v1/attachments/") || CHANNEL_MEDIA.matches(path))
+            (path.startsWith("/v1/attachments/") || CHANNEL_MEDIA.matches(path) || BACKUP_LINK.matches(path))
 
     @Throws(IOException::class)
     private fun openConnection(
@@ -209,6 +209,9 @@ class PlatformTransport(private val baseUrl: String) : HttpTransport {
         val CHANNEL_MEDIA = Regex(
             "^/v1/channels/(feed|reader/[0-9a-f-]{36})/[0-9a-f-]{36}/media/[0-9a-f-]{36}$",
         )
+
+        /** Звено резервной копии с сервера (`AutoBackup`); список звеньев — JSON. */
+        val BACKUP_LINK = Regex("^/v1/backups/[0-9]+$")
 
         /**
          * Предел текстового ответа: очередь — до 100 конвертов по 256 КБ

@@ -90,6 +90,8 @@ object AccountWipe {
 
         runCatching { PinAttempts.forget(context) }
         runCatching { Duress.clear(context) }
+        // 🔐 Ключ автоматической копии и его ключ Keystore.
+        runCatching { AutoBackup.forget(context) }
 
         // 🔐 Следы мини-приложений: куки, хранилище и кеш WebView.
         runCatching { org.gasapp.app.WebAppActivity.forgetSiteData(context) }
