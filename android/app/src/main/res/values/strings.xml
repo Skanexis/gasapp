@@ -975,6 +975,7 @@ No GasApp yet? The link shows where to get it.</string>
     <string name="web_app_camera_title">Allow the camera?</string>
     <string name="web_app_camera_body">%1$s asks for the camera, for example to verify your identity. Photos go to this site only. The microphone stays off.</string>
     <string name="web_app_camera_allow">Allow</string>
+    <string name="mention_open_failed">Couldn’t open a chat with @%1$s: no such name, or no connection.</string>
     <string name="web_app_failed_title">The mini app did not open</string>
     <string name="web_app_no_network">The network is not ready (Tor is still connecting or the proxy is unavailable). The mini app opens only the same way as your chats, never directly.</string>
     <string name="web_app_update_webview">Update Android System WebView: this version cannot keep the mini app separated from other sites.</string>

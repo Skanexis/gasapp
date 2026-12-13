@@ -300,6 +300,7 @@ class ChatActivity : AppCompatActivity() {
             onButtonClick = ::pressButton,
             onQuoteClick = ::jumpTo,
             peerName = { peerUsername.ifEmpty { intent.getStringExtra(EXTRA_CHAT_NAME).orEmpty() } },
+            onMentionClick = ::openMention,
         )
         // Очередь отправки доставила или пометила «не отправлено» —
         // перечитать: галочка или «Повторить» видны сразу.
@@ -509,6 +510,38 @@ class ChatActivity : AppCompatActivity() {
     }
 
     /** Ключ черновика: чат, а у нового, ещё без чата, — имя собеседника. */
+    /**
+     * Нажали `@имя` в сообщении — сразу чат с ним, как на iOS. Известный
+     * контакт открывается без сети (ключ уже закреплён); незнакомый —
+     * `addContactByMention`: ключ называет сервер, событие — в журнал
+     * безопасности, смена ключа известного имени — по-прежнему запрет.
+     */
+    private fun openMention(name: String) {
+        if (name == peerUsername.lowercase()) return
+        lifecycleScope.launch {
+            val contact = withContext(Dispatchers.IO) {
+                runCatching {
+                    val messenger = Core.messenger()
+                    messenger.contacts().firstOrNull {
+                        it.username?.lowercase() == name && !it.chatId.isNullOrEmpty() && !it.replaced
+                    } ?: messenger.addContactByMention(name, System.currentTimeMillis())
+                }.getOrNull()
+            }
+            if (contact == null) {
+                GasAppToast.show(this@ChatActivity, getString(R.string.mention_open_failed, name), GasAppToast.Tone.Error)
+                return@launch
+            }
+            val username = contact.username ?: name
+            startActivity(
+                Intent(this@ChatActivity, ChatActivity::class.java)
+                    .putExtra(EXTRA_CHAT_ID, contact.chatId.orEmpty())
+                    .putExtra(EXTRA_CHAT_NAME, username)
+                    .putExtra(EXTRA_PEER_USERNAME, username)
+                    .putExtra(EXTRA_VERIFIED, contact.verified),
+            )
+        }
+    }
+
     private fun draftKey(): String = chatId.ifEmpty { peerUsername.takeIf { it.isNotEmpty() }?.let { "@$it" }.orEmpty() }
 
     private fun setReplying(message: MessageItem?) {

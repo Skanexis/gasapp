@@ -192,7 +192,12 @@ struct ChatScreen: View {
                                     withAnimation(.snappy(duration: 0.2)) { replying = message }
                                 })
                                 .contextMenu { messageMenu(message) }
-                                .onTapGesture { if message.status == .failed { retry(message) } }
+                                // 🔴 Прежде `.onTapGesture` на всём пузыре забирал касание
+                                // у ссылок в тексте: `@имя` и адреса не нажимались. Повтор
+                                // по касанию — только у неотправленного, и одновременно со
+                                // ссылкой; у прочих жест выключен (`.subviews`).
+                                .simultaneousGesture(TapGesture().onEnded { if message.status == .failed { retry(message) } },
+                                                     including: message.status == .failed ? .all : .subviews)
                                 // Сообщения одного человека подряд — плотнее,
                                 // между собеседниками — воздух (как в Telegram).
                                 .padding(.bottom, joinsNext ? 2 : 8)

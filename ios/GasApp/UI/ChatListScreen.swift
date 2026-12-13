@@ -293,6 +293,14 @@ struct ChatListScreen: View {
     }
 
     private func openMention(_ name: String) {
+        // Чат с этим именем уже есть — сразу он, без сети: прежде касание
+        // ждало круга через Tor и несколько секунд ничего не показывало.
+        // Ключ такого контакта уже закреплён — сервер здесь не нужен.
+        let wanted = name.lowercased()
+        if let row = rows.first(where: { $0.peerUsername.lowercased() == wanted }) {
+            path = [.chat(row)]
+            return
+        }
         guard let messenger = try? CoreStore.shared.current() else { return }
         Task {
             do {

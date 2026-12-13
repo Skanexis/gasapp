@@ -7,7 +7,9 @@ import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.text.SpannableStringBuilder
 import android.text.Spanned
+import android.text.TextPaint
 import android.text.style.AbsoluteSizeSpan
+import android.text.style.ClickableSpan
 import android.text.style.ForegroundColorSpan
 import android.view.Gravity
 import android.view.LayoutInflater
@@ -213,6 +215,9 @@ class MessageAdapter(
 
     /** Имя собеседника — подпись над цитатой его сообщения. */
     private val peerName: () -> String = { "" },
+
+    /** Нажатие на `@имя` в тексте: имя строчными, без «@». */
+    private val onMentionClick: ((String) -> Unit)? = null,
 ) : RecyclerView.Adapter<MessageAdapter.ViewHolder>() {
 
     private val rows = mutableListOf<MessageRow>()
@@ -344,7 +349,7 @@ class MessageAdapter(
         val view = LayoutInflater.from(parent.context)
             .inflate(R.layout.item_message, parent, false)
 
-        return ViewHolder(view, onAttachmentClick, onMessageLongClick, onButtonClick, onQuoteClick, peerName)
+        return ViewHolder(view, onAttachmentClick, onMessageLongClick, onButtonClick, onQuoteClick, peerName, onMentionClick)
     }
 
     override fun onBindViewHolder(holder: ViewHolder, position: Int) {
@@ -378,6 +383,7 @@ class MessageAdapter(
         private val onButtonClick: ((MessageItem, Int, Int) -> Unit)?,
         private val onQuoteClick: ((String) -> Unit)?,
         private val peerName: () -> String,
+        private val onMentionClick: ((String) -> Unit)?,
     ) : RecyclerView.ViewHolder(view) {
         /** Показывает или прячет строку вложения. */
         private fun bindAttachment(attachment: AttachmentPreview?) {
@@ -467,6 +473,8 @@ class MessageAdapter(
         private var bound: MessageItem? = null
 
         init {
+            // `@имя` нажимается, а долгое нажатие на пузырь (меню) — как прежде.
+            text.setOnTouchListener(MentionTouch)
             bubble.setOnLongClickListener {
                 bound?.let { onMessageLongClick?.invoke(it) }
 
@@ -727,10 +735,32 @@ class MessageAdapter(
             }
 
             return SpannableStringBuilder(message.text).apply {
+                markMentions(this, message)
                 val start = length
                 append(placeholder)
                 setSpan(ForegroundColorSpan(Color.TRANSPARENT), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 setSpan(AbsoluteSizeSpan(metaPx), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+        }
+
+        /**
+         * `@имя` в тексте — нажимается: чат с ним (`onMentionClick`). То же
+         * правило имени, что на iOS (`LinkText`): 3–32 знака, не посреди
+         * слова — адрес почты упоминанием не считается.
+         */
+        private fun markMentions(text: SpannableStringBuilder, message: MessageItem) {
+            val open = onMentionClick ?: return
+            if ('@' !in message.text) return
+            val ink = if (message.outgoing) outgoingInk else accentInk
+            for (match in MENTION.findAll(message.text)) {
+                val name = match.groupValues[1].lowercase()
+                text.setSpan(object : ClickableSpan() {
+                    override fun onClick(widget: View) = open(name)
+                    override fun updateDrawState(paint: TextPaint) {
+                        paint.color = ink
+                        paint.isUnderlineText = message.outgoing
+                    }
+                }, match.range.first, match.range.last + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
         }
 
@@ -780,5 +810,32 @@ class MessageAdapter(
             /** Кегль времени — для ширины заполнителя. */
             const val META_TEXT_SP = 11
         }
+    }
+}
+
+/** `@имя`: 3–32 знака латиницей, цифрами и «_», не посреди слова и не в адресе почты. */
+private val MENTION = Regex("(?<![A-Za-z0-9_@.])@([A-Za-z0-9_]{3,32})(?![A-Za-z0-9_])")
+
+/**
+ * Касание `@имени` в тексте сообщения. Не `LinkMovementMethod`: тот забирал
+ * бы у пузыря все касания, и долгое нажатие (меню) по тексту перестало бы
+ * работать. Здесь касание берётся, только если палец на упоминании.
+ */
+private object MentionTouch : View.OnTouchListener {
+    override fun onTouch(view: View, event: android.view.MotionEvent): Boolean {
+        val widget = view as? android.widget.TextView ?: return false
+        val spanned = widget.text as? Spanned ?: return false
+        val layout = widget.layout ?: return false
+        val x = event.x.toInt() - widget.totalPaddingLeft + widget.scrollX
+        val y = event.y.toInt() - widget.totalPaddingTop + widget.scrollY
+        val line = layout.getLineForVertical(y)
+        if (x < layout.getLineLeft(line) || x > layout.getLineRight(line)) return false
+        val offset = layout.getOffsetForHorizontal(line, x.toFloat())
+        val span = spanned.getSpans(offset, offset, ClickableSpan::class.java).firstOrNull() ?: return false
+        if (event.action == android.view.MotionEvent.ACTION_UP) {
+            widget.performClick()
+            span.onClick(widget)
+        }
+        return true
     }
 }

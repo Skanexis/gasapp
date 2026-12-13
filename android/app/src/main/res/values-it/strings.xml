@@ -882,6 +882,7 @@ Non hai GasApp? Il link ti mostra dove scaricarla.</string>
     <string name="web_app_camera_title">Consentire la fotocamera?</string>
     <string name="web_app_camera_body">%1$s chiede la fotocamera, per esempio per verificare la tua identità. Le foto vanno solo a questo sito. Il microfono resta spento.</string>
     <string name="web_app_camera_allow">Consenti</string>
+    <string name="mention_open_failed">Impossibile aprire una chat con @%1$s: nome inesistente o nessuna connessione.</string>
     <string name="web_app_failed_title">La mini app non si è aperta</string>
     <string name="web_app_no_network">La rete non è pronta (Tor si sta connettendo o il proxy non è disponibile). La mini app si apre solo come le tue chat, mai direttamente.</string>
     <string name="web_app_update_webview">Aggiorna Android System WebView: questa versione non riesce a separare la mini app dagli altri siti.</string>
