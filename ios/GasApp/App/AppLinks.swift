@@ -119,36 +119,59 @@ enum LinkText {
     )
 
     static func attributed(_ text: String, link color: Color) -> AttributedString {
-        var result = AttributedString(text)
+        // Строка собирается по кускам: обычный текст — как есть, найденная
+        // ссылка — отдельным куском сразу со ссылкой и цветом. На 1.3.7
+        // `@имя` везде оставалось обычным текстом (владелец): прежде позиции
+        // находки переводились в позиции `AttributedString`
+        // (`AttributedString.Index(_:within:)`), и при неудаче перевода
+        // находка молча пропускалась. Теперь переводить нечего.
+        var spans: [Span] = []
+        let whole = NSRange(text.startIndex..., in: text)
+        // Адреса — первыми: `@` внутри адреса — часть адреса, не имя.
+        if let pattern, text.contains("://") {
+            for match in pattern.matches(in: text, range: whole) {
+                guard var range = Range(match.range, in: text) else { continue }
+                // Точка или скобка в конце фразы — не часть адреса.
+                while range.lowerBound < range.upperBound,
+                      let last = text[range].unicodeScalars.last, trailing.contains(last) {
+                    range = range.lowerBound..<text.index(before: range.upperBound)
+                }
+                guard range.lowerBound < range.upperBound,
+                      let url = URL(string: String(text[range])) else { continue }
+                spans.append(Span(range: range, url: url, underline: true))
+            }
+        }
         if text.contains("@"), let mention {
-            let whole = NSRange(text.startIndex..., in: text)
             for match in mention.matches(in: text, range: whole) {
                 guard let range = Range(match.range, in: text),
                       let nameRange = Range(match.range(at: 1), in: text),
                       let url = URL(string: AppLink.mentionPrefix + text[nameRange].lowercased()),
-                      let lower = AttributedString.Index(range.lowerBound, within: result),
-                      let upper = AttributedString.Index(range.upperBound, within: result) else { continue }
-                result[lower..<upper].link = url
-                result[lower..<upper].foregroundColor = color
+                      !spans.contains(where: { $0.range.overlaps(range) }) else { continue }
+                spans.append(Span(range: range, url: url, underline: false))
             }
         }
-        guard let pattern, text.contains("://") else { return result }
-        let whole = NSRange(text.startIndex..., in: text)
-        for match in pattern.matches(in: text, range: whole) {
-            guard var range = Range(match.range, in: text) else { continue }
-            // Точка или скобка в конце фразы — не часть адреса.
-            while range.lowerBound < range.upperBound,
-                  let last = text[range].unicodeScalars.last, trailing.contains(last) {
-                range = range.lowerBound..<text.index(before: range.upperBound)
-            }
-            guard range.lowerBound < range.upperBound,
-                  let url = URL(string: String(text[range])),
-                  let lower = AttributedString.Index(range.lowerBound, within: result),
-                  let upper = AttributedString.Index(range.upperBound, within: result) else { continue }
-            result[lower..<upper].link = url
-            result[lower..<upper].foregroundColor = color
-            result[lower..<upper].underlineStyle = .single
+        guard !spans.isEmpty else { return AttributedString(text) }
+
+        var result = AttributedString()
+        var cursor = text.startIndex
+        for span in spans.sorted(by: { $0.range.lowerBound < $1.range.lowerBound }) {
+            guard span.range.lowerBound >= cursor else { continue }
+            result += AttributedString(String(text[cursor..<span.range.lowerBound]))
+            var piece = AttributedString(String(text[span.range]))
+            piece.link = span.url
+            piece.foregroundColor = color
+            if span.underline { piece.underlineStyle = .single }
+            result += piece
+            cursor = span.range.upperBound
         }
+        result += AttributedString(String(text[cursor...]))
         return result
+    }
+
+    /// Найденная ссылка: где она в тексте и куда ведёт.
+    private struct Span {
+        let range: Range<String.Index>
+        let url: URL
+        let underline: Bool
     }
 }
