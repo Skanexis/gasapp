@@ -12,6 +12,7 @@ import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.PermissionRequest
 import android.webkit.WebResourceRequest
 import android.webkit.WebStorage
 import android.webkit.WebView
@@ -21,6 +22,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
@@ -64,6 +66,26 @@ class WebAppActivity : AppCompatActivity() {
     private val originRule: String by lazy {
         // Порт 443 — по умолчанию: WebView называет такой источник без порта.
         "https://" + origin.host.orEmpty() + if (origin.port > 0 && origin.port != 443) ":${origin.port}" else ""
+    }
+
+    /**
+     * Свой сайт — с onion-адресом из сборки (SITE_ONIONS): магазин GAS.
+     * Только ему окно даёт камеру — для проверки личности.
+     */
+    private val ownSite: Boolean by lazy {
+        val host = origin.host?.lowercase() ?: return@lazy false
+        BuildConfig.GASAPP_SITE_ONIONS.split(',')
+            .map { it.substringBefore('=').trim().lowercase() }
+            .any { it.isNotEmpty() && it == host }
+    }
+
+    /** Запрос камеры страницей, ждущий ответа системы о разрешении. */
+    private var cameraRequest: PermissionRequest? = null
+
+    private val cameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val request = cameraRequest ?: return@registerForActivityResult
+        cameraRequest = null
+        if (granted) request.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE)) else request.deny()
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -150,10 +172,19 @@ class WebAppActivity : AppCompatActivity() {
             settings.cacheMode = android.webkit.WebSettings.LOAD_NO_CACHE
             settings.setGeolocationEnabled(false)
             webViewClient = Client()
-            // Камера, микрофон и прочее — сайту мини-приложения не даются.
+            // Микрофон и прочее — сайту мини-приложения не даются. Камера —
+            // только своему сайту (проверка личности в магазине), только
+            // главной странице и только после согласия человека.
             webChromeClient = object : android.webkit.WebChromeClient() {
-                override fun onPermissionRequest(request: android.webkit.PermissionRequest) {
-                    request.deny()
+                override fun onPermissionRequest(request: PermissionRequest) {
+                    val cameraOnly = request.resources.isNotEmpty() &&
+                        request.resources.all { it == PermissionRequest.RESOURCE_VIDEO_CAPTURE }
+                    val fromOwn = ownSite && request.origin.toString().trimEnd('/') == originRule
+                    if (cameraOnly && fromOwn) askCamera(request) else request.deny()
+                }
+
+                override fun onPermissionRequestCanceled(request: PermissionRequest) {
+                    if (cameraRequest == request) cameraRequest = null
                 }
             }
         }
@@ -174,6 +205,8 @@ class WebAppActivity : AppCompatActivity() {
         // 🔐 WebRTC ходит по UDP мимо Tor и прокси — сайт узнал бы настоящий
         // адрес. Отключается во всех кадрах до первого скрипта страницы.
         WebViewCompat.addDocumentStartJavaScript(web, NO_WEBRTC, setOf("*"))
+        // Камера: у своего сайта — только в главной странице, у прочих — нигде.
+        WebViewCompat.addDocumentStartJavaScript(web, if (ownSite) NO_CAMERA_IN_FRAMES else NO_CAMERA, setOf("*"))
         WebViewCompat.addDocumentStartJavaScript(web, bridge(intent.getStringExtra(EXTRA_INIT_DATA).orEmpty()), setOf(originRule))
         WebViewCompat.addWebMessageListener(web, "GasAppNative", setOf(originRule)) { _, message, sourceOrigin, isMainFrame, _ ->
             if (isMainFrame && sourceOrigin.toString().trimEnd('/') == originRule) {
@@ -184,6 +217,33 @@ class WebAppActivity : AppCompatActivity() {
         lifecycleScope.launch {
             if (route()) web.loadUrl(url) else fail(R.string.web_app_no_network)
         }
+    }
+
+    /**
+     * Камера для своего сайта: сначала спросить человека (на каждое окно),
+     * затем — разрешение системы, если его ещё нет.
+     */
+    private fun askCamera(request: PermissionRequest) {
+        cameraRequest?.deny()
+        cameraRequest = request
+        GasAppDialog(this)
+            .title(R.string.web_app_camera_title)
+            .message(getString(R.string.web_app_camera_body, origin.host.orEmpty()))
+            .secondary { if (cameraRequest == request) { cameraRequest = null; request.deny() } }
+            .primary(R.string.web_app_camera_allow) {
+                if (cameraRequest != request) return@primary
+                if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.CAMERA) ==
+                    android.content.pm.PackageManager.PERMISSION_GRANTED
+                ) {
+                    cameraRequest = null
+                    request.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))
+                } else {
+                    cameraPermission.launch(android.Manifest.permission.CAMERA)
+                }
+            }
+            // Только явный ответ: закрытие мимо кнопок оставило бы страницу ждать.
+            .cancelable(false)
+            .show()
     }
 
     /** Сеть страницы — тем же путём, что переписка. */
@@ -325,8 +385,25 @@ class WebAppActivity : AppCompatActivity() {
   ['RTCPeerConnection', 'webkitRTCPeerConnection', 'mozRTCPeerConnection', 'RTCDataChannel'].forEach(function (name) {
     try { Object.defineProperty(window, name, { value: undefined, writable: false, configurable: false }); } catch (e) {}
   });
+})();
+        """.trimIndent()
+
+        /** Камеры и микрофона у страницы нет: чужие сайты. */
+        private val NO_CAMERA = """
+(function () {
   try {
     if (navigator.mediaDevices) {
+      Object.defineProperty(navigator, 'mediaDevices', { value: undefined, writable: false, configurable: false });
+    }
+  } catch (e) {}
+})();
+        """.trimIndent()
+
+        /** Свой сайт: камера — только главной странице, не встроенным кадрам. */
+        private val NO_CAMERA_IN_FRAMES = """
+(function () {
+  try {
+    if (window.top !== window && navigator.mediaDevices) {
       Object.defineProperty(navigator, 'mediaDevices', { value: undefined, writable: false, configurable: false });
     }
   } catch (e) {}

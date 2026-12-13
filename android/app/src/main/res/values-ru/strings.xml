@@ -1025,6 +1025,9 @@
     <string name="bots_token_transfer_note">Как только программа бота зарегистрируется с этой строкой на новой машине, прежняя потеряет доступ.</string>
     <string name="web_app_host">🔒 %1$s</string>
     <string name="web_app_host_hidden">🔒 защищено</string>
+    <string name="web_app_camera_title">Разрешить камеру?</string>
+    <string name="web_app_camera_body">%1$s просит камеру — например, чтобы проверить вашу личность. Снимки уходят только этому сайту. Микрофон остаётся выключен.</string>
+    <string name="web_app_camera_allow">Разрешить</string>
     <string name="web_app_failed_title">Мини-приложение не открылось</string>
     <string name="web_app_no_network">Сеть не готова (Tor ещё подключается или прокси недоступен). Мини-приложение открывается только тем же путём, что и переписка, — не напрямую.</string>
     <string name="web_app_update_webview">Обновите Android System WebView: эта версия не умеет отделить мини-приложение от других сайтов.</string>

@@ -120,6 +120,13 @@ Frames are processed on the phone, are not stored and are not sent
 anywhere. The app works without the camera: you can find a contact by
 username.
 
+One exception is the mini-app of GasApp's own shop (the site whose onion
+address is built into the app). Its window can give it the camera for
+identity-verification photos: video only, no microphone, only to the
+site's main page and only after you tap "Allow". These photos go to the
+shop, not to us: the GasApp server never sees them. Other mini-app sites
+never get the camera.
+
 **A PIN.** Six digits. We do not know it and cannot learn it: it is not
 sent to the server and not stored on the device. The PIN derives the key
 that encrypts the database on your phone; a wrong PIN gives a wrong key,

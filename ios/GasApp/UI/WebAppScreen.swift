@@ -293,6 +293,10 @@ struct WebAppView: UIViewRepresentable {
         // 🔐 WebRTC ходит по UDP мимо Tor и прокси — сайт узнал бы настоящий
         // адрес. Отключается во всех кадрах до первого скрипта страницы.
         controller.addUserScript(WKUserScript(source: Self.noWebRTC, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        // Камера: у своего сайта (магазин, проверка личности) — только в
+        // главной странице, у прочих — нигде.
+        controller.addUserScript(WKUserScript(source: WebAppStores.isOwn(target.url) ? Self.noCameraInFrames : Self.noCamera,
+                                              injectionTime: .atDocumentStart, forMainFrameOnly: false))
         controller.addUserScript(WKUserScript(source: Self.bridge(initData: target.initData),
                                               injectionTime: .atDocumentStart, forMainFrameOnly: true))
         controller.add(context.coordinator, name: "gasapp")
@@ -329,8 +333,25 @@ struct WebAppView: UIViewRepresentable {
   ['RTCPeerConnection', 'webkitRTCPeerConnection', 'mozRTCPeerConnection', 'RTCDataChannel'].forEach(function (name) {
     try { Object.defineProperty(window, name, { value: undefined, writable: false, configurable: false }); } catch (e) {}
   });
+})();
+"""
+
+    /// Камеры и микрофона у страницы нет: чужие сайты.
+    static let noCamera = """
+(function () {
   try {
     if (navigator.mediaDevices) {
+      Object.defineProperty(navigator, 'mediaDevices', { value: undefined, writable: false, configurable: false });
+    }
+  } catch (e) {}
+})();
+"""
+
+    /// Свой сайт: камера — только главной странице, не встроенным кадрам.
+    static let noCameraInFrames = """
+(function () {
+  try {
+    if (window.top !== window && navigator.mediaDevices) {
       Object.defineProperty(navigator, 'mediaDevices', { value: undefined, writable: false, configurable: false });
     }
   } catch (e) {}
@@ -399,11 +420,18 @@ struct WebAppView: UIViewRepresentable {
             origin = ("https", parent.target.url.host?.lowercased() ?? "", port == 443 ? nil : port)
         }
 
-        /// Камера и микрофон — сайту мини-приложения не даются.
+        /// Микрофон — сайту мини-приложения не даётся. Камера — только своему
+        /// сайту (проверка личности в магазине), только главной странице и
+        /// только после вопроса системы человеку (`.prompt`).
         func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
                      initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
                      decisionHandler: @escaping (WKPermissionDecision) -> Void) {
-            decisionHandler(.deny)
+            let fromOwn = WebAppStores.isOwn(parent.target.url)
+                && frame.isMainFrame
+                && origin.protocol == self.origin.scheme
+                && origin.host.lowercased() == self.origin.host
+                && origin.port == (self.origin.port ?? 0)
+            decisionHandler(type == .camera && fromOwn ? .prompt : .deny)
         }
 
         private func sameOrigin(_ url: URL?) -> Bool {

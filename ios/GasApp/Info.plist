@@ -68,7 +68,7 @@
 	<key>NSMicrophoneUsageDescription</key>
 	<string>The microphone records voice messages while you hold the mic button. Recordings are sent end-to-end encrypted and are not kept on the phone.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>The camera is used to scan a contact’s QR code, a safety number or the code of your new phone. Camera images are not sent anywhere.</string>
+	<string>The camera is used to scan a contact’s QR code, a safety number or the code of your new phone; these images are not sent anywhere. A mini-app of GasApp’s own shop can also ask for it, with your consent, to take identity-verification photos that go only to that shop.</string>
 	<!-- Face ID — только чтобы открыть переписку вместо PIN (по желанию). -->
 	<key>NSFaceIDUsageDescription</key>
 	<string>Face ID unlocks your messages instead of the PIN. Turn it on in Settings.</string>

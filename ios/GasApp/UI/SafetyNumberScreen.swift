@@ -169,7 +169,12 @@ struct SafetyNumberScreen: View {
                 try await Background.run { () -> (String, FfiQrMatrix) in
                     // Ключ собеседника ещё не весь известен — ядро спросит сервер.
                     let number = try messenger.safetyNumberWith(accountId: account)
-                    return (number, try safetyNumberQr(digits: number))
+                    // 🔴 Ядро отдаёт код блоком для показа — с пробелами и
+                    // переносами, а QR принимает только цифры. Прежде сюда
+                    // шёл блок целиком: QR отказывал всегда, и экран при
+                    // любой сети говорил «перебой Tor» (как на Android —
+                    // только цифры).
+                    return (number, try safetyNumberQr(digits: number.filter(\.isNumber)))
                 }
             }
             let loaded: (String, FfiQrMatrix)
@@ -199,11 +204,17 @@ struct SafetyNumberScreen: View {
                                "\(name) has an older app version without the second half of the key, which the code needs. Ask them to update.",
                                "\(name) ha una versione dell’app senza la seconda metà della chiave, necessaria per il codice. Chiedigli di aggiornare.")
             retryHelps = false
-        } catch {
-            // Сюда остаётся сбой сети: повтор здесь и правда помогает.
+        } catch FfiError.Network {
+            // Сбой сети: повтор здесь и правда помогает.
             loadError = L10n.t("Код пока не удалось получить — сеть через Tor могла ответить с перебоем. Повторите через несколько секунд.",
                                "Couldn’t get the code yet — the Tor network may have hiccupped. Try again in a few seconds.",
                                "Non è stato ancora possibile ottenere il codice: la rete Tor potrebbe aver avuto un intoppo. Riprova tra qualche secondo.")
+        } catch {
+            // Не сеть — не говорить про Tor: прежде любая ошибка выглядела
+            // как перебой сети, и настоящая причина пряталась.
+            loadError = L10n.t("Код не удалось посчитать (\(String(describing: error))). Напишите нам, если повторится.",
+                               "Couldn’t compute the code (\(String(describing: error))). Tell us if it happens again.",
+                               "Impossibile calcolare il codice (\(String(describing: error))). Scrivici se si ripete.")
         }
         loading = false
     }
