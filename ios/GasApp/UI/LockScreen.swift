@@ -15,6 +15,11 @@ struct LockScreen: View {
     @State private var working = false
     @State private var error: String?
     @State private var waitLeft: TimeInterval = 0
+    /// Вход по биометрии и её название — один раз на показ экрана: прежде
+    /// каждая нажатая цифра перерисовывала экран, а с ним — чтение
+    /// Keychain и два `LAContext`, и PIN набирался с задержкой.
+    @State private var biometricOn = Biometric.enabled
+    @State private var biometricName = Biometric.name
 
     private let ticker = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
@@ -42,11 +47,11 @@ struct LockScreen: View {
 
             PinPad(digits: $digits, isEnabled: !working && waitLeft <= 0) { submit() }
 
-            if Biometric.enabled {
+            if biometricOn {
                 Button {
                     unlockWithBiometric()
                 } label: {
-                    Label(Biometric.name, systemImage: Biometric.name == "Touch ID" ? "touchid" : "faceid")
+                    Label(biometricName, systemImage: biometricName == "Touch ID" ? "touchid" : "faceid")
                         .font(GasFont.text(17, .bold))
                         .foregroundStyle(GasAppColor.accent)
                 }
@@ -79,9 +84,13 @@ struct LockScreen: View {
         .gasScreen()
         .onAppear {
             waitLeft = PinAttempts.waitRemaining()
-            if Biometric.enabled && waitLeft <= 0 { unlockWithBiometric() }
+            if biometricOn && waitLeft <= 0 { unlockWithBiometric() }
         }
-        .onReceive(ticker) { _ in waitLeft = PinAttempts.waitRemaining() }
+        // Раз в секунду — перерисовка, только если срок ожидания идёт.
+        .onReceive(ticker) { _ in
+            let left = PinAttempts.waitRemaining()
+            if left != waitLeft { waitLeft = left }
+        }
     }
 
     private var status: String {
@@ -187,7 +196,10 @@ struct LockScreen: View {
                 working = false
                 // Отменили или лицо не узнано — остаётся PIN. Ключ из записи
                 // не открыл базу (её перешифровали) — запись больше не нужна.
-                if error is FfiError { Biometric.disable() }
+                if error is FfiError {
+                    Biometric.disable()
+                    biometricOn = false
+                }
             }
         }
     }

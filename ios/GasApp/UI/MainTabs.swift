@@ -10,13 +10,10 @@ struct MainTabs: View {
     @State private var unreadPosts: Int = 0
     /// Чатов с непрочитанным — значок вкладки «Чаты».
     @State private var unreadChats: Int = 0
-    @State private var inbox = Inbox.shared
     /// Заморозка либо блокировка оператором — тогда экран объяснения
     /// поверх всего.
     @State private var restriction: FfiAccountRestriction?
     @State private var ownName = ""
-    /// Подсчёт непрочитанного по сигналам — по одному за раз.
-    @State private var counts = Coalescer()
     @Environment(\.scenePhase) private var scenePhase
 
     enum Tab: Hashable { case chats, channels, contacts, settings }
@@ -48,7 +45,7 @@ struct MainTabs: View {
                 .tabItem { Label(L10n.t("Контакты", "Contacts", "Contatti"), systemImage: "person.2.fill") }
                 .tag(Tab.contacts)
             NavigationStack {
-                SettingsScreen()
+                SettingsRoot()
                     .navigationDestination(isPresented: binding(for: .settings)) { pushed }
             }
                 .tabItem { Label(L10n.t("Настройки", "Settings", "Impostazioni"), systemImage: "gearshape.fill") }
@@ -59,10 +56,11 @@ struct MainTabs: View {
         .toolbarColorScheme(.dark, for: .tabBar)
         // Смена вкладки — лёгким щелчком, как в системных приложениях.
         .sensoryFeedback(.selection, trigger: tab)
-        .task(id: tab) { await countUnread() }
-        // Пришло новое или чат прочитан — значок сразу, без смены вкладки.
-        .onChange(of: inbox.revision) { _, _ in counts.run { await countUnread() } }
-        .onChange(of: inbox.readRevision) { _, _ in counts.run { await countUnread() } }
+        // ⚡ Значки считает отдельный невидимый вид. Прежде за приёмом
+        // следила сама панель вкладок и перерисовывалась на каждое новое
+        // сообщение — а с ней заново создавались все четыре вкладки
+        // (настройки при этом каждый раз читали Keychain).
+        .background { UnreadCounter(tab: tab, chats: $unreadChats, posts: $unreadPosts) }
         // Открыли по ссылке на контакт — к чатам: там подтверждение.
         .onChange(of: model.pendingContactLink, initial: true) { _, link in
             if link != nil { tab = .chats }
@@ -136,20 +134,52 @@ struct MainTabs: View {
     private func binding(for owner: Tab) -> Binding<Bool> {
         Binding(get: { pushedShown && tab == owner && pushed != nil }, set: { pushedShown = $0 })
     }
+}
+
+/// ⚡ Настройки — через обёртку без входных данных: панель вкладок
+/// перерисовывается при каждой смене вкладки и значка, и прежде с ней
+/// заново создавался экран настроек — а его начальные значения это
+/// семь чтений Keychain (PIN, Face ID, автоблокировка, защита…), и
+/// вкладки переключались с запинкой. Обёртку SwiftUI сравнивает (она
+/// всегда та же) и экран не пересоздаёт.
+private struct SettingsRoot: View {
+    var body: some View { SettingsScreen() }
+}
+
+/// Непрочитанное для значков вкладок: перечитывается при смене вкладки,
+/// новом сообщении и прочтении; панель меняется, только когда число
+/// сменилось.
+private struct UnreadCounter: View {
+    let tab: MainTabs.Tab
+    @Binding var chats: Int
+    @Binding var posts: Int
+    @State private var inbox = Inbox.shared
+    /// Подсчёт по сигналам — по одному за раз.
+    @State private var counts = Coalescer()
+
+    var body: some View {
+        Color.clear
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .task(id: tab) { await countUnread() }
+            // Пришло новое или чат прочитан — значок сразу, без смены вкладки.
+            .onChange(of: inbox.revision) { _, _ in counts.run { await countUnread() } }
+            .onChange(of: inbox.readRevision) { _, _ in counts.run { await countUnread() } }
+    }
 
     private func countUnread() async {
         guard let messenger = try? CoreStore.shared.current() else { return }
         // Одним заходом в фон, а не тремя (с возвратом на главный поток
         // между ними) — на каждое новое сообщение.
         guard let counted = try? await Background.run({ () -> (Int, Int) in
-            let posts = Int(min((try? messenger.unreadChannelPosts()) ?? 0, 999))
+            let newPosts = Int(min((try? messenger.unreadChannelPosts()) ?? 0, 999))
             // Чаты с новым — числом чатов, а не сообщений (как в Telegram).
             let muted = Set(((try? messenger.chatPrefs()) ?? []).filter(\.muted).map(\.chatId))
-            let chats = ((try? messenger.chatUnreadCounts()) ?? []).filter { $0.count > 0 && !muted.contains($0.chatId) }.count
-            return (posts, chats)
+            let newChats = ((try? messenger.chatUnreadCounts()) ?? []).filter { $0.count > 0 && !muted.contains($0.chatId) }.count
+            return (newPosts, newChats)
         }) else { return }
         // Только изменившееся: значок — перерисовка панели вкладок.
-        if unreadPosts != counted.0 { unreadPosts = counted.0 }
-        if unreadChats != counted.1 { unreadChats = counted.1 }
+        if posts != counted.0 { posts = counted.0 }
+        if chats != counted.1 { chats = counted.1 }
     }
 }
