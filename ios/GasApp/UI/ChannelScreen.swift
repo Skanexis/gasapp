@@ -176,13 +176,12 @@ struct ChannelScreen: View {
                             Color.clear.frame(height: 1).id(Self.bottomId)
                         }
                         .padding(.horizontal, 12).padding(.vertical, 8)
-                        .animation(.snappy(duration: 0.3), value: posts.map(\.seq))
                     }
                     .defaultScrollAnchor(.bottom)
                     .scrollDismissesKeyboard(.interactively)
                     .refreshable { await sync() }
                     // Новая запись — вниз, к ней.
-                    .onChange(of: posts.map(\.seq).max()) { old, new in
+                    .onChange(of: posts.last?.seq) { old, new in
                         guard found == nil, let new, new != old else { return }
                         withAnimation(.snappy(duration: 0.3)) { proxy.scrollTo(Self.bottomId, anchor: .bottom) }
                     }
@@ -531,7 +530,19 @@ struct ChannelScreen: View {
         if let state {
             if channel != state.0 { channel = state.0 }
             let sorted = state.1.sorted { $0.seq < $1.seq }
-            if posts != sorted { posts = sorted }
+            if posts != sorted {
+                // Анимацией — только новая запись внизу и удалённая. Прежде
+                // анимация висела на всей ленте: при открытии канала все
+                // записи въезжали снизу, а «Показать раньше» двигало всю
+                // ленту — как было в переписке (видео владельца 2026-12-13).
+                let appended = !posts.isEmpty && (sorted.last?.seq ?? 0) > (posts.last?.seq ?? 0)
+                let removed = !posts.isEmpty && sorted.count < posts.count
+                if appended || removed {
+                    withAnimation(.snappy(duration: 0.3)) { posts = sorted }
+                } else {
+                    posts = sorted
+                }
+            }
         }
         loaded = true
     }
