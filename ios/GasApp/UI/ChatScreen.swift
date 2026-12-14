@@ -824,10 +824,12 @@ struct ChatScreen: View {
     private func loadTimer() async {
         guard let messenger = try? CoreStore.shared.current(), !resolvedChatId.isEmpty else { return }
         let chat = resolvedChatId
-        let loaded = try? await Background.run { try messenger.chatDisappearingTimer(chatId: chat) }
-        if timer != loaded { timer = loaded }
-        let next = (try? await Background.run { try messenger.nextMessageExpiry() }) ?? nil
-        if nextExpiry != next { nextExpiry = next }
+        // Одним заходом в фон: зовётся на каждое входящее.
+        guard let state = try? await Background.run({ () -> (FfiChatTimer?, Int64?) in
+            (try? messenger.chatDisappearingTimer(chatId: chat), (try? messenger.nextMessageExpiry()) ?? nil)
+        }) else { return }
+        if timer != state.0 { timer = state.0 }
+        if nextExpiry != state.1 { nextExpiry = state.1 }
     }
 
     private func followDefaultTimer() {
