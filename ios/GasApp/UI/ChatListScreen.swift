@@ -214,8 +214,13 @@ struct ChatListScreen: View {
         } message: {
             Text(linkError ?? "")
         }
-        .onChange(of: inbox.revision) { _, _ in reloads.run { await reload() } }
-        .onChange(of: inbox.readRevision) { _, _ in Task { await reload() } }
+        // ⚡ Открыт чат — сперва его переписка: список под ним не виден, и
+        // его перечитывание (чтение ядра у них общее) идёт следом, а не
+        // перед показом нового сообщения. Отметка «прочитано» — тем же
+        // порядком: прежде она перечитывала список прямо во время въезда
+        // чата.
+        .onChange(of: inbox.revision) { _, _ in reloads.run { await reloadAfterChat() } }
+        .onChange(of: inbox.readRevision) { _, _ in reloads.run { await reloadAfterChat() } }
         .confirmationDialog(L10n.t("Удалить переписку?", "Delete this chat?", "Eliminare la chat?"),
                             isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                             titleVisibility: .visible) {
@@ -358,6 +363,11 @@ struct ChatListScreen: View {
                    text: L10n.t("Добавьте контакт по имени, ссылке или QR-коду.",
                                 "Add a contact by username, link or QR code.", "Aggiungi un contatto tramite nome utente, link o codice QR."),
                    action: L10n.t("Новый чат", "New chat", "Nuova chat")) { path.append(.addContact) }
+    }
+
+    private func reloadAfterChat() async {
+        if !path.isEmpty { try? await Task.sleep(nanoseconds: 700_000_000) }
+        await reload()
     }
 
     private func reload() async {

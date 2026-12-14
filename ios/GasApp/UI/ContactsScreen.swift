@@ -11,6 +11,8 @@ struct ContactsScreen: View {
     @State private var blocked: [FfiBlockedChat] = []
     @State private var showProfile = false
     @State private var photos = PhotoStore.shared
+    /// Перечитывания по сигналам входящих — по одному за раз.
+    @State private var reloads = Coalescer()
 
     var body: some View {
         List {
@@ -106,7 +108,16 @@ struct ContactsScreen: View {
         }
         .sheet(isPresented: $showProfile) { NavigationStack { ProfileSheet(username: username) } }
         .task { await reload(); await photos.reloadChats() }
-        .onChange(of: inbox.revision) { _, _ in Task { await reload() } }
+        // ⚡ Сигнал — на каждое сообщение и квитанцию, а контакты меняются
+        // редко: по одному перечитыванию за раз и после переписки, а не
+        // вперёд неё (чтение ядра общее). Прежде вкладка, открытая хоть
+        // раз, перечитывала все контакты на каждое входящее.
+        .onChange(of: inbox.revision) { _, _ in
+            reloads.run {
+                try? await Task.sleep(nanoseconds: 800_000_000)
+                await reload()
+            }
+        }
     }
 
     private func reload() async {
@@ -116,9 +127,13 @@ struct ContactsScreen: View {
              try messenger.contacts().filter { !$0.replaced },
              try messenger.blockedChats())
         }
-        username = state?.0 ?? ""
-        contacts = (state?.1 ?? []).sorted { ($0.username ?? "") < ($1.username ?? "") }
-        blocked = state?.2 ?? []
+        // Только изменившееся: присваивание — перерисовка списка.
+        guard let state else { return }
+        let name = state.0 ?? ""
+        let sorted = state.1.sorted { ($0.username ?? "") < ($1.username ?? "") }
+        if username != name { username = name }
+        if contacts != sorted { contacts = sorted }
+        if blocked != state.2 { blocked = state.2 }
     }
 
     private func unblock(_ chatId: String) {

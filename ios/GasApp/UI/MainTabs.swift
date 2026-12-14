@@ -162,9 +162,15 @@ private struct UnreadCounter: View {
             .allowsHitTesting(false)
             .accessibilityHidden(true)
             .task(id: tab) { await countUnread() }
-            // Пришло новое или чат прочитан — значок сразу, без смены вкладки.
-            .onChange(of: inbox.revision) { _, _ in counts.run { await countUnread() } }
-            .onChange(of: inbox.readRevision) { _, _ in counts.run { await countUnread() } }
+            // Пришло новое или чат прочитан — значок без смены вкладки, но
+            // после открытого чата: его переписка читает ядро первой.
+            .onChange(of: inbox.revision) { _, _ in counts.run { await countUnreadSoon() } }
+            .onChange(of: inbox.readRevision) { _, _ in counts.run { await countUnreadSoon() } }
+    }
+
+    private func countUnreadSoon() async {
+        try? await Task.sleep(nanoseconds: 400_000_000)
+        await countUnread()
     }
 
     private func countUnread() async {
