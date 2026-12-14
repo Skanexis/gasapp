@@ -147,7 +147,9 @@ struct ChannelsScreen: View {
             }
             .gasScreen()
         }
-        .task { await sync() }
+        // Показ вкладки (переключение, возврат из канала) — сверка с
+        // сервером не чаще раза в 20 с; жест обновления и действия — сразу.
+        .task { await sync(force: false) }
         .confirmationDialog(L10n.t("Отправить заявку в закрытый канал?", "Send a request to join this closed channel?", "Inviare una richiesta per entrare in questo canale chiuso?"),
                             isPresented: Binding(get: { confirmJoin != nil }, set: { if !$0 { confirmJoin = nil } }),
                             titleVisibility: .visible) {
@@ -216,11 +218,24 @@ struct ChannelsScreen: View {
 
     private func reload() async {
         guard let messenger = try? CoreStore.shared.current() else { loaded = true; return }
-        premium = (try? await Background.run { try messenger.premiumCached() }) ?? false
-        channels = (try? await Background.run { try messenger.channels() }) ?? channels
-        pending = (try? await Background.run { try messenger.pendingChannelJoins() }) ?? []
-        loaded = true
+        // ⚡ Одним заходом в фон и только изменившееся: прежде три захода и
+        // три перерисовки списка на каждое перечитывание, а их два на
+        // каждый показ вкладки.
+        let state = try? await Background.run { () -> (Bool, [FfiChannel]?, [FfiPendingChannelJoin]) in
+            ((try? messenger.premiumCached()) ?? false,
+             try? messenger.channels(),
+             (try? messenger.pendingChannelJoins()) ?? [])
+        }
+        if let state {
+            if premium != state.0 { premium = state.0 }
+            if let list = state.1, channels != list { channels = list }
+            if pending != state.2 { pending = state.2 }
+        }
+        if !loaded { loaded = true }
     }
+
+    /// Когда каналы последний раз сверялись с сервером (запросы через Tor).
+    private static var syncedAt = Date.distantPast
 
     /// Как на Android (`ChannelsActivity.createOrExplain`): без премиума —
     /// объяснение, а не форма. Сначала сохранённый ответ, при «нет» —
@@ -247,11 +262,13 @@ struct ChannelsScreen: View {
         }
     }
 
-    private func sync() async {
+    private func sync(force: Bool = true) async {
         // Хранилище закрыто (галерея снимков) — пустое состояние, а не
         // пустой экран: reload сам отметит список загруженным.
         guard let messenger = try? CoreStore.shared.current() else { await reload(); return }
         await reload()
+        guard force || Date().timeIntervalSince(Self.syncedAt) > 20 else { return }
+        Self.syncedAt = Date()
         _ = try? await Background.run { try messenger.syncChannels(nowMillis: CoreStore.nowMillis) }
         // Ответы на заявки в закрытые каналы.
         _ = try? await Background.run { try messenger.checkChannelJoins(nowMillis: CoreStore.nowMillis) }
