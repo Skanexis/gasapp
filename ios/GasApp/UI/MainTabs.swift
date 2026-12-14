@@ -139,11 +139,17 @@ struct MainTabs: View {
 
     private func countUnread() async {
         guard let messenger = try? CoreStore.shared.current() else { return }
-        let count = (try? await Background.run { try messenger.unreadChannelPosts() }) ?? 0
-        unreadPosts = Int(min(count, 999))
-        // Чаты с новым — числом чатов, а не сообщений (как в Telegram).
-        let chats = (try? await Background.run { try messenger.chatUnreadCounts() }) ?? []
-        let muted = Set(((try? await Background.run { try messenger.chatPrefs() }) ?? []).filter(\.muted).map(\.chatId))
-        unreadChats = chats.filter { $0.count > 0 && !muted.contains($0.chatId) }.count
+        // Одним заходом в фон, а не тремя (с возвратом на главный поток
+        // между ними) — на каждое новое сообщение.
+        guard let counted = try? await Background.run({ () -> (Int, Int) in
+            let posts = Int(min((try? messenger.unreadChannelPosts()) ?? 0, 999))
+            // Чаты с новым — числом чатов, а не сообщений (как в Telegram).
+            let muted = Set(((try? messenger.chatPrefs()) ?? []).filter(\.muted).map(\.chatId))
+            let chats = ((try? messenger.chatUnreadCounts()) ?? []).filter { $0.count > 0 && !muted.contains($0.chatId) }.count
+            return (posts, chats)
+        }) else { return }
+        // Только изменившееся: значок — перерисовка панели вкладок.
+        if unreadPosts != counted.0 { unreadPosts = counted.0 }
+        if unreadChats != counted.1 { unreadChats = counted.1 }
     }
 }

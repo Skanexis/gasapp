@@ -1736,6 +1736,11 @@ struct ChatScreen: View {
                 .disabled(resolvedChatId.isEmpty)
             }
             .listRowBackground(GasAppColor.bgCard)
+            // Без пустоты над фото и между карточками: на записи экрана
+            // владельца (2026-12-13) фото стояло на палец ниже заголовка, а
+            // половина листа «на половину экрана» уходила на промежутки.
+            .contentMargins(.top, 4, for: .scrollContent)
+            .listSectionSpacing(.compact)
             .scrollContentBackground(.hidden)
             .background(GasAppColor.bgBase.ignoresSafeArea())
             .navigationTitle(L10n.t("Профиль", "Profile", "Profilo"))

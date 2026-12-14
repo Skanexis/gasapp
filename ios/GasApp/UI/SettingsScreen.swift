@@ -241,39 +241,51 @@ struct SettingsScreen: View {
                         }
                     }
                     // Дольше — слабее: удлинить срок можно только по PIN.
-                    Picker(selection: Binding(
-                        get: { autoLock },
-                        set: { value in
-                            if value > autoLock {
-                                reauth = .autoLock(value)
-                            } else {
-                                autoLock = value
-                                AppModel.autoLockSeconds = value
+                    // Срок — меню со значением справа, в той же строке, как в
+                    // профиле чата. Системный выбор ставил значение отдельной
+                    // строкой под названием, с отступом (запись экрана
+                    // владельца 2026-12-13).
+                    Menu {
+                        Picker(selection: Binding(
+                            get: { autoLock },
+                            set: { value in
+                                if value > autoLock {
+                                    reauth = .autoLock(value)
+                                } else {
+                                    autoLock = value
+                                    AppModel.autoLockSeconds = value
+                                }
                             }
-                        }
-                    )) {
-                        Text(L10n.t("Сразу", "Immediately", "Subito")).tag(0)
-                        Text(L10n.t("Через 30 с", "After 30 s", "Dopo 30 s")).tag(30)
-                        Text(L10n.t("Через 1 мин", "After 1 min", "Dopo 1 min")).tag(60)
-                        Text(L10n.t("Через 5 мин", "After 5 min", "Dopo 5 min")).tag(300)
+                        )) {
+                            ForEach(Self.autoLockChoices(), id: \.0) { choice in
+                                Text(choice.1).tag(choice.0)
+                            }
+                        } label: { EmptyView() }
+                        .pickerStyle(.inline)
                     } label: {
-                        SettingRow(icon: "lock.rotation", tone: .violet, title: L10n.t("Автоблокировка", "Auto-lock", "Blocco automatico"))
+                        SettingRow(icon: "lock.rotation", tone: .violet, title: L10n.t("Автоблокировка", "Auto-lock", "Blocco automatico"),
+                                   value: Self.autoLockTitle(autoLock), menu: true)
                     }
                     // Один срок для всех чатов; в самом чате можно задать свой
                     // или выключить — он сильнее этого.
-                    Picker(selection: Binding(
-                        get: { defaultTimer },
-                        set: { value in setDefaultTimer(value) }
-                    )) {
-                        ForEach(TimerChoice.all, id: \.seconds) { choice in
-                            Text(choice.title).tag(choice.seconds)
-                        }
+                    Menu {
+                        Picker(selection: Binding(
+                            get: { defaultTimer },
+                            set: { value in setDefaultTimer(value) }
+                        )) {
+                            ForEach(TimerChoice.all, id: \.seconds) { choice in
+                                Text(choice.title).tag(choice.seconds)
+                            }
+                        } label: { EmptyView() }
+                        .pickerStyle(.inline)
                     } label: {
                         SettingRow(icon: "timer", tone: .peach,
                                    title: L10n.t("Исчезающие сообщения", "Disappearing messages", "Messaggi effimeri"),
+                                   value: TimerChoice.title(defaultTimer),
                                    detail: L10n.t("Для всех чатов, на новые сообщения. В чате можно поставить своё",
                                                   "For all chats, on new messages. A chat can have its own",
-                                                  "Per tutte le chat, sui nuovi messaggi. Una chat può avere il suo"))
+                                                  "Per tutte le chat, sui nuovi messaggi. Una chat può avere il suo"),
+                                   menu: true)
                     }
                     Toggle(isOn: Binding(
                         get: { blockScreenshots },
@@ -542,6 +554,18 @@ struct SettingsScreen: View {
                       defaultFilename: "gasapp-my-data.json") { _ in exportDocument = nil }
     }
 
+    /// Сроки автоблокировки: секунды и подпись.
+    static func autoLockChoices() -> [(Int, String)] {
+        [(0, L10n.t("Сразу", "Immediately", "Subito")),
+         (30, L10n.t("Через 30 с", "After 30 s", "Dopo 30 s")),
+         (60, L10n.t("Через 1 мин", "After 1 min", "Dopo 1 min")),
+         (300, L10n.t("Через 5 мин", "After 5 min", "Dopo 5 min"))]
+    }
+
+    static func autoLockTitle(_ seconds: Int) -> String {
+        autoLockChoices().first { $0.0 == seconds }?.1 ?? L10n.t("Через \(seconds) с", "After \(seconds) s", "Dopo \(seconds) s")
+    }
+
     private func link(icon: String, tone: GasTone, _ title: String, _ path: String) -> some View {
         Link(destination: AppConfig.docsURL.appendingPathComponent(path)) {
             SettingRow(icon: icon, tone: tone, title: title, external: true)
@@ -796,6 +820,8 @@ struct SettingRow: View {
     var value: String?
     var detail: String?
     var external = false
+    /// Значение выбирается меню: золотом и со стрелками, как системный выбор.
+    var menu = false
 
     var body: some View {
         HStack(spacing: 12) {
@@ -806,8 +832,23 @@ struct SettingRow: View {
                     Text(detail).font(GasFont.text(12)).foregroundStyle(GasAppColor.textTertiary)
                 }
             }
-            Spacer(minLength: 8)
-            if let value { Text(value).foregroundStyle(GasAppColor.textTertiary) }
+            // Ширина — сперва названию. Прежде распорка делила строку с ним
+            // поровну, и «Mostra quando sono online» или «Linee guida della
+            // community» переносились, хотя справа было пусто (запись экрана
+            // владельца 2026-12-13).
+            .layoutPriority(1)
+            Spacer(minLength: 0)
+            if let value {
+                HStack(spacing: 4) {
+                    Text(value).foregroundStyle(menu ? GasAppColor.accent : GasAppColor.textTertiary)
+                        .lineLimit(1)
+                    if menu {
+                        Image(systemName: "chevron.up.chevron.down").font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(GasAppColor.accent)
+                    }
+                }
+                .fixedSize()
+            }
             if external {
                 Image(systemName: "arrow.up.right").font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(GasAppColor.textTertiary)
