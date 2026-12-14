@@ -151,7 +151,11 @@ struct ChatListScreen: View {
             }
             .navigationDestination(for: Route.self) { route in
                 switch route {
+                // Своя идентичность у каждого чата: другой чат на том же
+                // месте стека — новый экран, а не прежний с чужими
+                // сообщениями в состоянии.
                 case let .chat(row): ChatScreen(chatId: row.id, peerUsername: row.peerUsername, title: row.name)
+                    .id(row.id.isEmpty ? "@" + row.peerUsername.lowercased() : row.id)
                 case .addContact: AddContactScreen { username, chatId in
                     path.removeLast()
                     path.append(.chat(ChatRowModel(id: chatId ?? "", name: username, preview: "", time: "",
@@ -305,14 +309,22 @@ struct ChatListScreen: View {
         // ждало круга через Tor и несколько секунд ничего не показывало.
         // Ключ такого контакта уже закреплён — сервер здесь не нужен.
         let wanted = name.lowercased()
-        // Имя того, с кем этот чат и так открыт: путь не меняется, и
-        // касание осталось бы без ответа — хотя бы лёгкий отклик.
-        if case let .chat(open)? = path.last, open.peerUsername.lowercased() == wanted {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        // Чат с ним уже открыт где-то в стеке — назад к нему, а не второй
+        // такой же сверху. Открыт он сам — лёгкий отклик (профиль по его
+        // `@имя` открывает экран чата, `ChatScreen`).
+        if let index = path.lastIndex(where: { route in
+            if case let .chat(open) = route { return open.peerUsername.lowercased() == wanted }
+            return false
+        }) {
+            if index == path.count - 1 {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            } else {
+                path.removeSubrange((index + 1)...)
+            }
             return
         }
         if let row = rows.first(where: { $0.peerUsername.lowercased() == wanted }) {
-            path = [.chat(row)]
+            showOnTop(.chat(row))
             return
         }
         guard let messenger = try? CoreStore.shared.current() else { return }
@@ -324,8 +336,8 @@ struct ChatListScreen: View {
                     try messenger.addContactByMention(username: name, nowMillis: CoreStore.nowMillis)
                 }
                 let username = contact.username ?? name
-                path = [.chat(ChatRowModel(id: contact.chatId ?? "", name: username, preview: "", time: "",
-                                           verified: contact.verified, isRequest: false, peerUsername: username))]
+                showOnTop(.chat(ChatRowModel(id: contact.chatId ?? "", name: username, preview: "", time: "",
+                                             verified: contact.verified, isRequest: false, peerUsername: username)))
                 await reload()
             } catch {
                 linkError = L10n.t("Не удалось открыть чат с @\(name): такого имени нет или нет связи.",
@@ -333,6 +345,18 @@ struct ChatListScreen: View {
                                    "Impossibile aprire una chat con @\(name): nome inesistente o nessuna connessione.")
             }
         }
+    }
+
+    /// Чат по нажатому `@имя` — поверх открытого, как в Telegram: «назад»
+    /// вернёт в переписку, где имя нажали.
+    ///
+    /// 🔴 Прежде путь заменялся (`path = [.chat(row)]`): открытый чат
+    /// сменялся другим на той же глубине стека, без перехода и без своей
+    /// идентичности экрана, — `@имя` в чужом чате нажималось, а ничего не
+    /// открывалось (владелец, 1.3.7). Новая глубина — всегда новый экран и
+    /// переход.
+    private func showOnTop(_ route: Route) {
+        path.append(route)
     }
 
     private func addIncoming(_ uri: String) {
