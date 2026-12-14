@@ -50,19 +50,24 @@ final class AutoBackup {
     private static let interval: Int64 = 24 * 3600 * 1000
     private static let retryAfter: Int64 = 3600 * 1000
 
+    /// Включена ли копия на сервер (ключ на устройстве). Из памяти:
+    /// прежде каждое обращение читало Keychain, а экран копии и настройки
+    /// спрашивают это по нескольку раз за отрисовку. С Keychain
+    /// сверяется при каждом входе (`reload`).
+    private(set) var enabled = false
+
     private init() {
-        let saved = Int64(SecureStore.int(Self.lastSavedItem))
-        lastSavedMillis = saved > 0 ? saved : nil
+        reload()
     }
 
-    /// Растёт при включении и выключении: Keychain не наблюдаем, а
-    /// экраны должны перерисоваться.
-    private var revision = 0
-
-    /// Включена ли копия на сервер (ключ на устройстве).
-    var enabled: Bool {
-        _ = revision
-        return SecureStore.data(Self.keyItem) != nil
+    /// Сверить с Keychain — при входе: стирание аккаунта чистит Keychain
+    /// мимо `disable`.
+    func reload() {
+        let found = SecureStore.data(Self.keyItem) != nil
+        if enabled != found { enabled = found }
+        let saved = Int64(SecureStore.int(Self.lastSavedItem))
+        let last: Int64? = saved > 0 ? saved : nil
+        if lastSavedMillis != last { lastSavedMillis = last }
     }
 
     /// Ключ восстановления — для показа владельцу после PIN.
@@ -81,7 +86,7 @@ final class AutoBackup {
         lastSavedMillis = nil
         serverBytes = nil
         outcome = .none
-        revision += 1
+        enabled = true
     }
 
     /// Выключить: ключ уходит с устройства. Копия на сервере остаётся,
@@ -94,17 +99,33 @@ final class AutoBackup {
         lastSavedMillis = nil
         serverBytes = nil
         outcome = .none
-        revision += 1
+        enabled = false
     }
 
-    /// При входе и возвращении на экран: копия, если пришёл срок.
-    func runIfDue() {
-        guard enabled, !running else { return }
+    /// При входе и возвращении в приложение: копия, если пришёл срок.
+    ///
+    /// ⚡ `afterSeconds` — не сразу: снимок базы для копии держит чтение
+    /// ядра, и прежде раз в сутки список чатов и переписка при входе
+    /// ждали, пока копия соберётся.
+    func runIfDue(afterSeconds delay: UInt64 = 0) {
+        guard isDue else { return }
+        Task {
+            if delay > 0 {
+                try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
+                // За это время могли запереть, выключить или уже сделать.
+                guard isDue else { return }
+            }
+            await run(replace: false)
+        }
+    }
+
+    private var isDue: Bool {
+        guard enabled, !running else { return false }
         let now = CoreStore.nowMillis
-        if let saved = lastSavedMillis, now - saved < Self.interval { return }
+        if let saved = lastSavedMillis, now - saved < Self.interval { return false }
         let tried = Int64(SecureStore.int(Self.lastTriedItem))
-        if tried > 0, now - tried < Self.retryAfter { return }
-        Task { await run(replace: false) }
+        if tried > 0, now - tried < Self.retryAfter { return false }
+        return true
     }
 
     /// Копия сейчас. `replace` — заменить копию с другого телефона.

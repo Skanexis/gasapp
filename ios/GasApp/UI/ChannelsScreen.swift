@@ -445,11 +445,14 @@ struct PublicChannelsScreen: View {
                             Text(preview.description).font(GasFont.text(13)).foregroundStyle(GasAppColor.textSecondary).lineLimit(2)
                         }
                     }
-                    Spacer()
+                    // Ширина — сперва описанию; кнопка — целиком.
+                    .layoutPriority(1)
+                    Spacer(minLength: 8)
                     if preview.joined {
                         Image(systemName: "checkmark").foregroundStyle(GasAppColor.ok)
                     } else {
                         Button(L10n.t("Вступить", "Join", "Entra")) { join(preview) }.buttonStyle(.borderedProminent)
+                            .fixedSize()
                     }
                 }
                 .listRowBackground(GasAppColor.bgBase)
@@ -681,6 +684,7 @@ struct CreateChannelSheet: View {
                     Text(text).font(GasFont.text(13)).foregroundStyle(GasAppColor.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                .layoutPriority(1)
                 Spacer(minLength: 0)
                 Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 20))

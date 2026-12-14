@@ -78,6 +78,8 @@ struct BackupScreen: View {
                                 Text(L10n.t("Сохранить зашифрованный файл в «Файлы»", "Save an encrypted file to Files", "Salva un file cifrato in File"))
                                     .font(GasFont.text(13)).foregroundStyle(GasAppColor.textSecondary)
                             }
+                            // Ширина — сперва тексту, а не поровну с распоркой.
+                            .layoutPriority(1)
                             Spacer(minLength: 8)
                             Image(systemName: "chevron.right")
                                 .font(.system(size: 13, weight: .semibold))
@@ -169,6 +171,7 @@ struct BackupScreen: View {
                         .font(GasFont.text(14)).foregroundStyle(GasAppColor.textSecondary)
                         .contentTransition(.opacity)
                 }
+                .layoutPriority(1)
                 Spacer(minLength: 0)
                 if auto.running {
                     ProgressView().tint(GasAppColor.accent)
