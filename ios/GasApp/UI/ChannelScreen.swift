@@ -731,7 +731,8 @@ struct ChannelPostView: View, Equatable {
                     .padding(.horizontal, 16).padding(.bottom, 10)
             }
             if !post.text.isEmpty {
-                Text(LinkText.attributed(post.text, link: GasAppColor.accent))
+                Text(LinkText.attributed(post.text, link: GasAppColor.accent,
+                                         font: GasFont.text(16), linkFont: GasFont.text(16, .semibold)))
                     .font(GasFont.text(16))
                     .lineSpacing(4)
                     .foregroundStyle(GasAppColor.textPrimary)

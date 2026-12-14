@@ -12025,6 +12025,70 @@ fn a_known_peer_is_sent_to_from_memory_until_the_server_says_stale() {
     );
 }
 
+/// ⚡ Удаление, вложение и реакция после `409` повторяются со свежим
+/// discovery — как текст. Прежде они не повторялись: `409` становился
+/// «нет сети», и приложение писало «фото не отправлено — нет связи» и
+/// «не удалось удалить», хотя текст в ту же переписку уходил.
+#[test]
+fn deletes_attachments_and_reactions_retry_after_a_stale_discovery() {
+    use gasapp_core::client::AttachmentFile;
+    use gasapp_media::descriptor::AttachmentKind;
+
+    let server = FakeServer::new();
+    let dir = tempfile::tempdir().expect("временный каталог");
+    let (alice, bob, alice_device, _bob_device) = handshake(&server, &dir);
+
+    let first = alice
+        .send_message("bob", "по ключу", later(1), &mut OsRng)
+        .expect("отправлено");
+    let second = alice
+        .send_message("bob", "второе", later(2), &mut OsRng)
+        .expect("отправлено");
+
+    let (phone, phone_device) = link_new_device(&server, &dir, &bob, "bob-phone.db", later(3));
+    alice
+        .delete_for_everyone("bob", &first, later(4), &mut OsRng)
+        .expect("удаление после 409");
+
+    let (tablet, tablet_device) = link_new_device(&server, &dir, &bob, "bob-tablet.db", later(5));
+    alice
+        .send_attachment(
+            "bob",
+            &alice_device,
+            &AttachmentFile {
+                kind: AttachmentKind::Document,
+                bytes: vec![7; 1_000],
+                name: Some("снимок.pdf".to_owned()),
+                description: None,
+                duration_millis: None,
+                waveform: None,
+            },
+            "фото",
+            later(6),
+            &mut OsRng,
+        )
+        .expect("вложение после 409");
+
+    let (laptop, laptop_device) = link_new_device(&server, &dir, &bob, "bob-laptop.db", later(7));
+    alice
+        .send_reaction("bob", &second, "👍", later(8), &mut OsRng)
+        .expect("реакция после 409");
+
+    phone
+        .receive_messages(&phone_device, later(9))
+        .expect("приём");
+    tablet
+        .receive_messages(&tablet_device, later(9))
+        .expect("приём");
+    laptop
+        .receive_messages(&laptop_device, later(9))
+        .expect("приём");
+    assert!(
+        texts_of(&tablet).contains(&"фото".to_owned()),
+        "новое устройство не получило вложение после 409"
+    );
+}
+
 /// Квитанции и «печатает» уходят служебными (`quiet`): узел будит ими
 /// сокет, но не пуш «Новое сообщение» — иначе телефон показывал
 /// уведомление, а нового в переписке не было. Сообщение — не служебное.

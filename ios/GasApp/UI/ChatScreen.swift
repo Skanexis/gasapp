@@ -481,6 +481,16 @@ struct ChatScreen: View {
         // целиком (аудит 2026-11-28): текст ссылки собеседник выбирает сам,
         // и одно касание не должно уводить в Safari.
         .environment(\.openURL, OpenURLAction { url in
+            // `@имя` того, с кем этот чат и так открыт, — его профиль.
+            // Прежде переход «в этот же чат» оставлял касание с одной
+            // вибрацией: «клик и отдача есть, но ничего не происходит»
+            // (владелец, 1.3.7).
+            if case let .mention(name)? = AppLink(url), !peerUsername.isEmpty,
+               name.lowercased() == peerUsername.lowercased() {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                showProfile = true
+                return .handled
+            }
             if model.route(url) { return .handled }
             guard WebLink.isWeb(url) else { return .discarded }
             pendingLink = url.absoluteString
@@ -896,11 +906,28 @@ struct ChatScreen: View {
             messages.removeAll { $0.id == message.id }
         }
         Task {
-            if (try? await Background.run {
-                try messenger.deleteForEveryone(peerUsername: peer, targetMessageId: message.id,
-                                                nowMillis: CoreStore.nowMillis)
-            }) == nil {
-                toast = L10n.t("Не удалось удалить", "Could not delete", "Impossibile eliminare")
+            // У себя ядро удаляет сразу, до сети: не дойти может только
+            // просьба собеседнику. Прежде её отказ показывался «не удалось
+            // удалить», хотя сообщение уже исчезло (владелец, 1.3.7).
+            // Повтор безопасен: удалённое повторно ничего не меняет.
+            var reached = false
+            for attempt in 0..<3 {
+                if attempt > 0 { try? await Task.sleep(for: .seconds(attempt == 1 ? 2 : 6)) }
+                do {
+                    try await Background.run {
+                        try messenger.deleteForEveryone(peerUsername: peer, targetMessageId: message.id,
+                                                        nowMillis: CoreStore.nowMillis)
+                    }
+                    reached = true
+                    break
+                } catch {
+                    if !Self.mayRetry(error) { break }
+                }
+            }
+            if !reached {
+                toast = L10n.t("Удалено у вас. До собеседника просьба не дошла",
+                               "Deleted for you. The request didn’t reach the other person",
+                               "Eliminato per te. La richiesta non ha raggiunto l’altra persona")
             }
             await refresh()
         }
@@ -956,35 +983,91 @@ struct ChatScreen: View {
                 file = FfiAttachmentFile(kind: .document, bytes: upload.data, name: upload.name, description: nil,
                                          durationMillis: nil, waveform: nil)
             }
-            do {
-                try await Background.run {
-                    try messenger.sendAttachment(peerUsername: peer, deviceId: device, file: file, body: "",
-                                                 nowMillis: CoreStore.nowMillis)
-                }
-                inFlight.removeAll { $0.id == local.id }
-                messages.removeAll { $0.id == local.id }
-                inbox.touch()
-                await refresh()
-            } catch {
-                inFlight.removeAll { $0.id == local.id }
-                if let index = messages.firstIndex(where: { $0.id == local.id }) {
-                    messages[index].status = .failed
-                }
-                switch upload.kind {
-                case .photo:
-                    toast = L10n.t("Фото не отправлено — нет связи. Нажмите на него, чтобы повторить",
-                                   "Photo not sent — no connection. Tap it to retry",
-                                   "Foto non inviata: nessuna connessione. Toccala per riprovare")
-                case .voice:
-                    toast = L10n.t("Голосовое не отправлено — нет связи. Нажмите, чтобы повторить",
-                                   "Voice message not sent — no connection. Tap to retry",
-                                   "Vocale non inviato: nessuna connessione. Tocca per riprovare")
-                case .file:
-                    toast = L10n.t("Файл не отправлен — нет связи или формат повреждён. Нажмите, чтобы повторить",
-                                   "File not sent — no connection or a damaged format. Tap to retry",
-                                   "File non inviato: nessuna connessione o formato danneggiato. Tocca per riprovare")
+            // Быстрый отказ (цепочка Tor не построилась, узел занят) — ещё
+            // раз, молча: человек видит кольцо загрузки, а не крест. Долгий —
+            // нет: запрос мог дойти, и повтор дал бы собеседнику два фото.
+            var attempt = 0
+            while true {
+                attempt += 1
+                let started = Date()
+                do {
+                    try await Background.run {
+                        try messenger.sendAttachment(peerUsername: peer, deviceId: device, file: file, body: "",
+                                                     nowMillis: CoreStore.nowMillis)
+                    }
+                    inFlight.removeAll { $0.id == local.id }
+                    messages.removeAll { $0.id == local.id }
+                    inbox.touch()
+                    await refresh()
+                    return
+                } catch {
+                    if attempt == 1, Date().timeIntervalSince(started) < 10, Self.mayRetry(error) {
+                        try? await Task.sleep(for: .seconds(2))
+                        continue
+                    }
+                    inFlight.removeAll { $0.id == local.id }
+                    if let index = messages.firstIndex(where: { $0.id == local.id }) {
+                        messages[index].status = .failed
+                    }
+                    toast = uploadFailure(upload.kind, error: error)
+                    return
                 }
             }
+        }
+    }
+
+    /// Отказ, который повтор может исправить: не ключ собеседника и не
+    /// запрет оператора.
+    private static func mayRetry(_ error: Error) -> Bool {
+        switch error as? FfiError {
+        case .IdentityChanged, .PeerUnconfirmed, .AccountRestricted, .PremiumRequired, .InvalidArgument:
+            return false
+        default:
+            return true
+        }
+    }
+
+    /// Почему вложение не ушло — без неправды: «нет связи» — только когда
+    /// у телефона и правда нет сети. Прежде так говорилось при любом
+    /// отказе, а текст рядом в это время уходил (владелец, 1.3.7).
+    private func uploadFailure(_ kind: PendingUpload.Kind, error: Error) -> String {
+        switch error as? FfiError {
+        case .IdentityChanged, .PeerUnconfirmed:
+            return L10n.t("Не отправлено: сначала сверьте код безопасности",
+                          "Not sent: compare the safety number first",
+                          "Non inviato: prima confronta il numero di sicurezza")
+        case .AccountRestricted:
+            return L10n.t("Не отправлено: аккаунт ограничен", "Not sent: your account is restricted",
+                          "Non inviato: il tuo account è limitato")
+        default:
+            break
+        }
+        let offline = !inbox.deviceOnline
+        switch kind {
+        case .photo:
+            return offline
+                ? L10n.t("Фото не отправлено — нет сети. Нажмите на него, чтобы повторить",
+                         "Photo not sent — no network. Tap it to retry",
+                         "Foto non inviata: nessuna rete. Toccala per riprovare")
+                : L10n.t("Фото не отправлено. Нажмите на него, чтобы повторить",
+                         "Photo not sent. Tap it to retry",
+                         "Foto non inviata. Toccala per riprovare")
+        case .voice:
+            return offline
+                ? L10n.t("Голосовое не отправлено — нет сети. Нажмите, чтобы повторить",
+                         "Voice message not sent — no network. Tap to retry",
+                         "Vocale non inviato: nessuna rete. Tocca per riprovare")
+                : L10n.t("Голосовое не отправлено. Нажмите, чтобы повторить",
+                         "Voice message not sent. Tap to retry",
+                         "Vocale non inviato. Tocca per riprovare")
+        case .file:
+            return offline
+                ? L10n.t("Файл не отправлен — нет сети. Нажмите, чтобы повторить",
+                         "File not sent — no network. Tap to retry",
+                         "File non inviato: nessuna rete. Tocca per riprovare")
+                : L10n.t("Файл не отправлен. Нажмите, чтобы повторить",
+                         "File not sent. Tap to retry",
+                         "File non inviato. Tocca per riprovare")
         }
     }
 
@@ -1985,9 +2068,13 @@ struct MessageBubble: View, Equatable {
 
     /// Текст сообщения и невидимое место под время — одной строкой.
     private var textWithPlaceholder: AttributedString {
-        var text = LinkText.attributed(message.text,
-                                       link: message.outgoing ? GasAppColor.bubbleOutgoingText : GasAppColor.accent)
-        text.font = GasFont.text(16)
+        // `@имя` и ссылки — полужирные; в своём пузыре ещё и подчёркнутые:
+        // цвет ссылки там тот же, что у текста.
+        let text = LinkText.attributed(message.text,
+                                       link: message.outgoing ? GasAppColor.bubbleOutgoingText : GasAppColor.accent,
+                                       font: GasFont.text(16),
+                                       linkFont: GasFont.text(16, .semibold),
+                                       underline: message.outgoing)
         var placeholder = AttributedString(metaPlaceholder)
         placeholder.font = GasFont.text(11)
         placeholder.foregroundColor = Color.clear

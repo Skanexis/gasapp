@@ -1934,6 +1934,15 @@ impl<T: Transport> Client<T> {
 
     /// [`Client::send_content`]; `copy_to_own` — копировать ли своим
     /// устройствам (объявление общего таймера — нет: на них свой общий).
+    ///
+    /// ⚡ Отправка шла по запомненному ответу discovery, а он устарел
+    /// (`409` либо отказ ключу доступа): ещё раз — со свежим ответом и
+    /// всеми проверками ключа, как у текста (`Client::deliver_text`).
+    /// Прежде вложение, удаление, правка, реакция и закреп не повторялись:
+    /// `409` доходил до человека как «нет сети», хотя текст в ту же
+    /// переписку уходил. Повтор — тем же содержимым: вложение получатель
+    /// узнает по номеру, а правка, реакция, удаление и закреп задают
+    /// состояние — повторно они ничего не меняют.
     fn send_content_with<R: RngCore + CryptoRng>(
         &self,
         peer_username: &str,
@@ -1943,6 +1952,22 @@ impl<T: Transport> Client<T> {
         rng: &mut R,
     ) -> Result<ChatId> {
         let peer_username = &canonical_username(peer_username)?;
+        self.take_discovery_stale(peer_username);
+        let sent = self.send_content_once(peer_username, content, copy_to_own, now, rng);
+        if sent.is_err() && self.take_discovery_stale(peer_username) {
+            return self.send_content_once(peer_username, content, copy_to_own, now, rng);
+        }
+        sent
+    }
+
+    fn send_content_once<R: RngCore + CryptoRng>(
+        &self,
+        peer_username: &str,
+        content: &Content,
+        copy_to_own: bool,
+        now: Timestamp,
+        rng: &mut R,
+    ) -> Result<ChatId> {
         // 🔐 Одна цепочка Tor на этот разговор (`gasapp_net::client::Grouping`):
         // discovery собеседника и конверты его устройствам идут вместе —
         // то, что сервер и так связывает, — вместо трёх-четырёх построек

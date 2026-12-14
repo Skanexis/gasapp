@@ -118,7 +118,12 @@ enum LinkText {
         pattern: #"(?<![A-Za-z0-9_@.])@([A-Za-z0-9_]{3,32})(?![A-Za-z0-9_])"#
     )
 
-    static func attributed(_ text: String, link color: Color) -> AttributedString {
+    /// `font` — всему тексту, `linkFont` — ссылкам и `@имя` поверх него;
+    /// `underline` — подчеркнуть и `@имя`: в своём пузыре цвет ссылки тот
+    /// же, что у текста, и без черты и насыщенности `@имя` выглядело
+    /// обычным словом (владелец, 1.3.7).
+    static func attributed(_ text: String, link color: Color, font: Font? = nil,
+                           linkFont: Font? = nil, underline: Bool = false) -> AttributedString {
         // Строка собирается по кускам: обычный текст — как есть, найденная
         // ссылка — отдельным куском сразу со ссылкой и цветом. На 1.3.7
         // `@имя` везде оставалось обычным текстом (владелец): прежде позиции
@@ -150,21 +155,27 @@ enum LinkText {
                 spans.append(Span(range: range, url: url, underline: false))
             }
         }
-        guard !spans.isEmpty else { return AttributedString(text) }
+        func plain(_ part: Substring) -> AttributedString {
+            var piece = AttributedString(String(part))
+            if let font { piece.font = font }
+            return piece
+        }
+        guard !spans.isEmpty else { return plain(text[...]) }
 
         var result = AttributedString()
         var cursor = text.startIndex
         for span in spans.sorted(by: { $0.range.lowerBound < $1.range.lowerBound }) {
             guard span.range.lowerBound >= cursor else { continue }
-            result += AttributedString(String(text[cursor..<span.range.lowerBound]))
+            result += plain(text[cursor..<span.range.lowerBound])
             var piece = AttributedString(String(text[span.range]))
             piece.link = span.url
             piece.foregroundColor = color
-            if span.underline { piece.underlineStyle = .single }
+            if let font = linkFont ?? font { piece.font = font }
+            if span.underline || underline { piece.underlineStyle = .single }
             result += piece
             cursor = span.range.upperBound
         }
-        result += AttributedString(String(text[cursor...]))
+        result += plain(text[cursor...])
         return result
     }
 
