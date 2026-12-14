@@ -168,6 +168,10 @@ struct ChatScreen: View {
               GeometryReader { viewport in
                 ScrollView {
                     LazyVStack(spacing: 0) {
+                        // Цитаты — по словарю, один проход на перерисовку:
+                        // прежде каждый видимый ответ искал исходное
+                        // перебором всей переписки.
+                        let byId = Self.quoted(messages)
                         ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
                             // Начало дня посчитано при чтении переписки:
                             // календарь в отрисовке — работа на каждый кадр.
@@ -180,13 +184,20 @@ struct ChatScreen: View {
                             // «нажмите, чтобы повторить» одна, под последним.
                             let failedNext = index + 1 < messages.count && Self.failedOwn(messages[index + 1])
                             MessageBubble(message: message,
-                                          quote: message.replyTo.flatMap { id in messages.first { $0.id == id } },
+                                          quote: message.replyTo.flatMap { byId[$0] },
                                           peerName: title,
                                           joinsPrevious: joinsPrevious,
                                           joinsNext: joinsNext,
                                           showsFailedNote: !failedNext,
                                           onReaction: { react(message, $0) },
                                           onQuote: { if let id = message.replyTo { jump(to: id) } })
+                                // Пузырь перерисовывается, только когда изменилось
+                                // то, что он показывает. Прежде любое изменение
+                                // экрана (низ ленты показался или скрылся при
+                                // прокрутке, пришла отметка о прочтении) заново
+                                // строило все видимые пузыри: обработчики в них —
+                                // замыкания, и сравнить пузыри SwiftUI не мог.
+                                .equatable()
                                 .id(message.id)
                                 .overlay {
                                     if flashed == message.id || (searching && hits.indices.contains(hitIndex) && hits[hitIndex] == message.id) {
@@ -678,13 +689,25 @@ struct ChatScreen: View {
     /// Якорь низа переписки.
     static let bottomId = "chat-bottom"
 
-    /// Два сообщения подряд — одна «пачка»: тот же человек, тот же день,
-    /// не дальше трёх минут, без кнопок бота между ними.
     /// Своё и не отправлено.
     static func failedOwn(_ message: MessageRow) -> Bool {
         message.outgoing && message.status == .failed
     }
 
+    /// Процитированные сообщения по id — один проход по переписке на
+    /// перерисовку. Без ответов в переписке — пусто и почти даром.
+    static func quoted(_ messages: [MessageRow]) -> [String: MessageRow] {
+        let wanted = Set(messages.compactMap { $0.replyTo })
+        guard !wanted.isEmpty else { return [:] }
+        var found: [String: MessageRow] = [:]
+        for message in messages where wanted.contains(message.id) && found[message.id] == nil {
+            found[message.id] = message
+        }
+        return found
+    }
+
+    /// Два сообщения подряд — одна «пачка»: тот же человек, тот же день,
+    /// не дальше трёх минут, без кнопок бота между ними.
     static func grouped(_ first: MessageRow, _ second: MessageRow) -> Bool {
         first.outgoing == second.outgoing && !second.startsDay && first.buttons.isEmpty
             && first.reactions.isEmpty
@@ -1117,7 +1140,7 @@ struct ChatScreen: View {
         // Присваивается только изменившееся: каждое присваивание —
         // перерисовка экрана, а перечитывание чаще всего ничего не меняет.
         if resolvedChatId != snap.chatId { resolvedChatId = snap.chatId }
-        contact = snap.contact
+        if contact != snap.contact { contact = snap.contact }
         if blocked != snap.blocked { blocked = snap.blocked }
         // Отправляемые, которых в базе ещё нет, остаются на экране.
         var rows = snap.rows
@@ -1795,7 +1818,7 @@ struct BubbleColumn: Layout {
     }
 }
 
-struct MessageBubble: View {
+struct MessageBubble: View, Equatable {
     let message: MessageRow
     /// Сообщение, на которое этот ответ (если оно в загруженной переписке).
     var quote: MessageRow?
@@ -1813,6 +1836,14 @@ struct MessageBubble: View {
     var onReaction: (String) -> Void = { _ in }
     /// Нажали на цитату — перейти к исходному.
     var onQuote: () -> Void = {}
+
+    /// Обработчики не сравниваются: они зовут экран переписки с тем же
+    /// сообщением, что и сравнивается (`message`).
+    static func == (lhs: MessageBubble, rhs: MessageBubble) -> Bool {
+        lhs.message == rhs.message && lhs.quote == rhs.quote && lhs.peerName == rhs.peerName
+            && lhs.joinsPrevious == rhs.joinsPrevious && lhs.joinsNext == rhs.joinsNext
+            && lhs.showsFailedNote == rhs.showsFailedNote
+    }
 
     /// Время пузыря: посчитанное при чтении переписки, иначе — здесь.
     private var time: String {
@@ -2418,7 +2449,7 @@ struct ReportSheet: View {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
                                 ForEach(images.indices, id: \.self) { index in
-                                    if let image = UIImage(data: images[index]) {
+                                    if let image = DataThumbnails.shared.image(images[index]) {
                                         Image(uiImage: image).resizable().scaledToFill()
                                             .frame(width: 64, height: 110)
                                             .clipShape(RoundedRectangle(cornerRadius: 10))
@@ -2529,7 +2560,7 @@ struct ReportSheet: View {
 }
 
 
-//// Своё вложение, пока оно уходит: фото — сам снимок, голосовое и файл —
+/// Своё вложение, пока оно уходит: фото — сам снимок, голосовое и файл —
 /// строкой; поверх — кольцо загрузки.
 struct LocalUpload: View {
     let upload: PendingUpload
@@ -2538,7 +2569,10 @@ struct LocalUpload: View {
     var body: some View {
         switch upload.kind {
         case .photo:
-            if let image = UIImage(data: upload.data) {
+            // Эскиз — один раз и из кэша: прежде снимок в несколько мегабайт
+            // разворачивался заново на главном потоке при каждой перерисовке
+            // чата, пока фото уходит, — лента дёргалась ровно при отправке.
+            if let image = DataThumbnails.shared.image(upload.data) {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFit()

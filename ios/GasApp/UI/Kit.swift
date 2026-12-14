@@ -656,11 +656,17 @@ final class Coalescer {
 /// Размер файла: «0 КБ», а не «Zero KB» (по умолчанию ByteCountFormatter
 /// пишет ноль словом).
 func formatBytes(_ bytes: Int64) -> String {
+    byteFormatter.string(fromByteCount: bytes)
+}
+
+/// Один на приложение: размер файла показывается в каждом пузыре с
+/// вложением, и форматтер на каждый вызов стоил перерисовке ленты.
+private let byteFormatter: ByteCountFormatter = {
     let formatter = ByteCountFormatter()
     formatter.countStyle = .file
     formatter.allowsNonnumericFormatting = false
-    return formatter.string(fromByteCount: bytes)
-}
+    return formatter
+}()
 
 /// Аватар по имени — как `paintAvatar` на Android: инициалы цветом из
 /// шести пастельных тонов поверх заливки того же цвета (16 %). Цвет

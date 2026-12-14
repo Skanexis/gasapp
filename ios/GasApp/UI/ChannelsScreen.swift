@@ -526,7 +526,7 @@ struct CreateChannelSheet: View {
                     PhotosPicker(selection: $avatarItem, matching: .images) {
                         ZStack(alignment: .bottomTrailing) {
                             Avatar(name: cleanTitle.isEmpty ? "?" : cleanTitle, size: 64,
-                                   image: avatar.flatMap { UIImage(data: $0) })
+                                   image: avatar.flatMap { DataThumbnails.shared.image($0) })
                             Image(systemName: "camera.fill")
                                 .font(.system(size: 12, weight: .bold))
                                 .foregroundStyle(GasAppColor.accentOn)
@@ -636,7 +636,7 @@ struct CreateChannelSheet: View {
     /// Как канал будет выглядеть в списке — пока человек пишет.
     private var preview: some View {
         HStack(spacing: 12) {
-            Avatar(name: cleanTitle.isEmpty ? "?" : cleanTitle, size: 48, image: avatar.flatMap { UIImage(data: $0) })
+            Avatar(name: cleanTitle.isEmpty ? "?" : cleanTitle, size: 48, image: avatar.flatMap { DataThumbnails.shared.image($0) })
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(cleanTitle.isEmpty ? L10n.t("Название канала", "Channel title", "Titolo del canale") : cleanTitle)

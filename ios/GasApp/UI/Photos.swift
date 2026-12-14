@@ -170,3 +170,31 @@ struct ChannelAvatar: View {
             .onChange(of: channel.avatar) { _, _ in photos.loadChannel(channel) }
     }
 }
+
+/// Эскизы из байтов, которые экран держит в памяти (фото перед отправкой,
+/// аватар в форме канала, снимки к жалобе): разворачиваются один раз, а не
+/// при каждой перерисовке. Ключ — сами байты (`NSData` сравнивается целиком),
+/// поэтому два разных снимка не спутаются. Сторона — 480 точек (960
+/// пикселей): самый крупный такой эскиз — фото в ленте, пока оно уходит,
+/// до 320 точек в высоту.
+final class DataThumbnails: @unchecked Sendable {
+    static let shared = DataThumbnails()
+    private let cache: NSCache<NSData, UIImage> = {
+        let cache = NSCache<NSData, UIImage>()
+        cache.countLimit = 16
+        return cache
+    }()
+
+    private init() {}
+
+    func image(_ data: Data) -> UIImage? {
+        let key = data as NSData
+        if let ready = cache.object(forKey: key) { return ready }
+        guard let made = PhotoStore.thumbnail(data, side: 480) else { return nil }
+        cache.setObject(made, forKey: key)
+        return made
+    }
+
+    /// 🔐 Блокировка: снимки не переживают запирание (как `AttachmentCache`).
+    func clear() { cache.removeAllObjects() }
+}

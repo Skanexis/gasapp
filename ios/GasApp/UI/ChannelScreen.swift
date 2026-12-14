@@ -163,6 +163,10 @@ struct ChannelScreen: View {
                                                     highlighted: highlighted == post.seq) { emoji in
                                         react(post, emoji)
                                     }
+                                    // Запись перерисовывается, только когда
+                                    // изменилось то, что она показывает (как
+                                    // пузырь в переписке).
+                                    .equatable()
                                     .id(post.seq)
                                     .contextMenu { postMenu(post) }
                                     .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity),
@@ -354,7 +358,7 @@ struct ChannelScreen: View {
                     HStack(spacing: 8) {
                         ForEach(Array(attached.enumerated()), id: \.offset) { index, data in
                             ZStack(alignment: .topTrailing) {
-                                if let image = UIImage(data: data) {
+                                if let image = DataThumbnails.shared.image(data) {
                                     Image(uiImage: image).resizable().scaledToFill()
                                         .frame(width: 64, height: 64)
                                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -521,9 +525,13 @@ struct ChannelScreen: View {
         let state = try? await Background.run { () -> (FfiChannel, [FfiChannelPost]) in
             (try messenger.channel(channelId: id), try messenger.channelPosts(channelId: id, limit: 200))
         }
+        // Только изменившееся: каждое присваивание — перерисовка всей
+        // ленты, а перечитывание (их два на каждую сверку с сервером)
+        // чаще всего ничего не меняет.
         if let state {
-            channel = state.0
-            posts = state.1.sorted { $0.seq < $1.seq }
+            if channel != state.0 { channel = state.0 }
+            let sorted = state.1.sorted { $0.seq < $1.seq }
+            if posts != sorted { posts = sorted }
         }
         loaded = true
     }
@@ -666,7 +674,7 @@ struct PinnedStrip: View {
 
 /// Запись канала: шапка канала, медиа, текст, реакции, а внизу справа —
 /// «изм.», просмотры и время, как в Telegram. Дата — у разделителя дня.
-struct ChannelPostView: View {
+struct ChannelPostView: View, Equatable {
     let channelId: String
     let post: FfiChannelPost
     let channel: FfiChannel?
@@ -685,6 +693,13 @@ struct ChannelPostView: View {
         self.pinned = pinned
         self.highlighted = highlighted
         self.onReact = onReact
+    }
+
+    /// Обработчик реакции не сравнивается: он зовёт экран канала с той же
+    /// записью, что и сравнивается (`post`).
+    static func == (lhs: ChannelPostView, rhs: ChannelPostView) -> Bool {
+        lhs.channelId == rhs.channelId && lhs.post == rhs.post && lhs.channel == rhs.channel
+            && lhs.title == rhs.title && lhs.pinned == rhs.pinned && lhs.highlighted == rhs.highlighted
     }
 
     private var date: Date { Date(timeIntervalSince1970: TimeInterval(post.createdAtMillis) / 1000) }

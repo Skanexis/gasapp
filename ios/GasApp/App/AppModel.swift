@@ -194,6 +194,7 @@ final class AppModel {
         AttachmentCache.shared.clear()
         ChatCache.shared.clear()
         PhotoStore.shared.clear()
+        DataThumbnails.shared.clear()
         // 🔐 Голосовое: запись стирается, проигрыватель замолкает — запертое
         // приложение не пишет и не играет (аудит 2026-11-28).
         VoiceRecorder.shared.discard()
@@ -211,6 +212,7 @@ final class AppModel {
         AttachmentCache.shared.clear()
         ChatCache.shared.clear()
         PhotoStore.shared.clear()
+        DataThumbnails.shared.clear()
         VoiceRecorder.shared.discard()
         VoicePlayer.shared.stop()
         Inbox.shared.stop()
