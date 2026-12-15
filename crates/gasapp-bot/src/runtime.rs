@@ -198,13 +198,7 @@ impl<T: Transport> Runtime<T> {
 
         let _ = self.client.receive_messages(&device_id, now);
 
-        let names: HashMap<ChatId, String> = self
-            .client
-            .contacts()
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|contact| Some((contact.chat_id?, contact.username?)))
-            .collect();
+        let mut fresh = Vec::new();
 
         for (chat, at, last) in self.client.chat_activity().unwrap_or_default() {
             // ⚡ В чате ничего не менялось с прошлого обхода — сообщения не
@@ -233,14 +227,7 @@ impl<T: Transport> Runtime<T> {
                     let _ = self.client.accept_chat(&chat, now, &mut OsRng);
                 }
 
-                events.push(json!({
-                    "event": "message",
-                    "chat_id": chat.to_string(),
-                    "from": names.get(&chat),
-                    "message_id": message.message_id.to_string(),
-                    "text": message.text,
-                    "at": message.timestamp.as_millis(),
-                }));
+                fresh.push((chat, message));
             }
         }
 
@@ -248,7 +235,34 @@ impl<T: Transport> Runtime<T> {
         // те, чьи данные бот сам предложил.
         // Данные мини-приложений — тем же путём: ядро принимает их, только
         // если под этим сообщением бот предложил мини-приложение.
-        for press in self.client.take_button_callbacks().unwrap_or_default() {
+        let presses = self.client.take_button_callbacks().unwrap_or_default();
+
+        if fresh.is_empty() && presses.is_empty() {
+            return;
+        }
+
+        // Имена — только когда есть что выдать: у магазина контактов
+        // тысячи, и прежде их читал каждый обход.
+        let names: HashMap<ChatId, String> = self
+            .client
+            .contacts()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|contact| Some((contact.chat_id?, contact.username?)))
+            .collect();
+
+        for (chat, message) in fresh {
+            events.push(json!({
+                "event": "message",
+                "chat_id": chat.to_string(),
+                "from": names.get(&chat),
+                "message_id": message.message_id.to_string(),
+                "text": message.text,
+                "at": message.timestamp.as_millis(),
+            }));
+        }
+
+        for press in presses {
             events.push(json!({
                 "event": if press.web_app { "web_app_data" } else { "callback" },
                 "chat_id": press.chat_id.to_string(),
