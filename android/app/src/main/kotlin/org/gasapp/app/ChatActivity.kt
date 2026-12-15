@@ -1293,6 +1293,10 @@ class ChatActivity : AppCompatActivity() {
         messageList.scrollToPosition(adapter.size - 1)
 
         lifecycleScope.launch {
+            // Новый собеседник часто приходит по ссылке из другого
+            // приложения — Tor ещё подключается: дождаться, а не ставить
+            // крест сразу (при закрытом маршруте запрос не уходит вовсе).
+            Reach.awaitRoute()
             val sent = withContext(Dispatchers.IO) {
                 runCatching {
                     if (reply != null) {

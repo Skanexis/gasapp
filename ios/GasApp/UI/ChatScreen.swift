@@ -1523,6 +1523,10 @@ struct ChatScreen: View {
         inFlight.append(local)
         let peer = peerUsername
         Task {
+            // Новый собеседник часто приходит по ссылке из другого
+            // приложения — Tor ещё подключается: дождаться, а не ставить
+            // крест сразу (при закрытом маршруте запрос не уходит вовсе).
+            await NetworkController.shared.awaitRoute(upTo: 30)
             do {
                 _ = try await Background.run {
                     if let reply {
