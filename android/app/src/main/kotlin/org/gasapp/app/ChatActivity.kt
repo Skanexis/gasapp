@@ -38,6 +38,7 @@ import org.gasapp.app.core.AttachmentPrep
 import org.gasapp.app.core.SendGuard
 import org.gasapp.app.net.EmbeddedTor
 import org.gasapp.app.net.NetworkProxy
+import org.gasapp.app.net.Reach
 import org.gasapp.app.net.NotificationHub
 import org.gasapp.app.ui.AttachmentKindMark
 import org.gasapp.app.ui.AttachmentPreview
@@ -583,7 +584,7 @@ class ChatActivity : AppCompatActivity() {
         pinnedId = messageId
         showPinned()
         lifecycleScope.launch {
-            val done = reachPeer({ pendingPin == intent }) {
+            val done = Reach.settle({ pendingPin == intent }) {
                 Core.messenger().pinMessage(peerUsername, messageId, System.currentTimeMillis())
             }
             // Снимается только своё: новое нажатие поставило другое.
@@ -612,7 +613,7 @@ class ChatActivity : AppCompatActivity() {
             shownMessages = it
         }
         lifecycleScope.launch {
-            val done = reachPeer({ pendingReactions[target] == next }) {
+            val done = Reach.settle({ pendingReactions[target] == next }) {
                 Core.messenger().sendReaction(peerUsername, target, next, System.currentTimeMillis())
             }
             if (pendingReactions[target] == next) pendingReactions.remove(target)
@@ -2285,41 +2286,6 @@ class ChatActivity : AppCompatActivity() {
     }
 
     /**
-     * Действие, задающее состояние, — правка, удаление, реакция, закреп:
-     * повтор ничего не удваивает. Ждёт Tor (вернулись из фона: при
-     * закрытом маршруте запрос отвергается без сети, и человек видел
-     * «Не удалось», хотя через секунды Tor готов) и до трёх попыток —
-     * цепочка через Tor рвётся и перестраивается за секунды, как на iOS.
-     * Ошибки, которые повтор не исправит, — сразу.
-     *
-     * [wanted] — перед каждой попыткой: человек передумал (снял реакцию,
-     * закрепил другое) — старое не отправляется, иначе его повтор, позже
-     * по времени, перебил бы новое. `true` — дошло либо уже не нужно.
-     */
-    private suspend fun reachPeer(wanted: () -> Boolean, action: () -> Unit): Boolean {
-        awaitTorForAction()
-        for (pause in ACTION_RETRY_PAUSES_MS) {
-            if (pause > 0L) delay(pause)
-            if (!wanted()) return true
-            val failure = withContext(Dispatchers.IO) { runCatching { action() }.exceptionOrNull() }
-                ?: return true
-            if (!mayRetry(failure)) return false
-        }
-
-        return false
-    }
-
-    /** Повтор не исправит: ключ сменился, запрет, нужен премиум, неверный ввод. */
-    private fun mayRetry(failure: Throwable): Boolean = when (failure) {
-        is FfiException.IdentityChanged,
-        is FfiException.PeerUnconfirmed,
-        is FfiException.AccountRestricted,
-        is FfiException.PremiumRequired,
-        is FfiException.InvalidArgument -> false
-        else -> true
-    }
-
-    /**
      * Выполняет действие над сообщением в фоне и перечитывает переписку.
      *
      * Отказ показывается явно: действие, которое выглядит выполненным,
@@ -2334,7 +2300,7 @@ class ChatActivity : AppCompatActivity() {
             reload()
         }
         lifecycleScope.launch {
-            val done = reachPeer({ true }, action)
+            val done = Reach.settle(action = action)
 
             if (!done) {
                 GasAppToast.show(this@ChatActivity, R.string.message_action_failed, GasAppToast.Tone.Error)
@@ -2515,9 +2481,6 @@ class ChatActivity : AppCompatActivity() {
 
         /** Сколько действие ждёт подключения Tor, прежде чем пробовать. */
         private const val ACTION_TOR_WAIT_MS = 30_000L
-
-        /** Паузы перед попытками действия ([runAction]): сразу, 2 с, 6 с. */
-        private val ACTION_RETRY_PAUSES_MS = longArrayOf(0L, 2_000L, 6_000L)
 
         /** Отказ быстрее этого — запрос не дошёл до сервера ([withQuickRetry]). */
         private const val QUICK_FAILURE_MS = 10_000L

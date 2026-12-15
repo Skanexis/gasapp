@@ -91,6 +91,9 @@ class ChannelPostAdapter(
     /** Номер последней записи в ленте или `null`, если она пуста. */
     fun lastSeq(): Long? = posts.lastOrNull()?.seq
 
+    /** Показанные записи — для мгновенной правки на экране (своя реакция). */
+    fun rows(): List<ChannelPostRow> = posts.toList()
+
     /** Номер самой старой записи в ленте или `null`, если она пуста. */
     fun firstSeq(): Long? = posts.firstOrNull()?.seq
 

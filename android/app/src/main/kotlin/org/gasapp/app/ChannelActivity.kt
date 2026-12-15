@@ -33,6 +33,7 @@ import org.gasapp.app.core.PendingSave
 import org.gasapp.app.core.SecureClipboard
 import org.gasapp.app.core.SecureWindow
 import org.gasapp.app.core.TouchTarget
+import org.gasapp.app.net.Reach
 import org.gasapp.app.ui.BottomNav
 import org.gasapp.app.ui.ChannelAttachmentRow
 import org.gasapp.app.ui.ChannelAttachmentView
@@ -259,7 +260,7 @@ class ChannelActivity : AppCompatActivity() {
             val atEnd = !posts.canScrollVertically(1)
             val before = adapter.lastSeq()
 
-            adapter.submit(loaded.posts.map { rowOf(it, found.pinnedSeq) })
+            adapter.submit(withPendingReactions(loaded.posts.map { rowOf(it, found.pinnedSeq) }))
 
             // К новой записи лента едет, только если человек и так был внизу.
             if (loaded.posts.isNotEmpty() && (before == null || (atEnd && adapter.lastSeq() != before))) {
@@ -466,13 +467,67 @@ class ChannelActivity : AppCompatActivity() {
         sheet.show()
     }
 
-    /** Ставит реакцию; повторное нажатие на свою — снимает. */
+    /**
+     * Ставит реакцию; повторное нажатие на свою — снимает. На ленте
+     * сразу, серверу — следом; не ушла — перечитывание вернёт как было.
+     * Прежде реакция появлялась только после круга через Tor.
+     */
     private fun react(post: ChannelPostRow, emoji: String) {
         val wanted = emoji.takeIf { it != post.myReaction }
+        val seq = post.seq
+        reactionTurn += 1
+        val intent = PendingReaction(wanted, reactionTurn)
+        pendingReactions[seq] = intent
+        adapter.submit(withPendingReactions(adapter.rows()))
 
-        act(R.string.channel_reaction_failed) {
-            Core.messenger().reactToChannelPost(channelId, post.seq.toULong(), wanted, System.currentTimeMillis())
+        lifecycleScope.launch {
+            val done = Reach.settle({ pendingReactions[seq] == intent }) {
+                Core.messenger().reactToChannelPost(channelId, seq.toULong(), wanted, System.currentTimeMillis())
+            }
+            // Снимается только своё: новое нажатие поставило другое.
+            val latest = pendingReactions[seq] == intent
+            if (latest) pendingReactions.remove(seq)
+            if (!done && latest) {
+                GasAppToast.show(this@ChannelActivity, R.string.channel_reaction_failed, GasAppToast.Tone.Error)
+            }
+            load(sync = false)
         }
+    }
+
+    /**
+     * Свои реакции в пути — поверх прочитанного: ядро запишет их только
+     * после ответа сервера, и до того перечитывание вернуло бы прежние.
+     */
+    private fun withPendingReactions(rows: List<ChannelPostRow>): List<ChannelPostRow> {
+        if (pendingReactions.isEmpty()) return rows
+
+        return rows.map { row ->
+            val pending = pendingReactions[row.seq] ?: return@map row
+            if (row.myReaction == pending.emoji) row else reacted(row, pending.emoji)
+        }
+    }
+
+    /** Запись с новой своей реакцией (или без неё) — счётчики тоже. */
+    private fun reacted(row: ChannelPostRow, emoji: String?): ChannelPostRow {
+        val counts = row.reactions.toMutableList()
+        val old = row.myReaction
+        if (old != null) {
+            val index = counts.indexOfFirst { it.emoji == old }
+            if (index >= 0) {
+                val count = counts[index].count
+                if (count <= 1) counts.removeAt(index) else counts[index] = counts[index].copy(count = count - 1)
+            }
+        }
+        if (emoji != null) {
+            val index = counts.indexOfFirst { it.emoji == emoji }
+            if (index >= 0) {
+                counts[index] = counts[index].copy(count = counts[index].count + 1)
+            } else {
+                counts.add(ChannelReactionRow(emoji, 1))
+            }
+        }
+
+        return row.copy(reactions = counts, myReaction = emoji)
     }
 
     private fun pinPost(seq: Long) {
@@ -481,12 +536,13 @@ class ChannelActivity : AppCompatActivity() {
         }
     }
 
-    /** Выполняет сетевое действие над каналом и перечитывает ленту. */
+    /**
+     * Выполняет сетевое действие над каналом и перечитывает ленту.
+     * Закреп, аватар, имя задают состояние: ждёт Tor и повторяет ([Reach]).
+     */
     private fun act(failure: Int, action: () -> Unit) {
         lifecycleScope.launch {
-            val done = withContext(Dispatchers.IO) { runCatching(action) }
-
-            if (done.isSuccess) {
+            if (Reach.settle(action = action)) {
                 load(sync = false)
             } else {
                 GasAppToast.show(this@ChannelActivity, failure, GasAppToast.Tone.Error)
@@ -1562,6 +1618,15 @@ class ChannelActivity : AppCompatActivity() {
     /** Владелец либо действующий администратор: пишет, правит, удаляет записи. */
     private val FfiChannel.canPost: Boolean
         get() = role == FfiChannelRole.OWNER || role == FfiChannelRole.ADMIN
+
+    /** Своя реакция в пути: выбор (`null` — снять) и номер нажатия. */
+    private data class PendingReaction(val emoji: String?, val turn: Int)
+
+    /** Свои реакции в пути: запись → выбор. Поверх прочитанного из базы. */
+    private val pendingReactions = mutableMapOf<Long, PendingReaction>()
+
+    /** Номер последнего нажатия реакции — отличить его от прежнего с тем же значком. */
+    private var reactionTurn = 0
 
     companion object {
         /** Идентификатор канала. */
