@@ -322,8 +322,10 @@ fn run(options: &Options) -> Result<(), String> {
                     return Ok(());
                 }
             }
-            Ok(Input::Wake) | Err(mpsc::RecvTimeoutError::Timeout) => {
-                for event in runtime.poll(now()) {
+            Ok(Input::Wake) => {
+                // Звонок узла — только сообщения: событие не ждёт сетевых
+                // запросов о каналах и заявках (они — на своём круге).
+                for event in runtime.poll_incoming(now()) {
                     if !emit(&event) {
                         return Ok(());
                     }
@@ -332,6 +334,15 @@ fn run(options: &Options) -> Result<(), String> {
                 // После обхода: пришедшее за время обхода поток ожидания
                 // увидит снова (конверт в очереди до подтверждения) и
                 // позвонит ещё раз.
+                rung.store(false, std::sync::atomic::Ordering::Release);
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                for event in runtime.poll(now()) {
+                    if !emit(&event) {
+                        return Ok(());
+                    }
+                }
+
                 rung.store(false, std::sync::atomic::Ordering::Release);
                 next_poll = std::time::Instant::now()
                     .checked_add(poll)
@@ -431,8 +442,18 @@ fn serve(
         // дожидаясь своего круга.
         let rung = wake.as_ref().is_some_and(|wake| wake.try_recv().is_ok());
 
-        if rung || std::time::Instant::now() >= next_poll {
-            for event in runtime.poll(now()) {
+        let due = std::time::Instant::now() >= next_poll;
+
+        if rung || due {
+            // Звонок узла — только сообщения: событие не ждёт сетевых
+            // запросов о каналах и заявках (они — на своём круге).
+            let fresh = if due {
+                runtime.poll(now())
+            } else {
+                runtime.poll_incoming(now())
+            };
+
+            for event in fresh {
                 if events.len() >= MAX_QUEUED_EVENTS {
                     events.pop_front();
                 }
@@ -456,9 +477,11 @@ fn serve(
             if let Some(wake) = &wake {
                 while wake.try_recv().is_ok() {}
             }
-            next_poll = std::time::Instant::now()
-                .checked_add(poll)
-                .unwrap_or_else(std::time::Instant::now);
+            if due {
+                next_poll = std::time::Instant::now()
+                    .checked_add(poll)
+                    .unwrap_or_else(std::time::Instant::now);
+            }
         }
 
         std::thread::sleep(ACCEPT_PAUSE);

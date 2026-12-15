@@ -179,6 +179,18 @@ impl<T: Transport> Runtime<T> {
         events.iter().map(Value::to_string).collect()
     }
 
+    /// Только сообщения и нажатия кнопок — когда узел позвонил, что
+    /// конверт пришёл. ⚡ Заявки, каналы и предключи — сетевые запросы,
+    /// и событие о сообщении ждало их всех; они остаются обычному обходу
+    /// ([`Runtime::poll`]).
+    pub fn poll_incoming(&mut self, now: Timestamp) -> Vec<String> {
+        let mut events = Vec::new();
+
+        self.poll_messages(now, &mut events);
+
+        events.iter().map(Value::to_string).collect()
+    }
+
     fn poll_messages(&mut self, now: Timestamp, events: &mut Vec<Value>) {
         let Ok(Some(device_id)) = self.client.own_device_id() else {
             return;
