@@ -573,6 +573,7 @@ class ChannelActivity : AppCompatActivity() {
                 dialog.setBusy(true)
 
                 lifecycleScope.launch {
+                    Reach.awaitRoute()
                     val edited = withContext(Dispatchers.IO) {
                         runCatching {
                             Core.messenger().editChannelPost(
@@ -614,6 +615,7 @@ class ChannelActivity : AppCompatActivity() {
                 dialog.setBusy(true)
 
                 lifecycleScope.launch {
+                    Reach.awaitRoute()
                     val deleted = withContext(Dispatchers.IO) {
                         runCatching {
                             Core.messenger().deleteChannelPost(

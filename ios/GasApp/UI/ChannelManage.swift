@@ -465,6 +465,9 @@ struct ChannelManageScreen: View {
         guard let messenger = try? CoreStore.shared.current() else { return }
         working = true
         Task {
+            // Tor ещё подключается (вернулись из фона) — дождаться, а не
+            // отказать сразу: при закрытом маршруте запрос не уходит вовсе.
+            await NetworkController.shared.awaitRoute(upTo: 30)
             do {
                 try await Background.run { try action(messenger) }
                 note = done

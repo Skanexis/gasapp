@@ -501,6 +501,7 @@ struct ChannelScreen: View {
         let text = editText.trimmingCharacters(in: .whitespacesAndNewlines)
         editing = nil
         Task {
+            await NetworkController.shared.awaitRoute(upTo: 30)
             do {
                 _ = try await Background.run { try messenger.editChannelPost(channelId: id, seq: seq, text: text, nowMillis: CoreStore.nowMillis) }
                 await reload()
@@ -518,6 +519,7 @@ struct ChannelScreen: View {
         let seq = post.seq
         deleting = nil
         Task {
+            await NetworkController.shared.awaitRoute(upTo: 30)
             do {
                 try await Background.run { try messenger.deleteChannelPost(channelId: id, seq: seq, nowMillis: CoreStore.nowMillis) }
                 await reload()
