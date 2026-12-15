@@ -166,6 +166,10 @@ class ChatListActivity : AppCompatActivity() {
     private fun syncNotifications() {
         val app = applicationContext
         org.gasapp.app.core.AppScope.launch(Dispatchers.IO) {
+            // Вход — Tor ещё подключается: токен пушей отвергся бы без сети
+            // и до следующего запуска не дошёл бы (провайдер меняет его без
+            // спроса — и уведомления пропадают). Дождаться.
+            org.gasapp.app.net.Reach.awaitRoute()
             runCatching { NotifySetup.sync(app, Core.messenger()) }
         }
     }
