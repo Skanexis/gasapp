@@ -2893,6 +2893,48 @@ fn two_clients_exchange_a_message() {
     assert_eq!(received, 1, "Боб не получил сообщение");
 }
 
+/// Отметка активности чата меняется с каждым новым входящим — даже
+/// принятым в ту же миллисекунду: по ней бот решает, какие чаты
+/// перечитать (`Client::chat_activity`), и не должен пропустить сообщение.
+#[test]
+fn chat_activity_changes_with_every_incoming_message() {
+    let server = FakeServer::new();
+    let dir = tempfile::tempdir().expect("временный каталог");
+
+    let alice = Client::new(server.clone(), open_storage(&dir, "alice.db"));
+    let bob = Client::new(server.clone(), open_storage(&dir, "bob.db"));
+
+    alice
+        .register("alice", TEST_EMAIL, TEST_EMAIL_CODE, now(), &mut OsRng)
+        .expect("Алиса");
+    let bob_account = bob
+        .register("bob", TEST_EMAIL, TEST_EMAIL_CODE, now(), &mut OsRng)
+        .expect("Боб");
+    confirm_pair(&alice, "alice", &bob, "bob");
+    let device = bob_account.device_id.to_string();
+    let at = now();
+
+    alice
+        .send_message("bob", "первое", now(), &mut OsRng)
+        .expect("отправка");
+    assert_eq!(bob.receive_messages(&device, at).expect("приём"), 1);
+    let first = bob.chat_activity().expect("отметки");
+
+    alice
+        .send_message("bob", "второе", now(), &mut OsRng)
+        .expect("отправка");
+    assert_eq!(bob.receive_messages(&device, at).expect("приём"), 1);
+    let second = bob.chat_activity().expect("отметки");
+
+    assert_eq!(first.len(), 1, "чат один");
+    assert_eq!(second.len(), 1, "чат один");
+    assert_eq!(first[0].0, second[0].0, "тот же чат");
+    assert_ne!(first[0], second[0], "новое сообщение не сменило отметку");
+
+    // Без нового сообщения отметка та же: перечитывать нечего.
+    assert_eq!(bob.chat_activity().expect("отметки"), second);
+}
+
 /// 🔐 Сервер видит только шифротекст.
 ///
 /// Главное свойство мессенджера: оператор сервера не может прочитать

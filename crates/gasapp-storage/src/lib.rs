@@ -288,6 +288,8 @@ pub struct ChatSummaryRow {
     pub chat_id: ChatId,
     /// Время последней активности в миллисекундах.
     pub last_activity: i64,
+    /// Последнее сообщение; `None` — не записано (событие без сообщения).
+    pub last_message_id: Option<MessageId>,
 }
 
 /// Строка списка контактов.
@@ -2004,7 +2006,7 @@ impl Storage {
         let mut stmt = conn
             .prepare_cached(
                 "
-                SELECT chat_id, last_activity
+                SELECT chat_id, last_activity, last_message_id
                 FROM chat_states
                 ORDER BY last_activity DESC
                 LIMIT ?
@@ -2014,13 +2016,17 @@ impl Storage {
 
         let rows = stmt
             .query_map(params![limit], |row| {
-                Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Option<i64>>(1)?))
+                Ok((
+                    row.get::<_, Vec<u8>>(0)?,
+                    row.get::<_, Option<i64>>(1)?,
+                    row.get::<_, Option<Vec<u8>>>(2)?,
+                ))
             })
             .map_err(storage_error)?;
 
         let mut chats = Vec::new();
         for row in rows {
-            let (raw_id, last_activity) = row.map_err(storage_error)?;
+            let (raw_id, last_activity, last_message) = row.map_err(storage_error)?;
 
             // Повреждённый идентификатор пропускается, а не роняет весь
             // список: одна битая строка не должна лишать пользователя
@@ -2032,6 +2038,9 @@ impl Storage {
             chats.push(ChatSummaryRow {
                 chat_id: ChatId::from_uuid(uuid),
                 last_activity: last_activity.unwrap_or(0),
+                last_message_id: last_message
+                    .and_then(|raw| uuid::Uuid::from_slice(&raw).ok())
+                    .map(MessageId::from_uuid),
             });
         }
 

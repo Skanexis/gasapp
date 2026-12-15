@@ -63,6 +63,8 @@ pub struct Runtime<T: Transport> {
     seen_requests: HashSet<(String, String)>,
     /// Номер последней записи канала, о которой программе уже сказано.
     last_seq: HashMap<String, u64>,
+    /// Отметка активности чата на прошлом обходе (`Client::chat_activity`).
+    chat_activity: HashMap<ChatId, (i64, Option<MessageId>)>,
 }
 
 impl<T: Transport> Runtime<T> {
@@ -104,6 +106,7 @@ impl<T: Transport> Runtime<T> {
             seen_messages,
             seen_requests: HashSet::new(),
             last_seq,
+            chat_activity: HashMap::new(),
         })
     }
 
@@ -191,10 +194,18 @@ impl<T: Transport> Runtime<T> {
             .filter_map(|contact| Some((contact.chat_id?, contact.username?)))
             .collect();
 
-        for chat in self.client.chats().unwrap_or_default() {
+        for (chat, at, last) in self.client.chat_activity().unwrap_or_default() {
+            // ⚡ В чате ничего не менялось с прошлого обхода — сообщения не
+            // перечитываются. Прежде каждый обход (раз в 5 с и на каждое
+            // новое сообщение) читал до 50 сообщений с ответами и реакциями
+            // из каждого чата, и с числом собеседников бот отвечал всё дольше.
+            if self.chat_activity.get(&chat) == Some(&(at, last)) {
+                continue;
+            }
             let Ok(messages) = self.client.messages(&chat, MESSAGES_PER_POLL) else {
                 continue;
             };
+            self.chat_activity.insert(chat, (at, last));
 
             for message in messages {
                 if !self.seen_messages.insert(message.message_id.to_string()) || message.outgoing {
