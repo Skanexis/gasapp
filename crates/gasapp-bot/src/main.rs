@@ -270,16 +270,39 @@ fn run(options: &Options) -> Result<(), String> {
 
     // Ввод читается отдельным потоком: движок обязан обходить сервер и
     // тогда, когда программа бота молчит.
-    let (lines, commands) = mpsc::channel::<String>();
+    let (input, commands) = mpsc::channel::<Input>();
+    let from_stdin = input.clone();
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines() {
             let Ok(line) = line else { break };
 
-            if lines.send(line).is_err() {
-                break;
+            if from_stdin.send(Input::Line(line)).is_err() {
+                return;
             }
         }
+
+        let _ = from_stdin.send(Input::Closed);
     });
+
+    // ⚡ Конверт пришёл — обойти очередь сразу, а не через круг (5 с по
+    // умолчанию): бот отвечал с задержкой до круга. Прежде так было
+    // только в режиме HTTP. Пока обход не начался, новые звонки
+    // сливаются в один (`rung`).
+    let rung = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    if let Some(wake) = waiting_thread(&runtime) {
+        let rung = std::sync::Arc::clone(&rung);
+        std::thread::spawn(move || {
+            while wake.recv().is_ok() {
+                if !rung.swap(true, std::sync::atomic::Ordering::AcqRel)
+                    && input.send(Input::Wake).is_err()
+                {
+                    return;
+                }
+            }
+        });
+    } else {
+        drop(input);
+    }
 
     let stdout = std::io::stdout();
     let emit = |line: &str| -> bool {
@@ -294,24 +317,28 @@ fn run(options: &Options) -> Result<(), String> {
         let wait = next_poll.saturating_duration_since(std::time::Instant::now());
 
         match commands.recv_timeout(wait) {
-            Ok(line) => {
+            Ok(Input::Line(line)) => {
                 if !line.trim().is_empty() && !emit(&runtime.handle(&line, now())) {
                     return Ok(());
                 }
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
+            Ok(Input::Wake) | Err(mpsc::RecvTimeoutError::Timeout) => {
                 for event in runtime.poll(now()) {
                     if !emit(&event) {
                         return Ok(());
                     }
                 }
 
+                // После обхода: пришедшее за время обхода поток ожидания
+                // увидит снова (конверт в очереди до подтверждения) и
+                // позвонит ещё раз.
+                rung.store(false, std::sync::atomic::Ordering::Release);
                 next_poll = std::time::Instant::now()
                     .checked_add(poll)
                     .unwrap_or_else(std::time::Instant::now);
             }
             // Программа бота закрыла ввод — работа окончена.
-            Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+            Ok(Input::Closed) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
         }
     }
 }
@@ -322,6 +349,16 @@ const MAX_QUEUED_EVENTS: usize = 1000;
 
 /// Как часто движок заглядывает в очередь соединений.
 const ACCEPT_PAUSE: Duration = Duration::from_millis(25);
+
+/// Что будит круг стандартного ввода.
+enum Input {
+    /// Строка команды от программы бота.
+    Line(String),
+    /// Программа бота закрыла ввод.
+    Closed,
+    /// Узел сказал, что конверт пришёл (`waiting_thread`).
+    Wake,
+}
 
 /// Режим HTTP: команды — запросами, события — веб-хуком либо
 /// `GET /getUpdates`.
@@ -413,6 +450,12 @@ fn serve(
                 }
             }
 
+            // Звонки за время обхода — о том, что он уже забрал: лишние
+            // обходы ни к чему. Пришедшее после поток ожидания увидит
+            // снова (конверт в очереди до подтверждения) и позвонит ещё.
+            if let Some(wake) = &wake {
+                while wake.try_recv().is_ok() {}
+            }
             next_poll = std::time::Instant::now()
                 .checked_add(poll)
                 .unwrap_or_else(std::time::Instant::now);
@@ -429,6 +472,9 @@ const WAIT_SECS: u32 = 20;
 
 /// Пауза потока ожидания после сбоя: узел недоступен — не долбить его.
 const WAIT_RETRY: Duration = Duration::from_secs(2);
+
+/// Пауза потока ожидания после звонка: основной круг забирает очередь.
+const WAKE_PAUSE: Duration = Duration::from_millis(200);
 
 /// Поднимает поток, который ждёт конверта на стороне узла и будит
 /// основной круг. `None` — устройство неизвестно (бот не зарегистрирован)
@@ -461,6 +507,10 @@ fn waiting_thread(runtime: &Runtime<HttpTransport>) -> Option<mpsc::Receiver<()>
                     if sender.send(()).is_err() {
                         return;
                     }
+                    // Дать основному кругу забрать очередь: до его
+                    // подтверждения узел отдаёт те же конверты сразу, и
+                    // поток спрашивал бы о них без остановки.
+                    std::thread::sleep(WAKE_PAUSE);
                 }
                 // Пусто — узел отдал управление по своему пределу
                 // ожидания: спросить снова. Ответил сразу — ждать он не
