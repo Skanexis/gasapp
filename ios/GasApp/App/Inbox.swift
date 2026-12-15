@@ -177,6 +177,8 @@ final class Inbox {
     @ObservationIgnored private var waitWorks = false
     /// Сбоев ожидания подряд — пауза перед следующим растёт.
     @ObservationIgnored private var waitFailures = 0
+    /// Сколько раз подряд узел ответил пустым сразу (`waitOnce`).
+    @ObservationIgnored private var quickEmpties = 0
 
     /// Сколько просить узел ждать. Платформа ждёт ответа через Tor 45 с,
     /// напрямую — 20 с (`NetworkRoute`): ожидание — с запасом на круг.
@@ -233,6 +235,7 @@ final class Inbox {
         if waitFailures > 0 { Outbox.shared.kick() }
         waitFailures = 0
         if report.envelopes > 0 {
+            quickEmpties = 0
             // Сервер ответил — связь есть; новое — на экран сразу, доделки
             // приёма и квитанции — следом, в фоне (`afterReceiving`).
             NetworkController.shared.requestSucceeded()
@@ -255,11 +258,18 @@ final class Inbox {
             return report.accepted > 0 ? 0 : 0.5
         }
         // Пусто сразу — узел ожидания не знает (прежняя версия) или
-        // конверты забрал соседний приём: не повторять запрос подряд.
+        // конверты забрал соседний приём того же телефона (открытие чата,
+        // возврат на экран; узел до 1.3.8 отвечал тогда пустым досрочно).
+        // Второе — обычное дело: прежде и после него ожидание замолкало на
+        // 10 с, и новое всё это время шло только пушем. Теперь «не умеет
+        // ждать» — лишь трижды подряд, а до того пауза в секунду.
         if Date().timeIntervalSince(started) < Double(wait) / 2 {
+            quickEmpties += 1
+            guard quickEmpties >= 3 else { return 1 }
             waitWorks = false
             return 10
         }
+        quickEmpties = 0
         waitWorks = true
         return 0
     }

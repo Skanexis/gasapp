@@ -72,12 +72,11 @@ async fn a_purge_removes_expired_rows_and_keeps_live_ones() {
     let expired_attachment = repo::store_attachment(pool, &[1; 32], 0).await.unwrap();
     let live_attachment = repo::store_attachment(pool, &[2; 32], 3600).await.unwrap();
 
-    let purged = retention::purge_once(pool).await.unwrap();
-
-    assert!(
-        purged.envelopes >= 1 && purged.attachments >= 1,
-        "проход ничего не удалил: {purged:?}"
-    );
+    // Счёт удалённого не проверяется: база у тестов общая, и соседний
+    // тест (`purge_once` ниже) мог убрать эти строки раньше — тогда этот
+    // проход насчитал бы ноль, и тест падал при параллельном запуске.
+    // Суть — что истёкшего нет, а живое на месте.
+    retention::purge_once(pool).await.unwrap();
 
     assert!(
         !exists(pool, "envelopes", "envelope_id", expired_envelope).await,

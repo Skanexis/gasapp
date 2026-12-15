@@ -1978,28 +1978,35 @@ async fn fetch_messages(
         if let Some(bell) = bell.as_mut() {
             let wait = MAX_FETCH_WAIT.min(Duration::from_secs(query.wait));
             let began = std::time::Instant::now();
-            loop {
-                // Остаток ожидания: чужие звонки не продлевают его.
-                let left = wait.checked_sub(began.elapsed()).unwrap_or_default();
-                if left.is_zero() {
-                    return Ok(Json(vec![]));
-                }
-                match tokio::time::timeout(left, bell.recv()).await {
-                    // Звонок своему устройству — перечитать очередь.
-                    Ok(Ok(rung)) if rung == device_id => break,
-                    // Чужой звонок — ждать дальше, своего.
-                    Ok(Ok(_)) => {}
-                    // Отставший приёмник: звонки могли пропасть — тоже
-                    // перечитать, лишнее чтение безвредно.
-                    Ok(Err(broadcast::error::RecvError::Lagged(_))) => break,
-                    // Канал закрыт (узел останавливается) либо вышло
-                    // время — ответить пустой очередью.
-                    Ok(Err(broadcast::error::RecvError::Closed)) | Err(_) => {
-                        return Ok(Json(vec![]))
+            // Звонок был, а очередь снова пуста — конверт уже забрал соседний
+            // приём того же устройства (открытие чата, возврат на экран):
+            // ждать остаток, а не отвечать пустой досрочно. Клиент принимал
+            // ранний пустой ответ за узел, который ждать не умеет, и
+            // замолкал на 10 с.
+            while envelopes.is_empty() {
+                loop {
+                    // Остаток ожидания: чужие звонки не продлевают его.
+                    let left = wait.checked_sub(began.elapsed()).unwrap_or_default();
+                    if left.is_zero() {
+                        return Ok(Json(vec![]));
+                    }
+                    match tokio::time::timeout(left, bell.recv()).await {
+                        // Звонок своему устройству — перечитать очередь.
+                        Ok(Ok(rung)) if rung == device_id => break,
+                        // Чужой звонок — ждать дальше, своего.
+                        Ok(Ok(_)) => {}
+                        // Отставший приёмник: звонки могли пропасть — тоже
+                        // перечитать, лишнее чтение безвредно.
+                        Ok(Err(broadcast::error::RecvError::Lagged(_))) => break,
+                        // Канал закрыт (узел останавливается) либо вышло
+                        // время — ответить пустой очередью.
+                        Ok(Err(broadcast::error::RecvError::Closed)) | Err(_) => {
+                            return Ok(Json(vec![]))
+                        }
                     }
                 }
+                envelopes = repo::fetch_envelopes(&state.pool, device_id, 100).await?;
             }
-            envelopes = repo::fetch_envelopes(&state.pool, device_id, 100).await?;
         }
     }
 

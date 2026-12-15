@@ -497,6 +497,53 @@ async fn envelope_delivery_round_trip() {
     assert_eq!(empty.as_array().map(Vec::len), Some(0), "конверт не удалён");
 }
 
+/// Долгий опрос: звонок своему устройству, а очередь пуста (конверт
+/// забрал соседний приём того же телефона), — ждать остаток, а не
+/// отвечать пустой досрочно: клиент принимал ранний пустой ответ за узел,
+/// который ждать не умеет, и замолкал на 10 с. Пришедший потом конверт
+/// отдаётся сразу.
+#[tokio::test]
+async fn a_waiting_fetch_outlasts_a_ring_with_an_empty_queue() {
+    let state = require_state!();
+    let (device_id, private) = register_signing_device(&state, &unique_name("gwen"), 0x26).await;
+
+    let began = std::time::Instant::now();
+    let waiting = {
+        let state = Arc::clone(&state);
+        tokio::spawn(async move {
+            call_signed_json(
+                &state,
+                &private,
+                "GET",
+                &format!("/v1/messages/{device_id}?wait=10"),
+                None,
+            )
+            .await
+        })
+    };
+
+    // Звонок без конверта — как после чужого подтверждения.
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    state.hub.notify(device_id).await;
+
+    // Узел ждёт дальше; конверт, пришедший позже, — в ответе.
+    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+    assert!(!waiting.is_finished(), "пустой ответ досрочно после звонка");
+    let (status, _) = enqueue_sealed(&state, device_id, b"later").await;
+    assert_eq!(status, StatusCode::OK);
+    // Звонок о конверте узлам приходит через NOTIFY базы (`hub::listen`),
+    // а здесь слушателя нет — звонок вручную, как дал бы он.
+    state.hub.notify(device_id).await;
+
+    let (status, body) = waiting.await.unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.as_array().map(Vec::len), Some(1), "конверт не отдан");
+    assert!(
+        began.elapsed() < std::time::Duration::from_secs(5),
+        "конверт ждал конца ожидания"
+    );
+}
+
 /// Подтверждение пачкой: все конверты приёма одним запросом; чужое
 /// устройство и чужие конверты не удаляются, слишком большая пачка —
 /// отказ.
