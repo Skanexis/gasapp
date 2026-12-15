@@ -50,6 +50,9 @@ final class ConnectionStatus {
         ticker = Task { [weak self] in
             while !Task.isCancelled {
                 self?.refresh()
+                // Новый адрес той же сотовой сети (смена вышки) монитор
+                // системы не замечает — сверка здесь, без сети.
+                NetworkController.shared.recheckPath()
                 let busy: Bool
                 switch self?.state {
                 case .connecting?, .stalled?, .justConnected?, .searchingBridges?: busy = true

@@ -64,7 +64,9 @@ final class NetworkController: @unchecked Sendable {
 
     /// Сеть устройства: Wi-Fi ↔ мобильная, новая точка, пропала и вернулась.
     private let pathMonitor = NWPathMonitor()
-    /// Только с очереди монитора (последовательной).
+    /// Очередь монитора (последовательная): на ней и только на ней —
+    /// `lastPath`, `pathWasDown`.
+    private let pathQueue = DispatchQueue(label: "gasapp.network.path")
     private var lastPath: String?
     private var pathWasDown = false
 
@@ -75,7 +77,64 @@ final class NetworkController: @unchecked Sendable {
     /// и пропущенное забирается. Первое «сеть есть» — не смена.
     private func startPathMonitor() {
         pathMonitor.pathUpdateHandler = { [weak self] path in self?.pathChanged(path) }
-        pathMonitor.start(queue: DispatchQueue(label: "gasapp.network.path"))
+        pathMonitor.start(queue: pathQueue)
+    }
+
+    /// ⚡ Сверить сеть ещё раз — пока приложение на экране, раз в несколько
+    /// секунд (`ConnectionStatus`). Монитор системы не считает сменой новый
+    /// адрес той же сотовой сети (смена вышки, скачок 4G↔5G): интерфейс тот
+    /// же, а соединения прежнего адреса мертвы. Без сети: только чтение
+    /// адресов устройства.
+    func recheckPath() {
+        pathQueue.async { [weak self] in
+            guard let self, self.lastPath != nil else { return }
+            let path = self.pathMonitor.currentPath
+            guard path.status == .satisfied, Self.signature(of: path) != self.lastPath else { return }
+            self.pathChanged(path)
+        }
+    }
+
+    /// Подпись сети: интерфейсы и адреса основного из них (первый —
+    /// тот, которым идёт трафик). Адрес сменился — сеть та же по
+    /// названию, но другая на деле. Адреса запасного интерфейса (сотовая
+    /// при Wi-Fi) не в счёт: их смена соединений не рвёт.
+    private static func signature(of path: NWPath) -> String {
+        let interfaces = path.availableInterfaces
+        return interfaces.map { "\($0.type)-\($0.name)" }.joined(separator: ",")
+            + "|" + addressSignature(of: Set(interfaces.prefix(1).map(\.name)))
+    }
+
+    /// Адреса интерфейсов: IPv4 целиком, IPv6 — префиксом /64 (временные
+    /// адреса IPv6 меняются по расписанию внутри той же сети — это не
+    /// смена), без локальных fe80::.
+    private static func addressSignature(of names: Set<String>) -> String {
+        var head: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&head) == 0 else { return "" }
+        defer { freeifaddrs(head) }
+        var parts = Set<String>()
+        var cursor = head
+        while let entry = cursor {
+            cursor = entry.pointee.ifa_next
+            guard let address = entry.pointee.ifa_addr else { continue }
+            let name = String(cString: entry.pointee.ifa_name)
+            guard names.contains(name) else { continue }
+            switch Int32(address.pointee.sa_family) {
+            case AF_INET:
+                let bytes = address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { pointer in
+                    withUnsafeBytes(of: pointer.pointee.sin_addr) { Array($0) }
+                }
+                parts.insert(name + "=" + bytes.map { String($0) }.joined(separator: "."))
+            case AF_INET6:
+                let bytes = address.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { pointer in
+                    withUnsafeBytes(of: pointer.pointee.sin6_addr) { Array($0) }
+                }
+                guard bytes.count == 16, !(bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0x80) else { continue }
+                parts.insert(name + "=" + bytes.prefix(8).map { String(format: "%02x", $0) }.joined())
+            default:
+                continue
+            }
+        }
+        return parts.sorted().joined(separator: ",")
     }
 
     private func pathChanged(_ path: NWPath) {
@@ -87,9 +146,7 @@ final class NetworkController: @unchecked Sendable {
             return
         }
         Task { @MainActor in Inbox.shared.setDeviceOnline(true) }
-        let signature = path.availableInterfaces
-            .map { "\($0.type)-\($0.name)" }
-            .joined(separator: ",")
+        let signature = Self.signature(of: path)
         let previous = lastPath
         let returned = pathWasDown
         lastPath = signature

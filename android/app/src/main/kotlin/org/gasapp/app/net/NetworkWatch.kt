@@ -4,7 +4,9 @@ package org.gasapp.app.net
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
+import java.net.Inet6Address
 import uniffi.gasapp.torNetworkChanged
 
 /**
@@ -21,6 +23,11 @@ import uniffi.gasapp.torNetworkChanged
  * * очередь отправки уходит сразу ([org.gasapp.app.core.Outbox.kick]).
  *
  * Первое «сеть есть» после запуска — не смена: ничего не делается.
+ *
+ * ⚡ Смена — и новый адрес той же сети: сотовая сеть при смене вышки или
+ * скачке 4G↔5G остаётся той же `Network`, а адрес меняется, и все
+ * соединения прежнего адреса мертвы. Прежде это не замечалось вовсе:
+ * отправка ждала таймаута, и набранное уходило пачкой.
  */
 object NetworkWatch {
 
@@ -29,6 +36,10 @@ object NetworkWatch {
 
     @Volatile
     private var seen = false
+
+    /** Адреса текущей сети ([signatureOf]); `null` — ещё не известны. */
+    @Volatile
+    private var addresses: String? = null
 
     /**
      * Сети у телефона нет вовсе (была и пропала). 🔋 Очередь отправки
@@ -46,11 +57,21 @@ object NetworkWatch {
                 override fun onAvailable(network: Network) {
                     val previous = current
                     current = network
+                    if (previous != network) addresses = null
                     if (!seen) {
                         seen = true
                         return
                     }
                     if (previous != network) changed()
+                }
+
+                override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
+                    if (network != current) return
+                    val signature = signatureOf(properties)
+                    val previous = addresses
+                    addresses = signature
+                    // Первые адреса сети — не смена (её назвал onAvailable).
+                    if (previous != null && previous != signature) changed()
                 }
 
                 override fun onLost(network: Network) {
@@ -59,6 +80,26 @@ object NetworkWatch {
             })
         }
     }
+
+    /**
+     * Подпись адресов сети: IPv4 целиком, IPv6 — префиксом /64 (временные
+     * адреса IPv6 меняются по расписанию внутри той же сети, и это не
+     * смена).
+     */
+    private fun signatureOf(properties: LinkProperties): String =
+        properties.linkAddresses
+            .map { it.address }
+            .filter { !it.isLinkLocalAddress && !it.isLoopbackAddress }
+            .map { address ->
+                if (address is Inet6Address) {
+                    address.address.take(8).joinToString("") { "%02x".format(it) }
+                } else {
+                    address.hostAddress.orEmpty()
+                }
+            }
+            .distinct()
+            .sorted()
+            .joinToString(",")
 
     private fun changed() {
         runCatching { torNetworkChanged() }

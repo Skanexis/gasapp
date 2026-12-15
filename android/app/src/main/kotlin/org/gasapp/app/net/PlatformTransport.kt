@@ -186,8 +186,13 @@ class PlatformTransport(private val baseUrl: String) : HttpTransport {
         }
 
         connection.requestMethod = method
-        connection.connectTimeout = CONNECT_TIMEOUT_MS
-        connection.readTimeout = READ_TIMEOUT_MS
+        // ⚡ Напрямую, без моста и прокси, сервер отвечает за доли секунды
+        // даже на 3G: 20 с тишины — мёртвое соединение (сменилась вышка),
+        // а не медленная сеть, и ждать 45 с, как через Tor, незачем (на
+        // iOS — те же 20 с). Через мост зависание ловит сам мост.
+        val direct = route.proxy.type() == java.net.Proxy.Type.DIRECT
+        connection.connectTimeout = if (direct) DIRECT_CONNECT_TIMEOUT_MS else CONNECT_TIMEOUT_MS
+        connection.readTimeout = if (direct) DIRECT_READ_TIMEOUT_MS else READ_TIMEOUT_MS
 
         // 🔐 Редиректы выключены намеренно.
         //
@@ -241,5 +246,11 @@ class PlatformTransport(private val baseUrl: String) : HttpTransport {
          * обрывал бы её на медленной сети.
          */
         const val READ_TIMEOUT_MS = 45_000
+
+        /** Соединение напрямую, без прокси: TCP и TLS — доли секунды. */
+        const val DIRECT_CONNECT_TIMEOUT_MS = 10_000
+
+        /** Ответ напрямую, без прокси (`openConnection`). */
+        const val DIRECT_READ_TIMEOUT_MS = 20_000
     }
 }
