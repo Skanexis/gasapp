@@ -19,6 +19,7 @@ import org.gasapp.app.components.GasAppToast
 import org.gasapp.app.core.Core
 import org.gasapp.app.core.SecureWindow
 import org.gasapp.app.core.TouchTarget
+import org.gasapp.app.net.Reach
 import org.gasapp.app.ui.BotsPanel
 import org.gasapp.app.ui.BottomNav
 import org.gasapp.app.ui.ChannelForm
@@ -438,6 +439,9 @@ class ChannelsActivity : AppCompatActivity() {
         dialog?.setBusy(true)
 
         lifecycleScope.launch {
+            // Ссылку часто открывают из другого приложения — Tor ещё
+            // подключается: дождаться, а не отказать сразу.
+            Reach.awaitRoute()
             val joined = withContext(Dispatchers.IO) {
                 runCatching { Core.messenger().joinChannel(link, System.currentTimeMillis()) }
             }

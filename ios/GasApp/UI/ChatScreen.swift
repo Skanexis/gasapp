@@ -1126,6 +1126,24 @@ struct ChatScreen: View {
         let id = message.id
         let withFiles = !message.attachments.isEmpty
         Task {
+            // Текст — через очередь отправки: записан сразу и уйдёт, как
+            // только будет связь. Прежде — прямой отправкой, и сразу после
+            // возврата в приложение (Tor ещё подключался) — «Не переслано».
+            if !withFiles {
+                let now = CoreStore.nowMillis
+                let queued = try? await Background.run {
+                    try messenger.queueMessage(peerUsername: name, text: text, replyTo: nil, nowMillis: now)
+                }
+                if queued != nil {
+                    Outbox.shared.kick()
+                    inbox.outboxChanged()
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    toast = L10n.t("Переслано @\(name)", "Forwarded to @\(name)", "Inoltrato a @\(name)")
+                    return
+                }
+            }
+            // Вложения (или чата с ним ещё нет) — прямо, дождавшись Tor.
+            await NetworkController.shared.awaitRoute(upTo: 30)
             do {
                 try await Background.run {
                     if withFiles {

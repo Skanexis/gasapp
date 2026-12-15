@@ -868,6 +868,8 @@ class ChannelActivity : AppCompatActivity() {
         }
 
         lifecycleScope.launch {
+            // Tor ещё подключается — дождаться, а не отказать сразу.
+            Reach.awaitRoute()
             val published = withContext(Dispatchers.IO) {
                 runCatching {
                     Core.messenger().publishChannelPost(channelId, text, files, System.currentTimeMillis())

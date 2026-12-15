@@ -33,7 +33,7 @@ object Reach {
      * @return `true` — дошло либо уже не нужно.
      */
     suspend fun settle(wanted: () -> Boolean = { true }, action: () -> Unit): Boolean {
-        if (NetworkProxy.viaEmbeddedTor) EmbeddedTor.awaitReady(TOR_WAIT_MS) { }
+        awaitRoute()
         for (pause in RETRY_PAUSES_MS) {
             if (pause > 0L) delay(pause)
             if (!wanted()) return true
@@ -43,6 +43,16 @@ object Reach {
         }
 
         return false
+    }
+
+    /**
+     * Tor ещё подключается (вернулись из фона, открыли ссылку из другого
+     * приложения) — дождаться, а не отказать сразу: при закрытом маршруте
+     * запрос не уходит вовсе. Для действий, которые повторять нельзя
+     * (публикация, пересылка с файлом), — одно это ожидание.
+     */
+    suspend fun awaitRoute() {
+        if (NetworkProxy.viaEmbeddedTor) EmbeddedTor.awaitReady(TOR_WAIT_MS) { }
     }
 
     /** Повтор не исправит: ключ сменился, запрет, чужой канал, неверный ввод. */

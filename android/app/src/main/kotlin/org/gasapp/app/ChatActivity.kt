@@ -657,6 +657,22 @@ class ChatActivity : AppCompatActivity() {
 
     private fun forward(message: MessageItem, name: String) {
         lifecycleScope.launch {
+            // Текст — через очередь отправки: записан сразу и уйдёт, как
+            // только будет связь. Прежде — прямой отправкой, и сразу после
+            // возврата в приложение (Tor ещё подключался) — «не переслано».
+            if (message.attachment == null) {
+                val now = System.currentTimeMillis()
+                val queued = withContext(Dispatchers.IO) {
+                    runCatching { Core.messenger().queueMessage(name, message.text, null, now) }.getOrNull()
+                }
+                if (queued != null) {
+                    Outbox.kick()
+                    GasAppToast.show(this@ChatActivity, R.string.forwarded, GasAppToast.Tone.Success)
+                    return@launch
+                }
+            }
+            // Вложение (или чата с ним ещё нет) — прямо, дождавшись Tor.
+            Reach.awaitRoute()
             val done = withContext(Dispatchers.IO) {
                 runCatching {
                     val now = System.currentTimeMillis()

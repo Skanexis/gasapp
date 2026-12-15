@@ -192,6 +192,9 @@ struct ChannelsScreen: View {
     private func joinOpen(_ link: String) {
         guard let messenger = try? CoreStore.shared.current() else { return }
         Task {
+            // Ссылку часто открывают из другого приложения — Tor ещё
+            // подключается: дождаться, а не отказать сразу.
+            await NetworkController.shared.awaitRoute(upTo: 30)
             do {
                 let channel = try await Background.run { try messenger.joinChannel(link: link, nowMillis: CoreStore.nowMillis) }
                 message = nil
@@ -293,6 +296,7 @@ struct ChannelsScreen: View {
         joinLink = ""
         guard let messenger = try? CoreStore.shared.current() else { return }
         Task {
+            await NetworkController.shared.awaitRoute(upTo: 30)
             do {
                 if isChannelJoinLink(text: link) {
                     // Закрытый канал: заявка с вашим именем — сначала вопрос
@@ -501,6 +505,7 @@ struct PublicChannelsScreen: View {
         guard let messenger = try? CoreStore.shared.current() else { return }
         let link = preview.link
         Task {
+            await NetworkController.shared.awaitRoute(upTo: 30)
             if (try? await Background.run { try messenger.joinChannel(link: link, nowMillis: CoreStore.nowMillis) }) != nil {
                 search()
             } else {

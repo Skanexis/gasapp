@@ -603,6 +603,9 @@ struct ChannelScreen: View {
         message = nil
         sending = true
         Task {
+            // Tor ещё подключается (вернулись из фона) — дождаться, а не
+            // отказать сразу: при закрытом маршруте запрос не уходит вовсе.
+            await NetworkController.shared.awaitRoute(upTo: 30)
             do {
                 _ = try await Background.run {
                     try messenger.publishChannelPost(channelId: id, text: text, files: files, nowMillis: CoreStore.nowMillis)
