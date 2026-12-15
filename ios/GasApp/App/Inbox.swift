@@ -227,6 +227,10 @@ final class Inbox {
             waitFailures += 1
             return waitFailures == 1 ? 2 : (waitFailures == 2 ? 5 : 10)
         }
+        // Связь вернулась после сбоев (цепочка Tor перестроилась без смены
+        // сети): очередь отправки за это время отложила повтор до минуты —
+        // неотправленное в путь сейчас, а не к её паузе.
+        if waitFailures > 0 { Outbox.shared.kick() }
         waitFailures = 0
         if report.envelopes > 0 {
             // Сервер ответил — связь есть; новое — на экран сразу, доделки
