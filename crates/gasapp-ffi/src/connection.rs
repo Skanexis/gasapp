@@ -326,16 +326,13 @@ fn server_silent(inputs: &Inputs) -> Option<FfiLink> {
 /// Сообщает слушателю, если состояние изменилось.
 fn announce() {
     let state = compute();
-    let changed = link()
-        .shown
-        .lock()
-        .is_ok_and(|mut shown| {
-            let changed = *shown != state;
-            if changed {
-                *shown = state.clone();
-            }
-            changed
-        });
+    let changed = link().shown.lock().is_ok_and(|mut shown| {
+        let changed = *shown != state;
+        if changed {
+            *shown = state.clone();
+        }
+        changed
+    });
     if changed {
         tell(&state);
     }
@@ -369,9 +366,9 @@ fn start_watching() {
         .spawn(|| loop {
             announce();
             let pause = match compute() {
-                FfiLink::Connecting { .. } | FfiLink::Stalled { .. } | FfiLink::SearchingBridges => {
-                    WATCH_BUSY
-                }
+                FfiLink::Connecting { .. }
+                | FfiLink::Stalled { .. }
+                | FfiLink::SearchingBridges => WATCH_BUSY,
                 _ => WATCH_CALM,
             };
             let link = link();

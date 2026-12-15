@@ -97,12 +97,22 @@
 	<dict>
 		<key>NSExceptionDomains</key>
 		<dict>
+			<!--
+			  Мост встроенного Tor и мост прямого подключения: открытый HTTP
+			  до них по 127.0.0.1, TLS до сервера ведёт мост. Поддомены — это
+			  номера групп (`g7.api.gasapp.invalid`, `NetworkRoute.grouped`):
+			  без них ATS с 1.3.5 отвергала сразу, без сети, каждый
+			  анонимный запрос разговора — фото, удаление, реакции,
+			  квитанции, discovery, журнал ключей («нет связи», хотя текст
+			  уходил). Зона `.invalid` в DNS не существует: мимо моста такой
+			  адрес никуда не ведёт.
+			-->
 			<key>api.gasapp.invalid</key>
 			<dict>
 				<key>NSExceptionAllowsInsecureHTTPLoads</key>
 				<true/>
 				<key>NSIncludesSubdomains</key>
-				<false/>
+				<true/>
 			</dict>
 		</dict>
 	</dict>

@@ -217,14 +217,20 @@ impl ForeignTransport {
         // (см. `crate::connection`). Ответ сервера с любым кодом — связь
         // есть: отказ 4xx означает, что сервер нас слышит.
         crate::connection::note_request(result.is_ok());
-        crate::perf::record(
-            &format!(
-                "net {}{}",
-                crate::perf::path_template(request.method.as_str(), &request.path),
-                if result.is_err() { " (failed)" } else { "" }
-            ),
-            started.elapsed(),
-        );
+        // Долгий опрос (`?wait=`) ждёт на узле нарочно: его длительность —
+        // тишина в переписке, а не скорость сети, и среди `net GET
+        // /v1/messages/*` он выдавал бы медленным каждый приём. Его замер —
+        // этап `receive wait` (`Messenger::receive_messages_waiting`).
+        if !crate::perf::is_waiting(&request.path) {
+            crate::perf::record(
+                &format!(
+                    "net {}{}",
+                    crate::perf::path_template(request.method.as_str(), &request.path),
+                    if result.is_err() { " (failed)" } else { "" }
+                ),
+                started.elapsed(),
+            );
+        }
         result
     }
 
@@ -508,6 +514,11 @@ pub struct Messenger {
 
 /// Сколько переписок доставляются одновременно.
 const OUTBOX_PARALLEL: usize = 4;
+
+/// Дольше этого приложение ожидания на узле не просит
+/// ([`Messenger::receive_messages_waiting`]): узел держит не дольше 25 с,
+/// а платформа ждёт ответа через Tor 45 с — с запасом на круг по цепочке.
+const MAX_RECEIVE_WAIT_SECS: u32 = 25;
 
 /// Как часто идущая доставка смотрит, не появилась ли новая переписка.
 const OUTBOX_WATCH: std::time::Duration = std::time::Duration::from_millis(100);
@@ -1228,6 +1239,66 @@ impl Messenger {
         // Отложенное после отправки, если платформа не позвала его сама
         // (`run_post_send`): копии своим устройствам не теряются.
         let _ = self.run_post_send(now_millis);
+
+        Ok(FfiReceived {
+            accepted: u32::try_from(count).map_err(|_| FfiError::InvalidArgument)?,
+            envelopes: u32::try_from(fetched).unwrap_or(u32::MAX),
+        })
+    }
+
+    /// Приём без доделок — забрать очередь и сохранить пришедшее, с
+    /// ожиданием на узле: пустую очередь узел держит до `wait_secs` секунд
+    /// (не дольше `MAX_RECEIVE_WAIT_SECS`), пока не придёт конверт.
+    ///
+    /// ⚡ Зачем. Пока сокета уведомлений нет (через Tor на iOS он не
+    /// открылся ни разу за сутки замеров 2026-12-15), новое приходило
+    /// только опросом — в списке чатов раз в 30–45 с, пачкой. Ожидание на
+    /// узле отдаёт конверт сразу, как он пришёл, одним запросом вместо
+    /// многих. И доделки приёма — сверка журнала ключей, история своим
+    /// устройствам, назначения в каналах, копии своим — здесь не идут: в
+    /// [`Messenger::receive_messages_report`] показ нового ждал их все
+    /// (через Tor — секунды, когда сообщение уже лежало в базе).
+    /// Вызывающий зовёт [`Messenger::after_receive`] следом, в фоне.
+    ///
+    /// `wait_secs == 0` — ответить сразу. Прежний узел параметр не знает и
+    /// отвечает сразу: вызывающий узнаёт это по быстрому пустому ответу и
+    /// не повторяет запрос подряд.
+    ///
+    /// # Errors
+    ///
+    /// Как у [`Messenger::receive_messages`].
+    pub fn receive_messages_waiting(
+        &self,
+        device_id: String,
+        wait_secs: u32,
+        now_millis: i64,
+    ) -> Result<FfiReceived, FfiError> {
+        let wait = wait_secs.min(MAX_RECEIVE_WAIT_SECS);
+        let started = std::time::Instant::now();
+        let now = Timestamp::from_millis(now_millis);
+        if wait == 0 {
+            crate::tor::prepare_send();
+        }
+        // Вне замка ядра, как и обычный приём: отправка не ждёт ожидания.
+        let stage = if wait == 0 {
+            "receive fetch"
+        } else {
+            "receive wait"
+        };
+        let envelopes = crate::perf::time(stage, || {
+            guard(|| self.client.fetch_incoming_waiting(&device_id, wait, now))
+        })?;
+        let fetched = envelopes.len();
+        // Ожидание шло секунды: пришедшее принято сейчас, а не когда ушёл
+        // запрос (от этого времени считаются, например, сроки исчезающих).
+        let waited = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
+        let received_at = Timestamp::from_millis(now_millis.saturating_add(waited));
+        let count = {
+            let client = self.client_for_send()?;
+            crate::perf::time("receive process", || {
+                guard(|| client.process_incoming(&device_id, envelopes, received_at))
+            })?
+        };
 
         Ok(FfiReceived {
             accepted: u32::try_from(count).map_err(|_| FfiError::InvalidArgument)?,

@@ -146,12 +146,58 @@ pub fn perf_app_event(event: FfiAppEvent, value: u64) {
     record_value(event.stage(), u32::try_from(value).unwrap_or(u32::MAX));
 }
 
+/// Откуда код отказа сокета уведомлений ([`perf_app_socket_failed`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiSocketFailure {
+    /// Сервер ответил на рукопожатие не `101`; код — статус HTTP.
+    Http,
+    /// Ошибка загрузки платформы (`NSURLErrorDomain`); код — её номер.
+    Url,
+    /// Ошибка сокета (`NSPOSIXErrorDomain`, errno).
+    Posix,
+    /// Прочее; код — номер ошибки как есть.
+    Other,
+}
+
+impl FfiSocketFailure {
+    const fn word(self) -> &'static str {
+        match self {
+            Self::Http => "http",
+            Self::Url => "url",
+            Self::Posix => "posix",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// Сокет уведомлений не открылся: этап `app socket failed <вид> <код>`,
+/// значение — сколько длилась попытка, мс.
+///
+/// 🔴 Зачем: через Tor на iOS сокет не открылся ни разу за сутки
+/// (2026-12-15), а почему — не видно: `app socket opened` просто не было.
+/// Код отказа отличает «прокси не применился» (имя моста не найдено),
+/// «мост не ответил» и отказ сервера (`401`, `404`).
+///
+/// 🔐 Только вид и число: текст ошибки платформы в сводку не идёт. Код —
+/// в пределах ±99999, чтобы и он не мог унести ничего, кроме номера.
+#[uniffi::export]
+pub fn perf_app_socket_failed(kind: FfiSocketFailure, code: i64, after_millis: u64) {
+    let code = code.clamp(-99_999, 99_999);
+    record_value(
+        &format!("app socket failed {} {code}", kind.word()),
+        u32::try_from(after_millis).unwrap_or(u32::MAX),
+    );
+}
+
 /// Записать длительность этапа.
 pub(crate) fn record(stage: &str, elapsed: Duration) {
     if REPORTS_OFF.load(Ordering::Relaxed) {
         return;
     }
-    record_value(stage, u32::try_from(elapsed.as_millis()).unwrap_or(u32::MAX));
+    record_value(
+        stage,
+        u32::try_from(elapsed.as_millis()).unwrap_or(u32::MAX),
+    );
 }
 
 /// Записать число этапа: миллисекунды, мегабайты или штуки — единица
@@ -261,11 +307,7 @@ impl Messenger {
     ///
     /// [`FfiError::Core`] — сеть недоступна (замеры остаются до следующего
     /// раза).
-    pub fn send_perf_report(
-        &self,
-        app_version: String,
-        now_millis: i64,
-    ) -> Result<bool, FfiError> {
+    pub fn send_perf_report(&self, app_version: String, now_millis: i64) -> Result<bool, FfiError> {
         if REPORTS_OFF.load(Ordering::Relaxed) {
             return Ok(false);
         }
@@ -325,8 +367,6 @@ impl Messenger {
         }
     }
 
-
-
     /// Состояние очереди отправки — в ту же сводку.
     ///
     /// ⚡ Замеры показывают только **законченные** отправки. Висящая
@@ -346,7 +386,10 @@ impl Messenger {
             return;
         }
         record_value("send queue depth (count)", depth);
-        record_value("send queue oldest (ms)", u32::try_from(oldest).unwrap_or(u32::MAX));
+        record_value(
+            "send queue oldest (ms)",
+            u32::try_from(oldest).unwrap_or(u32::MAX),
+        );
     }
 }
 
@@ -414,6 +457,16 @@ pub(crate) fn sent(peer: &str) {
     if let Some(since) = since {
         record("send queued → sent", since.elapsed());
     }
+}
+
+/// Долгий опрос: узел держит запрос нарочно (`?wait=N`, `N > 0`).
+pub(crate) fn is_waiting(path: &str) -> bool {
+    path.split_once('?').is_some_and(|(_, query)| {
+        query
+            .split('&')
+            .filter_map(|pair| pair.strip_prefix("wait="))
+            .any(|secs| secs.parse::<u32>().is_ok_and(|secs| secs > 0))
+    })
 }
 
 /// Этап одной строкой: путь запроса без имён и идентификаторов.
@@ -584,6 +637,28 @@ mod tests {
             path_template("GET", "/v1/channels/feed/3f25/posts?limit=20"),
             "GET /v1/channels/feed/*/posts"
         );
+    }
+
+    /// Отказ сокета — словом вида и числом в пределах, без текста.
+    #[test]
+    fn a_socket_failure_is_a_kind_and_a_bounded_number() {
+        perf_app_socket_failed(FfiSocketFailure::Url, -1004, 30);
+        assert!(unsent_has("app socket failed url -1004"));
+        perf_app_socket_failed(FfiSocketFailure::Http, 4_000_000_000, 30);
+        assert!(unsent_has("app socket failed http 99999"));
+        perf_app_socket_failed(FfiSocketFailure::Posix, i64::MIN, 30);
+        assert!(unsent_has("app socket failed posix -99999"));
+    }
+
+    /// Долгий опрос узнаётся по `wait` больше нуля и только в запросе.
+    #[test]
+    fn a_long_poll_is_told_apart_from_a_plain_fetch() {
+        assert!(is_waiting("/v1/messages/dev-1?wait=20"));
+        assert!(is_waiting("/v1/messages/dev-1?limit=5&wait=1"));
+        assert!(!is_waiting("/v1/messages/dev-1"));
+        assert!(!is_waiting("/v1/messages/dev-1?wait=0"));
+        assert!(!is_waiting("/v1/messages/wait=20"));
+        assert!(!is_waiting("/v1/messages/dev-1?nowait=20"));
     }
 
     /// Сводка — по маршруту; версия — только цифры и точки; неотправленное

@@ -158,10 +158,14 @@ final class NotificationSocket {
         socket.maximumMessageSize = Self.maxMessageBytes
         task = socket
         pushing = false
+        let attemptStarted = Date()
         socket.resume()
 
-        // Открылся ли: сервер отвечает на пинг.
-        guard await ping(socket) else { return false }
+        // Открылся ли: сервер отвечает на пинг. Нет — в мониторинг, почему.
+        if let failure = await firstPing(socket) {
+            reportFailure(failure, socket: socket, since: attemptStarted)
+            return false
+        }
         connected = true
         // Сервер ответил — значит, связь есть: «Нет связи» от прошлой
         // ошибки приёма снимается сразу.
@@ -224,6 +228,43 @@ final class NotificationSocket {
         await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
             let once = ResumeOnce(continuation)
             socket.sendPing { error in once.resume(error == nil) }
+        }
+    }
+
+    /// Почему сокет не открылся: домен и номер ошибки, без текста.
+    private struct Failure: Sendable {
+        let domain: String
+        let code: Int
+    }
+
+    /// Первый пинг: `nil` — сокет открыт, иначе — почему нет.
+    private nonisolated func firstPing(_ socket: URLSessionWebSocketTask) async -> Failure? {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Failure?, Never>) in
+            let once = ResumeOnce(continuation)
+            socket.sendPing { error in
+                guard let error else { return once.resume(nil) }
+                let failure = error as NSError
+                once.resume(Failure(domain: failure.domain, code: failure.code))
+            }
+        }
+    }
+
+    /// 🔴 Через Tor на iOS сокет не открылся ни разу за сутки замеров
+    /// (2026-12-15), а почему — видно не было. Теперь в сводку уходит вид
+    /// отказа и его номер (`perf_app_socket_failed`): статус рукопожатия,
+    /// если сервер ответил, иначе номер ошибки платформы. Своя отмена
+    /// (`reconnectNow`, смена сети) — не отказ и не считается.
+    private func reportFailure(_ failure: Failure, socket: URLSessionWebSocketTask, since: Date) {
+        let elapsed = UInt64(max(0, Date().timeIntervalSince(since) * 1000))
+        if let http = socket.response as? HTTPURLResponse, http.statusCode != 101 {
+            perfAppSocketFailed(kind: .http, code: Int64(http.statusCode), afterMillis: elapsed)
+        } else if failure.domain == NSURLErrorDomain {
+            guard failure.code != NSURLErrorCancelled else { return }
+            perfAppSocketFailed(kind: .url, code: Int64(failure.code), afterMillis: elapsed)
+        } else if failure.domain == NSPOSIXErrorDomain {
+            perfAppSocketFailed(kind: .posix, code: Int64(failure.code), afterMillis: elapsed)
+        } else {
+            perfAppSocketFailed(kind: .other, code: Int64(failure.code), afterMillis: elapsed)
         }
     }
 }

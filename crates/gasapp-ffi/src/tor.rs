@@ -653,11 +653,8 @@ mod tests {
     fn a_site_onion_is_parsed_and_typos_are_refused() {
         const ONION: &str = "wiek32zh2g2tf2sgjuat6r3s34ihfzqykqrqntmvn62jmsid3ew3vxqd.onion";
 
-        let sites = site_allowlist(&[
-            String::new(),
-            format!("  shop.gasapp.eu = {ONION}:443  "),
-        ])
-        .expect("адреса сайтов");
+        let sites = site_allowlist(&[String::new(), format!("  shop.gasapp.eu = {ONION}:443  ")])
+            .expect("адреса сайтов");
         assert!(sites.uses_onion());
 
         for bad in [

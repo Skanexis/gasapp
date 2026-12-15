@@ -144,6 +144,98 @@ final class Inbox {
                 await self.pause()
             }
         }
+        startWaiter()
+    }
+
+    // MARK: - Ожидание на узле, пока сокета нет
+
+    /// ⚡ Долгий опрос: пока сокет уведомлений закрыт, приём ждёт на узле
+    /// (`receiveMessagesWaiting`), и узел отдаёт конверт сразу, как он
+    /// пришёл.
+    ///
+    /// 🔴 Через Tor на iOS сокет не открылся ни разу за сутки замеров
+    /// (2026-12-15: ни одного `app socket opened`), и новое приходило только
+    /// опросом — в списке чатов раз в 30–45 с, пачкой: «сообщения идут
+    /// медленно и пачкой». Ожидание на узле — то же, что сокет, обычным
+    /// запросом: одно соединение, ответ в момент прихода.
+    @ObservationIgnored private var waiter: Task<Void, Never>?
+    /// Узел ждёт по-настоящему (последнее ожидание не вернулось сразу
+    /// пустым): тогда частый опрос основного цикла не нужен.
+    @ObservationIgnored private var waitWorks = false
+    /// Сбоев ожидания подряд — пауза перед следующим растёт.
+    @ObservationIgnored private var waitFailures = 0
+
+    /// Сколько просить узел ждать. Платформа ждёт ответа через Tor 45 с,
+    /// напрямую — 20 с (`NetworkRoute`): ожидание — с запасом на круг.
+    private static let torWait: UInt32 = 20
+    private static let directWait: UInt32 = 12
+
+    private func startWaiter() {
+        guard waiter == nil else { return }
+        waiter = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let pause = await self?.waitOnce() else { return }
+                if pause > 0 {
+                    try? await Task.sleep(nanoseconds: UInt64(pause * 1_000_000_000))
+                }
+            }
+        }
+    }
+
+    /// Одно ожидание на узле; возвращает паузу перед следующим, секунды.
+    private func waitOnce() async -> Double {
+        // Сокет открыт — новое приходит по нему. Сети нет, Tor ещё
+        // подключается, база заперта — ждать на узле нечем. Проверки — без
+        // сети, раз в пару секунд.
+        guard !NotificationSocket.shared.connected, deviceOnline, !mustUpdate,
+              let device = CoreStore.shared.deviceId,
+              let messenger = try? CoreStore.shared.current()
+        else { return 2 }
+        let route = NetworkRoute.current
+        guard route != .closed else { return 2 }
+        let wait = route == .direct ? Self.directWait : Self.torWait
+        let started = Date()
+        let report: FfiReceived
+        do {
+            report = try await Background.run {
+                try messenger.receiveMessagesWaiting(deviceId: device, waitSecs: wait,
+                                                     nowMillis: CoreStore.nowMillis)
+            }
+        } catch {
+            // Сбой показывает обычный приём (`receiveNow`), здесь — пауза:
+            // 2, 5, 10 с.
+            waitWorks = false
+            waitFailures += 1
+            return waitFailures == 1 ? 2 : (waitFailures == 2 ? 5 : 10)
+        }
+        waitFailures = 0
+        if report.envelopes > 0 {
+            // Сервер ответил — связь есть; новое — на экран сразу, доделки
+            // приёма и квитанции — следом, в фоне (`afterReceiving`).
+            NetworkController.shared.requestSucceeded()
+            failuresInRow = 0
+            setLastError(nil)
+            if report.accepted > 0 {
+                // Отсюда экран переписки считает «пришло → показано».
+                noteArrival()
+                if Date().timeIntervalSince(photosCheckedAt) > 3 {
+                    photosCheckedAt = Date()
+                    Task { await PhotoStore.shared.reloadChats() }
+                }
+            }
+            afterReceiving(messenger: messenger, device: device)
+            revision += 1
+            waitWorks = true
+            return 0
+        }
+        // Пусто сразу — узел ожидания не знает (прежняя версия) или
+        // конверты забрал соседний приём: не повторять запрос подряд.
+        if Date().timeIntervalSince(started) < Double(wait) / 2 {
+            waitWorks = false
+            return 10
+        }
+        waitWorks = true
+        return 0
     }
 
     /// Ждать текущий интервал — или раньше, если позвали `hurry()`.
@@ -178,6 +270,9 @@ final class Inbox {
         PerfReports.shared.stop()
         loop?.cancel()
         loop = nil
+        waiter?.cancel()
+        waiter = nil
+        waitWorks = false
         fire()
     }
 
@@ -234,8 +329,15 @@ final class Inbox {
             return
         }
         do {
+            // Только забрать и сохранить: доделки приёма (сверка журнала
+            // ключей, история своим устройствам, копии своим — сеть) идут
+            // следом, в фоне (`afterReceiving` → `afterReceive`). Прежде
+            // (`receiveMessagesReport`) пришедшее лежало в базе, а экран
+            // ждал и их — через Tor секунды: «долго обновляет новые
+            // сообщения» (владелец, 2026-12-15).
             let report = try await Background.run {
-                try messenger.receiveMessagesReport(deviceId: device, nowMillis: CoreStore.nowMillis)
+                try messenger.receiveMessagesWaiting(deviceId: device, waitSecs: 0,
+                                                     nowMillis: CoreStore.nowMillis)
             }
             let received = report.accepted
             network.requestSucceeded()
@@ -261,8 +363,9 @@ final class Inbox {
                 // показанным сообщением, квитанции: экран перечитывается,
                 // иначе кнопка появлялась только после повторного входа.
                 if report.envelopes > 0 { revision += 1 }
-                if NotificationSocket.shared.connected {
-                    // Сокет открыт — новое придёт уведомлением сразу.
+                if NotificationSocket.shared.connected || waitWorks {
+                    // Сокет открыт или узел держит ожидание (`waitOnce`) —
+                    // новое придёт сразу и без частого опроса.
                     interval = Self.socketInterval
                 } else {
                     interval = chatsOpen > 0 ? Self.chatInterval : min(ceiling, interval * 1.5)

@@ -177,7 +177,10 @@ mod tests {
         opened(&client);
         assert_eq!(client.setting_int(OPEN_SETTING, 0).expect("флаг"), 1);
         assert_eq!(
-            client.setting_text(PLACE_SETTING).expect("место").as_deref(),
+            client
+                .setting_text(PLACE_SETTING)
+                .expect("место")
+                .as_deref(),
             Some("opened")
         );
 
