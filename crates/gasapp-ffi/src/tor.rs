@@ -10,6 +10,7 @@
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::time::Instant;
 
 use gasapp_tor::moat::MoatError;
 use gasapp_tor::{
@@ -21,6 +22,27 @@ use crate::FfiError;
 
 /// Запущенный Tor процесса.
 static TOR: Mutex<Option<EmbeddedTor>> = Mutex::new(None);
+
+/// Когда запущен Tor, чья готовность ещё не в замерах, и через мосты ли.
+///
+/// 🔴 Зачем: «долго обновляет при входе» (2026-12-15) — а сколько из
+/// этого ждали сам Tor, не видно было нигде: замеры начинались с первого
+/// запроса, то есть уже после подключения.
+static STARTED: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+
+/// Tor готов: сколько заняло подключение — в замеры (`app tor ready (ms)`),
+/// один раз на запуск. Через мосты — отдельным этапом: там своя скорость.
+fn note_ready() {
+    let Some((at, bridges)) = STARTED.lock().ok().and_then(|mut started| started.take()) else {
+        return;
+    };
+    let stage = if bridges {
+        "app tor ready via bridges (ms)"
+    } else {
+        "app tor ready (ms)"
+    };
+    crate::perf::record(stage, at.elapsed());
+}
 
 /// Скоро анонимный запрос — сообщение, квитанция, «печатает»: встроенный
 /// Tor на полминуты держит пару потоков к серверу уже открытыми, и запрос
@@ -362,6 +384,7 @@ pub fn start_embedded_tor(settings: FfiTorSettings) -> Result<u16, FfiError> {
         .map_err(|_| FfiError::InvalidArgument)?;
 
     catch_unwind(AssertUnwindSafe(|| {
+        let began = Instant::now();
         let mut slot = TOR.lock().map_err(|_| FfiError::Panic)?;
         crate::perf::set_route(crate::perf::ROUTE_TOR);
 
@@ -375,6 +398,7 @@ pub fn start_embedded_tor(settings: FfiTorSettings) -> Result<u16, FfiError> {
         // каталог состояния один, и Arti держит на нём блокировку.
         *slot = None;
 
+        let with_bridges = !bridges.is_empty();
         let tor = EmbeddedTor::start(TorSettings {
             state_dir: PathBuf::from(settings.state_dir),
             cache_dir: PathBuf::from(settings.cache_dir),
@@ -394,6 +418,9 @@ pub fn start_embedded_tor(settings: FfiTorSettings) -> Result<u16, FfiError> {
 
         let port = tor.port();
         *slot = Some(tor);
+        if let Ok(mut started) = STARTED.lock() {
+            *started = Some((began, with_bridges));
+        }
 
         Ok(port)
     }))
@@ -408,6 +435,10 @@ pub fn stop_embedded_tor() {
     let _ = catch_unwind(|| {
         if let Ok(mut slot) = TOR.lock() {
             *slot = None;
+        }
+        // Остановлен, не подключившись, — это не подключение.
+        if let Ok(mut started) = STARTED.lock() {
+            *started = None;
         }
         crate::perf::route_stopped(crate::perf::ROUTE_TOR);
     });
@@ -471,10 +502,17 @@ pub fn fetch_tor_bridges(country: Option<String>) -> Result<Vec<String>, FfiErro
 #[uniffi::export]
 #[must_use]
 pub fn embedded_tor_status() -> FfiTorStatus {
-    TOR.lock()
+    let status = TOR
+        .lock()
         .ok()
         .and_then(|slot| slot.as_ref().map(FfiTorStatus::of))
-        .unwrap_or(FfiTorStatus::STOPPED)
+        .unwrap_or(FfiTorStatus::STOPPED);
+    // Платформы спрашивают состояние часто, пока Tor подключается
+    // (iOS — раз в 150 мс): первая готовность и есть момент подключения.
+    if status.ready {
+        note_ready();
+    }
+    status
 }
 
 /// Вход для сайтов с onion-адресами из сборки
@@ -544,6 +582,18 @@ fn front_of(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tor_readiness_is_recorded_once_per_start() {
+        if let Ok(mut started) = STARTED.lock() {
+            *started = Some((Instant::now(), true));
+        }
+        note_ready();
+        assert!(crate::perf::unsent_has("app tor ready via bridges (ms)"));
+        // Второй опрос готового Tor — не второе подключение.
+        assert!(STARTED.lock().is_ok_and(|started| started.is_none()));
+        note_ready();
+    }
 
     fn settings(dir: &std::path::Path, host: &str, port: u16) -> FfiTorSettings {
         FfiTorSettings {

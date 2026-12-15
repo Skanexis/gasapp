@@ -24,6 +24,11 @@ const MIN_RECEIVES: i64 = 5;
 const SLOW_SEND_MS: u32 = 3_000;
 /// Сколько отправок нужно, чтобы судить об их скорости.
 const MIN_SENDS: i64 = 5;
+/// Tor подключается долго: медиана от запуска до готовности, мс. Всё это
+/// время человек видит «Подключение к Tor…», и новое не приходит.
+const SLOW_TOR_MS: u32 = 15_000;
+/// Сколько подключений нужно, чтобы судить о них.
+const MIN_TOR_STARTS: i64 = 3;
 
 /// Вид поломки.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +39,8 @@ pub enum Kind {
     NoSocket,
     /// Отправка ждёт долго.
     SlowSend,
+    /// Tor подключается долго.
+    SlowTor,
     /// Система снимает приложение.
     Killed,
 }
@@ -59,6 +66,7 @@ pub fn find(rows: &[StageSummary]) -> Vec<Problem> {
     let mut found = before_network(rows);
     found.extend(no_socket(rows));
     found.extend(slow_sends(rows));
+    found.extend(slow_tor(rows));
     found.extend(deaths(rows));
     found
 }
@@ -179,6 +187,32 @@ fn slow_sends(rows: &[StageSummary]) -> Vec<Problem> {
         .collect()
 }
 
+/// Tor подключается долго (`app tor ready …`, приложения с 2026-12-15).
+fn slow_tor(rows: &[StageSummary]) -> Vec<Problem> {
+    rows.iter()
+        .filter(|row| row.stage.starts_with("app tor ready") && row.samples >= MIN_TOR_STARTS)
+        .filter_map(|row| {
+            let p50 = row.percentile(50);
+            let via = if row.stage.contains("bridges") {
+                " via bridges"
+            } else {
+                ""
+            };
+            (p50 >= SLOW_TOR_MS).then(|| Problem {
+                kind: Kind::SlowTor,
+                platform: row.platform.clone(),
+                route: row.route.clone(),
+                title: format!("Tor takes long to connect{via}"),
+                detail: format!(
+                    "median ≤ {p50} ms from start to ready over {} starts: until then the app \
+                     shows «Connecting to Tor…» and nothing arrives.",
+                    row.samples
+                ),
+            })
+        })
+        .collect()
+}
+
 /// Система снимает приложение (`app died at …`).
 fn deaths(rows: &[StageSummary]) -> Vec<Problem> {
     rows.iter()
@@ -275,5 +309,19 @@ mod tests {
         ];
         let kinds: Vec<Kind> = find(&rows).iter().map(|p| p.kind).collect();
         assert_eq!(kinds, [Kind::SlowSend, Kind::Killed]);
+    }
+
+    /// Медленное подключение Tor названо; быстрое и редкое — нет.
+    #[test]
+    fn slow_tor_is_named() {
+        let rows = [
+            row("ios", "tor", "app tor ready via bridges (ms)", 4, 13),
+            row("ios", "tor", "app tor ready (ms)", 9, 7),
+            row("android", "tor", "app tor ready (ms)", 2, 14),
+        ];
+        let found = find(&rows);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].kind, Kind::SlowTor);
+        assert_eq!(found[0].title, "Tor takes long to connect via bridges");
     }
 }
