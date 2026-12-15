@@ -489,19 +489,23 @@ fn digest_speed(out: &mut String, data: &Diagnostics) {
         );
     }
 
+    // `receive wait` — долгий опрос: узел держит его до конверта нарочно,
+    // и долгое ожидание там — норма, а не медленный этап.
+    let flagged =
+        |stage: &&Stage<'_>| stage.samples >= FLAG_MIN_SAMPLES && stage.stage != "receive wait";
     let slow: Vec<&Stage<'_>> = all
         .iter()
-        .filter(|stage| stage.p90 >= SLOW_P90_MS && stage.samples >= FLAG_MIN_SAMPLES)
+        .filter(|stage| stage.p90 >= SLOW_P90_MS && flagged(stage))
         .take(FLAGS)
         .collect();
     let route_spent = |route: &str| {
         all.iter()
-            .filter(|stage| stage.route == route)
+            .filter(|stage| stage.route == route && stage.stage != "receive wait")
             .fold(0_i64, |sum, stage| sum.saturating_add(stage.total_ms))
     };
     let heavy: Vec<(&Stage<'_>, i64)> = all
         .iter()
-        .filter(|stage| stage.samples >= FLAG_MIN_SAMPLES)
+        .filter(flagged)
         .map(|stage| (stage, percent(stage.total_ms, route_spent(stage.route))))
         .filter(|(_, share)| *share >= HEAVY_SHARE_PERCENT)
         .take(FLAGS)
@@ -886,6 +890,19 @@ mod tests {
             flags.contains("heavy  net GET /v1/messages/* (tor ios) · 85% of all tor time"),
             "{flags}"
         );
+    }
+
+    /// Долгий опрос ждёт нарочно: ни «медленным», ни «тяжёлым» он не
+    /// назван, и доля прочих этапов считается без него.
+    #[test]
+    fn a_long_poll_is_not_flagged() {
+        let mut data = sample();
+        data.stages
+            .push(stage("tor", "receive wait", 50, 900_000, 13));
+        let text = digest(&data);
+        let flags = text.split("FLAGS").nth(1).unwrap_or_default();
+        assert!(!flags.contains("receive wait"), "{flags}");
+        assert!(flags.contains("85% of all tor time"), "{flags}");
     }
 
     #[test]

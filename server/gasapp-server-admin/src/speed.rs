@@ -81,9 +81,10 @@ fn value(stage: &str, number: u32) -> String {
 }
 
 /// Тон по 90-му перцентилю: медленно — жёлтым, очень — красным. У
-/// мегабайт и штук порога нет — красить нечего.
+/// мегабайт и штук порога нет — красить нечего. `receive wait` — долгий
+/// опрос: узел держит его до конверта (до 20 с) нарочно, долго — это норма.
 fn tone(stage: &str, p90: u32) -> &'static str {
-    if stage.ends_with("(mb)") || stage.ends_with("(count)") {
+    if stage.ends_with("(mb)") || stage.ends_with("(count)") || stage == "receive wait" {
         ""
     } else if p90 >= 3_000 {
         "text-danger"
@@ -337,6 +338,11 @@ mod tests {
         assert_eq!(value("app memory left (mb)", 180), "180 mb");
         assert_eq!(value("send queue depth (count)", 7), "7");
         assert_eq!(tone("receive fetch", 4_000), "text-danger");
+        assert_eq!(
+            tone("receive wait", 20_000),
+            "",
+            "долгий опрос ждёт нарочно"
+        );
         assert_eq!(tone("app memory left (mb)", 4_000), "");
     }
 
