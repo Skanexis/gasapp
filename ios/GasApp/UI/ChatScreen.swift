@@ -161,6 +161,8 @@ struct ChatScreen: View {
     @State private var editing: MessageRow?
     @State private var editText = ""
     @Environment(\.dismiss) private var dismiss
+    /// Приложение на экране: «прочитано» — только тогда (`refresh`).
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         VStack(spacing: 0) {
@@ -573,6 +575,13 @@ struct ChatScreen: View {
             // Пришло сообщение — скорее всего, сейчас ответят: discovery и
             // потоки к серверу — заранее (не чаще раза в 12 с).
             prefetch(force: false)
+        }
+        // Снова на экране: пришедшее, пока приложение было свёрнуто, лежит
+        // в базе, но прочитанным не отмечено (`refresh`) — отметить сейчас,
+        // когда человек его видит.
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
+            refreshes.run { await refresh(tail: true) }
         }
         // Истёк срок ближайшего — перечитать целиком: исчезнувшее может
         // лежать и старее хвоста, а склейка оставила бы его на экране.
@@ -1298,6 +1307,12 @@ struct ChatScreen: View {
         // Чат на экране — его входящие прочитаны (значок в списке гаснет).
         // Только когда пришло новое входящее: прежде отметка (запись в базу
         // и перечитывание списка чатов) шла на каждое обновление экрана.
+        // 🔐 Только когда приложение на экране. Свёрнутое ещё до полуминуты
+        // принимает (до автоблокировки), и открытый чат отмечал пришедшее
+        // прочитанным, а собеседник получал «прочитано» за сообщение,
+        // которого никто не видел. Вернётся на экран — отметка сразу
+        // (`scenePhase` выше).
+        guard UIApplication.shared.applicationState == .active else { return }
         if !snap.chatId.isEmpty, readMarkedFor != (snap.lastIncoming ?? "") {
             readMarkedFor = snap.lastIncoming ?? ""
             let chat = snap.chatId

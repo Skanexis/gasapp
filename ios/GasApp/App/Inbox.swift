@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import SwiftUI
+import UIKit
 
 /// Приём сообщений, пока приложение открыто.
 ///
@@ -187,7 +188,13 @@ final class Inbox {
         // Сокет открыт — новое приходит по нему. Сети нет, Tor ещё
         // подключается, база заперта — ждать на узле нечем. Проверки — без
         // сети, раз в пару секунд.
-        guard !NotificationSocket.shared.connected, deviceOnline, !mustUpdate,
+        //
+        // 🔐 Свёрнутое приложение не ждёт на узле: ждущий запрос — тот же
+        // признак присутствия, что открытый сокет, а сокет в фоне закрыт
+        // (Android — через полторы секунды, `NotificationHub`). О новом
+        // скажет пуш, а возврат на экран забирает очередь сразу (`hurry`).
+        guard UIApplication.shared.applicationState != .background,
+              !NotificationSocket.shared.connected, deviceOnline, !mustUpdate,
               let device = CoreStore.shared.deviceId,
               let messenger = try? CoreStore.shared.current()
         else { return 2 }
