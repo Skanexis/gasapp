@@ -7,6 +7,11 @@ import UIKit
 import UniformTypeIdentifiers
 
 /// Сообщение на экране: из ядра или только что набранное (ещё не ушло).
+/// Закреп в пути: `target` — сообщение, `nil` — открепить.
+struct PendingPin: Equatable {
+    let target: String?
+}
+
 struct MessageRow: Identifiable, Equatable {
     let id: String
     /// Меняется до ответа сети — правка видна сразу (`saveEdit`).
@@ -156,6 +161,12 @@ struct ChatScreen: View {
     @FocusState private var searchFocused: Bool
     /// Закреплённое сообщение чата (у обоих).
     @State private var pinnedId: String?
+    /// Закреп, что ещё в пути (ждёт Tor): ядро запишет его у себя только
+    /// после отправки, и до того обновление экрана вернуло бы прежний.
+    @State private var pendingPin: PendingPin?
+    /// Свои реакции в пути: сообщение → значок (`""` — снята). Поверх
+    /// базы, по той же причине.
+    @State private var pendingReactions: [String: String] = [:]
     /// Куда прокрутить (нажали на закреп).
     @State private var scrollTarget: String?
     @State private var editing: MessageRow?
@@ -896,11 +907,13 @@ struct ChatScreen: View {
             messages[index].text = text
         }
         let peer = peerUsername
+        let targetId = target.id
         Task {
-            if (try? await Background.run {
-                try messenger.editMessage(peerUsername: peer, targetMessageId: target.id, text: text,
+            let done = await Self.reachPeer(while: { true }) {
+                try messenger.editMessage(peerUsername: peer, targetMessageId: targetId, text: text,
                                           nowMillis: CoreStore.nowMillis)
-            }) == nil {
+            }
+            if !done {
                 toast = L10n.t("Не удалось изменить", "Could not edit", "Impossibile modificare")
             }
             await refresh()
@@ -1033,6 +1046,31 @@ struct ChatScreen: View {
 
     /// Отказ, который повтор может исправить: не ключ собеседника и не
     /// запрет оператора.
+    /// Действие, задающее состояние, — правка, реакция, закреп: ждёт Tor
+    /// (возврат из фона) и до трёх попыток, как удаление у всех. Повтор
+    /// ничего не удваивает: состояние то же. Прежде одна попытка, и сразу
+    /// после возврата в приложение — «Реакция не ушла — нет связи», хотя
+    /// через секунды Tor готов. `true` — дошло либо уже не нужно.
+    ///
+    /// `wanted` — перед каждой попыткой: человек успел передумать (снял
+    /// реакцию, закрепил другое) — старое не отправляется, иначе его
+    /// повтор, позже по времени, перебил бы новое.
+    private static func reachPeer(while wanted: () -> Bool,
+                                  _ work: @escaping @Sendable () throws -> Void) async -> Bool {
+        await NetworkController.shared.awaitRoute(upTo: 30)
+        for attempt in 0..<3 {
+            if attempt > 0 { try? await Task.sleep(for: .seconds(attempt == 1 ? 2 : 6)) }
+            guard wanted() else { return true }
+            do {
+                try await Background.run(work)
+                return true
+            } catch {
+                if !mayRetry(error) { return false }
+            }
+        }
+        return false
+    }
+
     private static func mayRetry(_ error: Error) -> Bool {
         switch error as? FfiError {
         case .IdentityChanged, .PeerUnconfirmed, .AccountRestricted, .PremiumRequired, .InvalidArgument:
@@ -1236,7 +1274,8 @@ struct ChatScreen: View {
                             request: request, blocked: blocked, pinned: pinned)
         }) else { return }
 
-        if pinnedId != snap.pinned { pinnedId = snap.pinned }
+        let shownPin = pendingPin.map(\.target) ?? snap.pinned
+        if pinnedId != shownPin { pinnedId = shownPin }
         // Присваивается только изменившееся: каждое присваивание —
         // перерисовка экрана, а перечитывание чаще всего ничего не меняет.
         if resolvedChatId != snap.chatId { resolvedChatId = snap.chatId }
@@ -1268,6 +1307,16 @@ struct ChatScreen: View {
         for failed in messages where failed.id.hasPrefix("local-") && failed.status == .failed
             && !rows.contains(where: { $0.id == failed.id }) {
             rows.append(failed)
+        }
+        // Своя реакция в пути — поверх базы: иначе пришедшее сообщение,
+        // пока ждём Tor, на секунды вернуло бы прежнюю, и она мигала бы.
+        if !pendingReactions.isEmpty {
+            for index in rows.indices {
+                guard let emoji = pendingReactions[rows[index].id] else { continue }
+                var cells = rows[index].reactions.filter { !$0.mine }
+                if !emoji.isEmpty { cells.append(ReactionCell(emoji: emoji, mine: true)) }
+                rows[index].reactions = cells
+            }
         }
         if messages != rows {
             // Анимацией — только новое внизу: оно въезжает. Остальное
@@ -1368,11 +1417,14 @@ struct ChatScreen: View {
         }
         let peer = peerUsername
         let target = message.id
+        pendingReactions[target] = next
         Task {
-            let done = (try? await Background.run {
+            let done = await Self.reachPeer(while: { pendingReactions[target] == next }) {
                 try messenger.sendReaction(peerUsername: peer, targetMessageId: target, emoji: next,
                                            nowMillis: CoreStore.nowMillis)
-            }) != nil
+            }
+            // Снимается только своё: новое нажатие поставило другое.
+            if pendingReactions[target] == next { pendingReactions[target] = nil }
             if !done {
                 toast = L10n.t("Реакция не ушла — нет связи", "Reaction not sent — no connection", "Reazione non inviata: nessuna connessione")
             }
@@ -1695,12 +1747,16 @@ struct ChatScreen: View {
         let previous = pinnedId
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         pinnedId = id
+        let intent = PendingPin(target: id)
+        pendingPin = intent
         let peer = peerUsername
         Task {
-            let done = (try? await Background.run {
+            let done = await Self.reachPeer(while: { pendingPin == intent }) {
                 try messenger.pinMessage(peerUsername: peer, messageId: id, nowMillis: CoreStore.nowMillis)
-            }) != nil
-            if !done {
+            }
+            let latest = pendingPin == intent
+            if latest { pendingPin = nil }
+            if !done, latest {
                 pinnedId = previous
                 toast = L10n.t("Не закреплено — нет связи", "Not pinned — no connection", "Non fissato: nessuna connessione")
             }
