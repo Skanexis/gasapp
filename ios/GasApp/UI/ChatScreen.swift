@@ -909,7 +909,7 @@ struct ChatScreen: View {
         let peer = peerUsername
         let targetId = target.id
         Task {
-            let done = await Self.reachPeer(while: { true }) {
+            let done = await Reach.settle(while: { true }) {
                 try messenger.editMessage(peerUsername: peer, targetMessageId: targetId, text: text,
                                           nowMillis: CoreStore.nowMillis)
             }
@@ -946,7 +946,7 @@ struct ChatScreen: View {
                     reached = true
                     break
                 } catch {
-                    if !Self.mayRetry(error) { break }
+                    if !Reach.mayRetry(error) { break }
                 }
             }
             if !reached {
@@ -1029,7 +1029,7 @@ struct ChatScreen: View {
                     await refresh()
                     return
                 } catch {
-                    if attempt == 1, Date().timeIntervalSince(started) < 10, Self.mayRetry(error) {
+                    if attempt == 1, Date().timeIntervalSince(started) < 10, Reach.mayRetry(error) {
                         try? await Task.sleep(for: .seconds(2))
                         continue
                     }
@@ -1041,42 +1041,6 @@ struct ChatScreen: View {
                     return
                 }
             }
-        }
-    }
-
-    /// Отказ, который повтор может исправить: не ключ собеседника и не
-    /// запрет оператора.
-    /// Действие, задающее состояние, — правка, реакция, закреп: ждёт Tor
-    /// (возврат из фона) и до трёх попыток, как удаление у всех. Повтор
-    /// ничего не удваивает: состояние то же. Прежде одна попытка, и сразу
-    /// после возврата в приложение — «Реакция не ушла — нет связи», хотя
-    /// через секунды Tor готов. `true` — дошло либо уже не нужно.
-    ///
-    /// `wanted` — перед каждой попыткой: человек успел передумать (снял
-    /// реакцию, закрепил другое) — старое не отправляется, иначе его
-    /// повтор, позже по времени, перебил бы новое.
-    private static func reachPeer(while wanted: () -> Bool,
-                                  _ work: @escaping @Sendable () throws -> Void) async -> Bool {
-        await NetworkController.shared.awaitRoute(upTo: 30)
-        for attempt in 0..<3 {
-            if attempt > 0 { try? await Task.sleep(for: .seconds(attempt == 1 ? 2 : 6)) }
-            guard wanted() else { return true }
-            do {
-                try await Background.run(work)
-                return true
-            } catch {
-                if !mayRetry(error) { return false }
-            }
-        }
-        return false
-    }
-
-    private static func mayRetry(_ error: Error) -> Bool {
-        switch error as? FfiError {
-        case .IdentityChanged, .PeerUnconfirmed, .AccountRestricted, .PremiumRequired, .InvalidArgument:
-            return false
-        default:
-            return true
         }
     }
 
@@ -1419,7 +1383,7 @@ struct ChatScreen: View {
         let target = message.id
         pendingReactions[target] = next
         Task {
-            let done = await Self.reachPeer(while: { pendingReactions[target] == next }) {
+            let done = await Reach.settle(while: { pendingReactions[target] == next }) {
                 try messenger.sendReaction(peerUsername: peer, targetMessageId: target, emoji: next,
                                            nowMillis: CoreStore.nowMillis)
             }
@@ -1751,7 +1715,7 @@ struct ChatScreen: View {
         pendingPin = intent
         let peer = peerUsername
         Task {
-            let done = await Self.reachPeer(while: { pendingPin == intent }) {
+            let done = await Reach.settle(while: { pendingPin == intent }) {
                 try messenger.pinMessage(peerUsername: peer, messageId: id, nowMillis: CoreStore.nowMillis)
             }
             let latest = pendingPin == intent

@@ -394,3 +394,41 @@ enum Background {
         queue.async(execute: work)
     }
 }
+
+/// Действие, задающее состояние, — правка, реакция, закреп, аватар
+/// канала: повтор ничего не удваивает. Ждёт Tor (возврат из фона) и до
+/// трёх попыток, через 2 и 6 с. Прежде одна попытка, и сразу после
+/// возврата в приложение — «нет связи», хотя через секунды Tor готов.
+@MainActor
+enum Reach {
+    /// `true` — дошло либо уже не нужно. `wanted` — перед каждой
+    /// попыткой: человек успел передумать (снял реакцию, закрепил другое)
+    /// — старое не отправляется, иначе его повтор, позже по времени,
+    /// перебил бы новое.
+    static func settle(while wanted: () -> Bool,
+                       _ work: @escaping @Sendable () throws -> Void) async -> Bool {
+        await NetworkController.shared.awaitRoute(upTo: 30)
+        for attempt in 0..<3 {
+            if attempt > 0 { try? await Task.sleep(for: .seconds(attempt == 1 ? 2 : 6)) }
+            guard wanted() else { return true }
+            do {
+                try await Background.run(work)
+                return true
+            } catch {
+                if !mayRetry(error) { return false }
+            }
+        }
+        return false
+    }
+
+    /// Отказ, который повтор может исправить: не ключ собеседника, не
+    /// запрет оператора, не чужой канал и не неверный ввод.
+    nonisolated static func mayRetry(_ error: Error) -> Bool {
+        switch error as? FfiError {
+        case .IdentityChanged, .PeerUnconfirmed, .AccountRestricted, .PremiumRequired, .InvalidArgument:
+            return false
+        default:
+            return true
+        }
+    }
+}

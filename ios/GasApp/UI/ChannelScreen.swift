@@ -38,6 +38,11 @@ struct ChannelScreen: View {
     @State private var highlighted: UInt64?
     /// Первое чтение из базы прошло — «Записей пока нет» не мигает.
     @State private var loaded = false
+    /// Свои реакции в пути: ядро запишет их только после ответа сервера,
+    /// и до того перечитывание вернуло бы прежние.
+    @State private var pendingReactions: [UInt64: PendingChannelReaction] = [:]
+    @State private var reactionTurn = 0
+    @State private var pinTurn = 0
     @Environment(\.dismiss) private var dismiss
 
     init(channelId: String, title: String) {
@@ -476,12 +481,16 @@ struct ChannelScreen: View {
     private func pin(_ seq: UInt64) {
         guard let messenger = try? CoreStore.shared.current() else { return }
         let id = channelId
+        pinTurn &+= 1
+        let turn = pinTurn
         Task {
-            do {
-                channel = try await Background.run { try messenger.pinChannelPost(channelId: id, seq: seq, nowMillis: CoreStore.nowMillis) }
-            } catch {
+            let done = await Reach.settle(while: { pinTurn == turn }) {
+                _ = try messenger.pinChannelPost(channelId: id, seq: seq, nowMillis: CoreStore.nowMillis)
+            }
+            if !done, pinTurn == turn {
                 message = L10n.t("Не удалось. Проверьте связь.", "That didn't work. Check the connection.", "Non ha funzionato. Controlla la connessione.")
             }
+            await reload()
         }
     }
 
@@ -529,7 +538,15 @@ struct ChannelScreen: View {
         // чаще всего ничего не меняет.
         if let state {
             if channel != state.0 { channel = state.0 }
-            let sorted = state.1.sorted { $0.seq < $1.seq }
+            var sorted = state.1.sorted { $0.seq < $1.seq }
+            // Своя реакция в пути — поверх базы, иначе она мигала бы.
+            if !pendingReactions.isEmpty {
+                for index in sorted.indices {
+                    if let pending = pendingReactions[sorted[index].seq], sorted[index].myReaction != pending.emoji {
+                        sorted[index] = Self.reacted(sorted[index], pending.emoji)
+                    }
+                }
+            }
             if posts != sorted {
                 // Анимацией — только новая запись внизу и удалённая. Прежде
                 // анимация висела на всей ленте: при открытии канала все
@@ -611,21 +628,25 @@ struct ChannelScreen: View {
         // Та же реакция ещё раз — снять.
         let choice = post.myReaction == emoji ? nil : emoji
         // На экране — сразу; сервер подтвердит перечитыванием.
-        let before = posts
         if let index = posts.firstIndex(where: { $0.seq == seq }) {
             withAnimation(.snappy(duration: 0.25)) { posts[index] = Self.reacted(posts[index], choice) }
         }
+        reactionTurn &+= 1
+        let intent = PendingChannelReaction(emoji: choice, turn: reactionTurn)
+        pendingReactions[seq] = intent
         Task {
-            do {
-                _ = try await Background.run {
-                    try messenger.reactToChannelPost(channelId: id, seq: seq, emoji: choice, nowMillis: CoreStore.nowMillis)
-                }
-                await reload()
-            } catch {
-                withAnimation(.snappy(duration: 0.25)) { posts = before }
+            let done = await Reach.settle(while: { pendingReactions[seq] == intent }) {
+                _ = try messenger.reactToChannelPost(channelId: id, seq: seq, emoji: choice, nowMillis: CoreStore.nowMillis)
+            }
+            // Снимается только своё: новое нажатие поставило другое.
+            let latest = pendingReactions[seq] == intent
+            if latest { pendingReactions[seq] = nil }
+            if !done, latest {
                 message = L10n.t("Реакция не ушла. Проверьте связь.", "The reaction didn't go through. Check the connection.",
                                  "La reazione non è stata inviata. Controlla la connessione.")
             }
+            // Не ушла — перечитывание вернёт как было.
+            await reload()
         }
     }
 
@@ -651,6 +672,13 @@ struct ChannelScreen: View {
         post.myReaction = emoji
         return post
     }
+}
+
+/// Своя реакция на запись канала в пути: выбор (`nil` — снять) и номер
+/// нажатия — чтобы отличить её от следующей с тем же значком.
+struct PendingChannelReaction: Equatable {
+    let emoji: String?
+    let turn: Int
 }
 
 /// Закреплённая запись — полоской над лентой.
