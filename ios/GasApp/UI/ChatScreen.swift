@@ -1256,7 +1256,7 @@ struct ChatScreen: View {
                             request: request, blocked: blocked, pinned: pinned)
         }) else { return }
 
-        let shownPin = pendingPin.map(\.target) ?? snap.pinned
+        let shownPin: String? = pendingPin.map { $0.target } ?? snap.pinned
         if pinnedId != shownPin { pinnedId = shownPin }
         // Присваивается только изменившееся: каждое присваивание —
         // перерисовка экрана, а перечитывание чаще всего ничего не меняет.
