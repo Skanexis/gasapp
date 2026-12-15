@@ -158,6 +158,9 @@ struct AddContactScreen: View {
         nameError = nil
         Task {
             defer { addingName = false }
+            // Tor ещё подключается (вернулись из фона, открыли ссылку) —
+            // дождаться, а не отвечать «нет такого имени» сразу.
+            await NetworkController.shared.awaitRoute(upTo: 30)
             do {
                 let contact = try await Background.run {
                     try messenger.addContactByMention(username: wanted, nowMillis: CoreStore.nowMillis)
@@ -288,6 +291,7 @@ private struct UsernameField: View {
 func verifyLinkInBackground(_ uri: String, name: String, model: AppModel) {
     guard let messenger = try? CoreStore.shared.current() else { return }
     Task {
+        await NetworkController.shared.awaitRoute(upTo: 30)
         do {
             _ = try await Background.run { try messenger.addContactFromLink(uri: uri, nowMillis: CoreStore.nowMillis) }
             Inbox.shared.hurry()

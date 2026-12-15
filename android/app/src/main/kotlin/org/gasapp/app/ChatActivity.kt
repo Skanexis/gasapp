@@ -531,13 +531,20 @@ class ChatActivity : AppCompatActivity() {
     private fun openMention(name: String) {
         if (name == peerUsername.lowercase()) return
         lifecycleScope.launch {
-            val contact = withContext(Dispatchers.IO) {
+            val known = withContext(Dispatchers.IO) {
                 runCatching {
-                    val messenger = Core.messenger()
-                    messenger.contacts().firstOrNull {
+                    Core.messenger().contacts().firstOrNull {
                         it.username?.lowercase() == name && !it.chatId.isNullOrEmpty() && !it.replaced
-                    } ?: messenger.addContactByMention(name, System.currentTimeMillis())
+                    }
                 }.getOrNull()
+            }
+            val contact = known ?: run {
+                // Незнакомый — ключ называет сервер. Tor ещё подключается —
+                // дождаться, а не отвечать «не открыть» сразу.
+                Reach.awaitRoute()
+                withContext(Dispatchers.IO) {
+                    runCatching { Core.messenger().addContactByMention(name, System.currentTimeMillis()) }.getOrNull()
+                }
             }
             if (contact == null) {
                 GasAppToast.show(this@ChatActivity, getString(R.string.mention_open_failed, name), GasAppToast.Tone.Error)

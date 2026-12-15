@@ -331,6 +331,9 @@ struct ChatListScreen: View {
         model.mentionOpening = name
         Task {
             defer { model.mentionOpening = nil }
+            // Tor ещё подключается (вернулись из фона, открыли ссылку) —
+            // дождаться, а не отвечать «нет такого имени» сразу.
+            await NetworkController.shared.awaitRoute(upTo: 30)
             do {
                 let contact = try await Background.run {
                     try messenger.addContactByMention(username: name, nowMillis: CoreStore.nowMillis)

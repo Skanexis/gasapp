@@ -19,6 +19,7 @@ import org.gasapp.app.components.GasAppTextField
 import org.gasapp.app.core.ContactLinks
 import org.gasapp.app.core.Core
 import org.gasapp.app.core.SecureWindow
+import org.gasapp.app.net.Reach
 import uniffi.gasapp.FfiContact
 import uniffi.gasapp.FfiException
 import uniffi.gasapp.canonicalUsername
@@ -121,6 +122,9 @@ class AddContactActivity : AppCompatActivity() {
         openButton.isLoading = true
 
         lifecycleScope.launch {
+            // Tor ещё подключается (вернулись из фона, открыли ссылку) —
+            // дождаться, а не отвечать «не найдено» сразу.
+            Reach.awaitRoute()
             val found = withContext(Dispatchers.IO) {
                 runCatching { Core.messenger().discoverContact(username, System.currentTimeMillis()) }
             }
@@ -153,6 +157,7 @@ class AddContactActivity : AppCompatActivity() {
         }
 
         lifecycleScope.launch {
+            Reach.awaitRoute()
             val added = withContext(Dispatchers.IO) {
                 runCatching { Core.messenger().addContactFromLink(payload, System.currentTimeMillis()) }
             }
