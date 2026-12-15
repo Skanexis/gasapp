@@ -155,6 +155,13 @@ const HOT_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 /// короче — и запас снова не догонял бы живой разговор.
 const GROUP_MAX_AGE: Duration = Duration::from_mins(1);
 
+/// ⚡ Сколько молчания после запроса через Tor — мёртвый путь
+/// (`bridge::StallClock`): ответ по живой цепочке приходит за круг,
+/// секунды даже на 3G; молчание в несколько раз дольше — цепочка умерла
+/// (сменилась вышка, скачок 4G↔5G), и ждать таймаута платформы (45 с)
+/// незачем.
+const TOR_STALL_AFTER: Duration = Duration::from_secs(10);
+
 /// Настройки встроенного Tor.
 #[derive(Debug, Clone)]
 pub struct TorSettings {
@@ -261,6 +268,8 @@ pub struct EmbeddedTor {
     client: Arc<TorClient<tor_rtcompat::PreferredRuntime>>,
     /// Прогретые изоляции анонимного порта ([`EmbeddedTor::prepare_send`]).
     warm: Arc<WarmPool>,
+    /// Пути, которые смена сети и зависший поток выбрасывают ([`Paths`]).
+    paths: Arc<Paths>,
     /// TLS до сервера ведёт мост ([`EmbeddedTor::tls_front`]).
     front: bool,
     /// Открытый вход для сайтов мини-приложений.
@@ -405,14 +414,15 @@ impl EmbeddedTor {
             front.clone(),
         );
 
+        let paths = Paths::new(Arc::clone(&warm));
+
         runtime.spawn(bridge::serve(
             listener,
             Arc::new(Arti {
                 client: Arc::clone(&client),
                 isolated: false,
-                warm: None,
                 front: front.clone(),
-                groups: Groups::default(),
+                paths: Arc::clone(&paths),
             }),
             Arc::clone(&destinations),
             Some(Arc::clone(&credentials)),
@@ -422,9 +432,8 @@ impl EmbeddedTor {
             Arc::new(Arti {
                 client: Arc::clone(&client),
                 isolated: true,
-                warm: Some(Arc::clone(&warm)),
                 front: front.clone(),
-                groups: Groups::default(),
+                paths: Arc::clone(&paths),
             }),
             destinations,
             Some(credentials),
@@ -438,6 +447,7 @@ impl EmbeddedTor {
             socks_credentials: (username, password),
             client,
             warm,
+            paths,
             front: front.is_some(),
             web: std::sync::Mutex::new(None),
             site_warm: Arc::new(sites::Sites::new(
@@ -470,15 +480,21 @@ impl EmbeddedTor {
         }
     }
 
-    /// Сеть устройства сменилась (Wi-Fi ↔ мобильная, новая точка): цепочки,
+    /// Сеть устройства сменилась (Wi-Fi ↔ мобильная, новая точка, новый
+    /// адрес той же сотовой сети) либо запрос через Tor завис: цепочки,
     /// построенные заранее, и открытые на них потоки шли через прежнюю и
     /// мертвы, а пул считал их готовыми — первые запросы после смены висели
     /// до таймаута. Пул сбрасывается и сразу строится заново (запас пуст —
     /// по две постройки сразу).
     ///
+    /// ⚡ Цепочки разговоров (группы, минута на чат) — тоже: прежде они
+    /// переживали смену сети, и отправка в открытый чат сразу после
+    /// скачка шла по мёртвой цепочке до таймаута платформы (45 с), а всё
+    /// набранное за это время уходило пачкой.
+    ///
     /// Не ждёт: зовётся из потока платформы.
     pub fn network_changed(&self) {
-        self.warm.reset();
+        self.paths.reset();
         self.site_warm.reset();
     }
 
@@ -892,12 +908,64 @@ async fn keep_site<R: tor_rtcompat::Runtime>(
 struct Arti<R: tor_rtcompat::Runtime> {
     client: Arc<TorClient<R>>,
     isolated: bool,
-    /// Прогретые изоляции — только у анонимного порта.
-    warm: Option<Arc<WarmPool>>,
     /// TLS моста до сервера (`front.rs`), если включён.
     front: Option<front::TlsFront>,
-    /// Цепочки групп: номер группы — изоляция и когда она взята.
+    /// Цепочки групп, общая цепочка, запас — общие у обоих портов.
+    paths: Arc<Paths>,
+}
+
+/// Пути через Tor, которые смена сети и зависший поток выбрасывают
+/// разом: цепочки разговоров, общая цепочка подписанных запросов и запас
+/// заранее построенных. Прежде смена сети сбрасывала только запас, а
+/// разговор ещё минуту шёл мёртвой цепочкой, подписанные запросы — тоже.
+struct Paths {
+    /// Цепочки разговоров (анонимный порт).
     groups: Groups,
+    /// Общая цепочка порта без изоляции.
+    shared: Epoch,
+    /// Запас прогретых (анонимный порт).
+    warm: Arc<WarmPool>,
+    /// Срок молчания до «зависло» (`bridge::StallClock`).
+    stalls: bridge::StallClock,
+}
+
+impl Paths {
+    fn new(warm: Arc<WarmPool>) -> Arc<Self> {
+        Arc::new(Self {
+            groups: Groups::default(),
+            shared: Epoch::default(),
+            warm,
+            stalls: bridge::StallClock::new(TOR_STALL_AFTER),
+        })
+    }
+
+    /// Всё — на выброс; запас строится заново сразу.
+    fn reset(&self) {
+        self.groups.clear();
+        self.shared.rotate();
+        self.warm.reset();
+    }
+}
+
+/// Общая цепочка подписанных запросов (порт без изоляции): одна на всех,
+/// как прежде, — но её можно сменить: сеть сменилась либо поток по ней
+/// завис, и следующий запрос идёт новой цепочкой, а не мёртвой.
+#[derive(Default)]
+struct Epoch(Mutex<Option<IsolationToken>>);
+
+impl Epoch {
+    fn token(&self) -> IsolationToken {
+        match self.0.lock() {
+            Ok(mut token) => *token.get_or_insert_with(IsolationToken::new),
+            Err(_) => IsolationToken::new(),
+        }
+    }
+
+    fn rotate(&self) {
+        if let Ok(mut token) = self.0.lock() {
+            *token = None;
+        }
+    }
 }
 
 /// Цепочки групп изоляции ([`GROUP_MAX_AGE`]).
@@ -923,6 +991,21 @@ impl Groups {
         if let Ok(mut groups) = self.0.lock() {
             groups.retain(|_, (_, at)| at.elapsed() < GROUP_MAX_AGE);
             groups.insert(group, (token, Instant::now()));
+        }
+    }
+
+    /// Забыть цепочку группы: поток по ней не открылся — следующий запрос
+    /// разговора возьмёт другую, а не ту же мёртвую.
+    fn forget(&self, group: u32) {
+        if let Ok(mut groups) = self.0.lock() {
+            groups.remove(&group);
+        }
+    }
+
+    /// Забыть все: сеть сменилась ([`EmbeddedTor::network_changed`]).
+    fn clear(&self) {
+        if let Ok(mut groups) = self.0.lock() {
+            groups.clear();
         }
     }
 
@@ -1554,10 +1637,12 @@ impl<R: tor_rtcompat::Runtime> Connector for Arti<R> {
             // Цепочка группы, если она свежая: по ней поток открывается за
             // круг, а не за постройку. Иначе — открытый поток либо
             // прогретая изоляция из запаса (`WarmPool`), иначе новая.
-            let known = (group != 0).then(|| self.groups.token(group)).flatten();
+            let known = (group != 0)
+                .then(|| self.paths.groups.token(group))
+                .flatten();
             let token = match known {
                 Some(token) => token,
-                None => match self.warm.as_ref().and_then(|pool| pool.take(&target, tls)) {
+                None => match self.paths.warm.take(&target, tls) {
                     Some(Taken::Hot(stream, token)) => {
                         hot = Some(*stream);
                         token
@@ -1573,8 +1658,12 @@ impl<R: tor_rtcompat::Runtime> Connector for Arti<R> {
             // Срок группы считается от первой связи, а не от последней:
             // иначе живой разговор держал бы одну цепочку без конца.
             if group != 0 && known.is_none() {
-                self.groups.remember(group, token);
+                self.paths.groups.remember(group, token);
             }
+        } else {
+            // Общая цепочка — сменная (`Epoch`): после скачка сети или
+            // зависшего потока подписанные запросы идут новой.
+            prefs.set_isolation(self.paths.shared.token());
         }
         // Onion-сервис сервера (см. `Allowlist::via_onion`): Arti по
         // умолчанию к ним не ходит, разрешение — явное и только для
@@ -1587,6 +1676,8 @@ impl<R: tor_rtcompat::Runtime> Connector for Arti<R> {
             prefs.connect_to_onion_services(BoolOrAuto::Explicit(true));
         }
 
+        let paths = (self.isolated && group != 0).then(|| Arc::clone(&self.paths));
+
         async move {
             if let Some(stream) = hot {
                 return Ok(stream);
@@ -1596,6 +1687,11 @@ impl<R: tor_rtcompat::Runtime> Connector for Arti<R> {
                 .await
                 .map_err(|error| {
                     tracing::debug!(kind = ?error.kind(), "tor connect failed");
+                    // Цепочка разговора не дала потока — повтор пойдёт
+                    // другой, а не той же мёртвой.
+                    if let Some(paths) = &paths {
+                        paths.groups.forget(group);
+                    }
                     io::Error::new(
                         io::ErrorKind::ConnectionRefused,
                         "tor: destination unreachable",
@@ -1611,6 +1707,19 @@ impl<R: tor_rtcompat::Runtime> Connector for Arti<R> {
             })?;
             front_handshake(&front, stream).await
         }
+    }
+
+    /// Следить можно только за соединениями, TLS которых ведёт мост: в них
+    /// он видит запрос открытым HTTP.
+    fn stall_after(&self, target: &Target) -> Option<Duration> {
+        target.tls.then(|| self.paths.stalls.after())
+    }
+
+    /// ⚡ Поток завис — путь мёртв: цепочки разговоров, общая и запас — на
+    /// выброс (как при смене сети), повтор платформы идёт новой.
+    fn stalled(&self, _target: &Target) {
+        self.paths.stalls.note();
+        self.paths.reset();
     }
 }
 
@@ -1821,6 +1930,23 @@ mod tests {
         groups.remember(7, second);
         assert_eq!(groups.token(7), Some(second));
         assert_ne!(second, first);
+    }
+
+    /// Поток по цепочке разговора не открылся — она забыта; сеть сменилась
+    /// — забыты все: повтор и отправка после скачка идут новой цепочкой,
+    /// а не мёртвой прежней.
+    #[test]
+    fn a_failed_or_stale_group_circuit_is_forgotten() {
+        let groups = Groups::default();
+        groups.remember(7, IsolationToken::new());
+        groups.remember(8, IsolationToken::new());
+
+        groups.forget(7);
+        assert_eq!(groups.token(7), None, "мёртвая цепочка забыта");
+        assert!(groups.token(8).is_some(), "чужая цепочка цела");
+
+        groups.clear();
+        assert_eq!(groups.len(), 0, "сеть сменилась — всё заново");
     }
 
     /// 🔐 Мост без назначений не запускается: он никого бы не пустил,

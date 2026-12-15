@@ -101,6 +101,12 @@ const ADDRESS_STAGGER: Duration = Duration::from_millis(750);
 /// Сколько TCP к одному адресу открывать в параллель, не больше.
 const ADDRESS_ATTEMPTS: usize = 3;
 
+/// ⚡ Сколько молчания после запроса напрямую — мёртвое соединение
+/// (`bridge::StallClock`): сервер отвечает за круг, доли секунды даже на
+/// 3G; молчание дольше — соединение умерло при смене вышки или скачке
+/// сети, и ждать таймаута платформы незачем.
+const STALL_AFTER: Duration = Duration::from_secs(6);
+
 /// Работающий мост прямого подключения.
 ///
 /// Живёт, пока жив объект: при уничтожении рантайм останавливается,
@@ -169,6 +175,7 @@ impl DirectFront {
             Arc::new(Direct {
                 pool: Arc::clone(&pool),
                 opener,
+                stalls: bridge::StallClock::new(STALL_AFTER),
             }),
             Arc::new(destinations),
             Some(check),
@@ -313,6 +320,8 @@ async fn connect_address(address: SocketAddr) -> io::Result<TcpStream> {
 struct Direct {
     pool: Arc<HotPool>,
     opener: Arc<Opener>,
+    /// Срок молчания до «зависло».
+    stalls: bridge::StallClock,
 }
 
 impl Connector for Direct {
@@ -335,6 +344,17 @@ impl Connector for Direct {
             }
             opener.open().await
         }
+    }
+
+    fn stall_after(&self, target: &Target) -> Option<Duration> {
+        target.tls.then(|| self.stalls.after())
+    }
+
+    /// ⚡ Соединение зависло — запас открытых тем же путём, скорее всего,
+    /// мёртв тоже: на выброс, повтор платформы идёт новым.
+    fn stalled(&self, _target: &Target) {
+        self.stalls.note();
+        self.pool.reset();
     }
 }
 
@@ -569,6 +589,7 @@ mod tests {
                 tls: TlsFront::new(&settings).expect("tls"),
                 server: ("gasapp.example.org".to_owned(), 443),
             }),
+            stalls: bridge::StallClock::new(STALL_AFTER),
         };
         let plain = Target {
             host: "gasapp.example.org".to_owned(),
