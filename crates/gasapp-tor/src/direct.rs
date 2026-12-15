@@ -55,6 +55,7 @@ use tokio_rustls::client::TlsStream;
 
 use crate::bridge::{self, Connector};
 use crate::front::{FrontSettings, TlsFront, FRONT_HOST, FRONT_PORT};
+use crate::hedge::Hedging;
 use crate::socks::{self, Allowlist, Target};
 use crate::TorError;
 
@@ -106,6 +107,13 @@ const ADDRESS_ATTEMPTS: usize = 3;
 /// 3G; молчание дольше — соединение умерло при смене вышки или скачке
 /// сети, и ждать таймаута платформы незачем.
 const STALL_AFTER: Duration = Duration::from_secs(6);
+
+/// ⚡ Копия запроса свежим соединением (`hedge`) — не раньше этого: напрямую
+/// ответ приходит за доли секунды даже по сотовой сети.
+const HEDGE_FLOOR: Duration = Duration::from_secs(1);
+
+/// Дольше этого копию не откладывать: заметно раньше [`STALL_AFTER`].
+const HEDGE_CEILING: Duration = Duration::from_secs(3);
 
 /// Работающий мост прямого подключения.
 ///
@@ -176,6 +184,7 @@ impl DirectFront {
                 pool: Arc::clone(&pool),
                 opener,
                 stalls: bridge::StallClock::new(STALL_AFTER),
+                hedging: Hedging::new(HEDGE_FLOOR, HEDGE_CEILING),
             }),
             Arc::new(destinations),
             Some(check),
@@ -322,6 +331,8 @@ struct Direct {
     opener: Arc<Opener>,
     /// Срок молчания до «зависло».
     stalls: bridge::StallClock,
+    /// Темп копий запросов свежим соединением.
+    hedging: Hedging,
 }
 
 impl Connector for Direct {
@@ -354,6 +365,36 @@ impl Connector for Direct {
     /// мёртв тоже: на выброс, повтор платформы идёт новым.
     fn stalled(&self, _target: &Target) {
         self.stalls.note();
+        self.pool.reset();
+    }
+
+    fn hedging(&self, target: &Target) -> Option<&Hedging> {
+        target.tls.then_some(&self.hedging)
+    }
+
+    /// ⚡ Запасной путь — свежее соединение, не из запаса: открытые заранее
+    /// шли тем же путём, что и молчащее, и после скачка сотовой сети,
+    /// скорее всего, мертвы так же. Новое идёт по сети, какая есть сейчас.
+    fn connect_spare(
+        &self,
+        target: &Target,
+    ) -> impl Future<Output = io::Result<Self::Stream>> + Send {
+        let tls = target.tls;
+        let opener = Arc::clone(&self.opener);
+        async move {
+            if !tls {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "direct: only the front is served",
+                ));
+            }
+            opener.open().await
+        }
+    }
+
+    /// Копия ответила первой — запас открыт, вероятно, тем же медленным
+    /// или мёртвым путём: на выброс, откроется новый.
+    fn spare_won(&self, _target: &Target) {
         self.pool.reset();
     }
 }
@@ -590,6 +631,7 @@ mod tests {
                 server: ("gasapp.example.org".to_owned(), 443),
             }),
             stalls: bridge::StallClock::new(STALL_AFTER),
+            hedging: Hedging::new(HEDGE_FLOOR, HEDGE_CEILING),
         };
         let plain = Target {
             host: "gasapp.example.org".to_owned(),

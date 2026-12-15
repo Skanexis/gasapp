@@ -37,6 +37,7 @@
 mod bridge;
 mod direct;
 mod front;
+mod hedge;
 mod meek;
 pub mod moat;
 mod sites;
@@ -161,6 +162,16 @@ const GROUP_MAX_AGE: Duration = Duration::from_mins(1);
 /// (сменилась вышка, скачок 4G↔5G), и ждать таймаута платформы (45 с)
 /// незачем.
 const TOR_STALL_AFTER: Duration = Duration::from_secs(10);
+
+/// ⚡ Копия запроса через Tor запасной цепочкой (`hedge`) — не раньше
+/// этого: по живой цепочке ответ обычно приходит за секунду-полторы.
+/// Дальше срок следует за недавними кругами (два обычных), но не дольше
+/// [`TOR_HEDGE_CEILING`].
+const TOR_HEDGE_FLOOR: Duration = Duration::from_secs(2);
+
+/// Дольше этого копию не откладывать даже на медленной сети: заметно
+/// раньше «зависло» ([`TOR_STALL_AFTER`]).
+const TOR_HEDGE_CEILING: Duration = Duration::from_secs(6);
 
 /// Настройки встроенного Tor.
 #[derive(Debug, Clone)]
@@ -927,6 +938,8 @@ struct Paths {
     warm: Arc<WarmPool>,
     /// Срок молчания до «зависло» (`bridge::StallClock`).
     stalls: bridge::StallClock,
+    /// Темп копий запросов запасной цепочкой (`hedge`).
+    hedging: hedge::Hedging,
 }
 
 impl Paths {
@@ -936,6 +949,7 @@ impl Paths {
             shared: Epoch::default(),
             warm,
             stalls: bridge::StallClock::new(TOR_STALL_AFTER),
+            hedging: hedge::Hedging::new(TOR_HEDGE_FLOOR, TOR_HEDGE_CEILING),
         })
     }
 
@@ -1631,7 +1645,7 @@ impl<R: tor_rtcompat::Runtime> Connector for Arti<R> {
         let front = self.front.clone();
         let group = target.group;
         let target = (target.host.clone(), target.port);
-        let mut prefs = StreamPrefs::new();
+        let mut prefs = arti_prefs(&target.0);
         let mut hot = None;
         if self.isolated {
             // Цепочка группы, если она свежая: по ней поток открывается за
@@ -1665,48 +1679,11 @@ impl<R: tor_rtcompat::Runtime> Connector for Arti<R> {
             // зависшего потока подписанные запросы идут новой.
             prefs.set_isolation(self.paths.shared.token());
         }
-        // Onion-сервис сервера (см. `Allowlist::via_onion`): Arti по
-        // умолчанию к ним не ходит, разрешение — явное и только для
-        // адресов `.onion`, которые мост получил из собственного списка.
-        if target
-            .0
-            .rsplit_once('.')
-            .is_some_and(|(_, tld)| tld.eq_ignore_ascii_case("onion"))
-        {
-            prefs.connect_to_onion_services(BoolOrAuto::Explicit(true));
-        }
 
         let paths = (self.isolated && group != 0).then(|| Arc::clone(&self.paths));
+        let forget = paths.map(|paths| (paths, group));
 
-        async move {
-            if let Some(stream) = hot {
-                return Ok(stream);
-            }
-            let stream = client
-                .connect_with_prefs(target, &prefs)
-                .await
-                .map_err(|error| {
-                    tracing::debug!(kind = ?error.kind(), "tor connect failed");
-                    // Цепочка разговора не дала потока — повтор пойдёт
-                    // другой, а не той же мёртвой.
-                    if let Some(paths) = &paths {
-                        paths.groups.forget(group);
-                    }
-                    io::Error::new(
-                        io::ErrorKind::ConnectionRefused,
-                        "tor: destination unreachable",
-                    )
-                })?;
-            if !tls {
-                return Ok(Upstream::Plain(Box::new(stream)));
-            }
-            // 🔐 Назначение с TLS моста, а TLS не собран — отказ, а не
-            // открытый HTTP до сервера.
-            let front = front.ok_or_else(|| {
-                io::Error::new(io::ErrorKind::ConnectionRefused, "tor: no tls front")
-            })?;
-            front_handshake(&front, stream).await
-        }
+        arti_open(client, target, prefs, hot, tls, front, forget)
     }
 
     /// Следить можно только за соединениями, TLS которых ведёт мост: в них
@@ -1721,6 +1698,104 @@ impl<R: tor_rtcompat::Runtime> Connector for Arti<R> {
         self.paths.stalls.note();
         self.paths.reset();
     }
+
+    fn hedging(&self, target: &Target) -> Option<&hedge::Hedging> {
+        target.tls.then_some(&self.paths.hedging)
+    }
+
+    /// ⚡ Запасной путь для копии запроса — изоляция из запаса (`WarmPool`):
+    /// с готовой цепочкой встречи, а то и с открытым потоком, — иначе
+    /// новая. Не цепочка разговора и не общая: копия нужна именно потому,
+    /// что та молчит.
+    ///
+    /// 🔐 Изоляция из запаса, как и всегда, — одному соединению: копия
+    /// забирает её целиком, и дальше соединение платформы, если копия
+    /// ответила первой, идёт ею.
+    fn connect_spare(&self, target: &Target) -> impl Future<Output = io::Result<Upstream>> + Send {
+        let client = Arc::clone(&self.client);
+        let tls = target.tls;
+        let front = self.front.clone();
+        let target = (target.host.clone(), target.port);
+        let mut prefs = arti_prefs(&target.0);
+        let mut hot = None;
+        let token = match self.paths.warm.take(&target, tls) {
+            Some(Taken::Hot(stream, token)) => {
+                hot = Some(*stream);
+                token
+            }
+            Some(Taken::Token(token)) => token,
+            None => IsolationToken::new(),
+        };
+        prefs.set_isolation(token);
+        arti_open(client, target, prefs, hot, tls, front, None)
+    }
+
+    /// Копия ответила первой — цепочка, которой шёл запрос, медленная или
+    /// мёртвая: новые соединения разговора (или подписанные) идут другой.
+    /// Остальное не трогается: это не смена сети.
+    fn spare_won(&self, target: &Target) {
+        if !self.isolated {
+            self.paths.shared.rotate();
+        } else if target.group != 0 {
+            self.paths.groups.forget(target.group);
+        }
+    }
+}
+
+/// Настройки потока Arti к назначению.
+///
+/// Onion-сервис сервера (см. `Allowlist::via_onion`): Arti по умолчанию к
+/// ним не ходит, разрешение — явное и только для адресов `.onion`, которые
+/// мост получил из собственного списка.
+fn arti_prefs(host: &str) -> StreamPrefs {
+    let mut prefs = StreamPrefs::new();
+    if host
+        .rsplit_once('.')
+        .is_some_and(|(_, tld)| tld.eq_ignore_ascii_case("onion"))
+    {
+        prefs.connect_to_onion_services(BoolOrAuto::Explicit(true));
+    }
+    prefs
+}
+
+/// Поток Arti до назначения — уже открытый (`hot`) либо новый, с TLS моста,
+/// если он нужен. `forget` — группа, чью цепочку забыть, если поток не
+/// открылся.
+async fn arti_open<R: tor_rtcompat::Runtime>(
+    client: Arc<TorClient<R>>,
+    target: (String, u16),
+    prefs: StreamPrefs,
+    hot: Option<Upstream>,
+    tls: bool,
+    front: Option<front::TlsFront>,
+    forget: Option<(Arc<Paths>, u32)>,
+) -> io::Result<Upstream> {
+    if let Some(stream) = hot {
+        return Ok(stream);
+    }
+    let stream = client
+        .connect_with_prefs(target, &prefs)
+        .await
+        .map_err(|error| {
+            tracing::debug!(kind = ?error.kind(), "tor connect failed");
+            // Цепочка разговора не дала потока — повтор пойдёт
+            // другой, а не той же мёртвой.
+            if let Some((paths, group)) = &forget {
+                paths.groups.forget(*group);
+            }
+            io::Error::new(
+                io::ErrorKind::ConnectionRefused,
+                "tor: destination unreachable",
+            )
+        })?;
+    if !tls {
+        return Ok(Upstream::Plain(Box::new(stream)));
+    }
+    // 🔐 Назначение с TLS моста, а TLS не собран — отказ, а не
+    // открытый HTTP до сервера.
+    let front = front
+        .ok_or_else(|| io::Error::new(io::ErrorKind::ConnectionRefused, "tor: no tls front"))?;
+    front_handshake(&front, stream).await
 }
 
 /// Соединитель входа для сайтов: у каждого сайта (хоста) своя изоляция

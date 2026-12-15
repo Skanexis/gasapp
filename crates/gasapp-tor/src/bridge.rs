@@ -7,14 +7,16 @@
 
 use std::future::Future;
 use std::io;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 use tokio::time::timeout;
 
+use crate::hedge::{Captured, Hedging};
 use crate::socks::{self, Allowlist, Credentials, Reply, Target};
 
 /// Сколько ждать рукопожатия SOCKS. Локальный клиент отвечает мгновенно;
@@ -65,6 +67,25 @@ pub(crate) trait Connector: Send + Sync + 'static {
     /// Путь, скорее всего, мёртв (скачок сотовой сети, сменилась вышка):
     /// выбросить его, чтобы повтор пошёл новым.
     fn stalled(&self, _target: &Target) {}
+
+    /// Подстраховка копией запроса ([`crate::hedge`]); `None` — без неё.
+    /// Как и наблюдение, только там, где мост видит открытый HTTP.
+    fn hedging(&self, _target: &Target) -> Option<&Hedging> {
+        None
+    }
+
+    /// Запасной поток для копии — другим путём, чем идёт основной (не
+    /// цепочкой разговора): лучше всего заранее готовым.
+    fn connect_spare(
+        &self,
+        target: &Target,
+    ) -> impl Future<Output = io::Result<Self::Stream>> + Send {
+        self.connect(target)
+    }
+
+    /// Копия ответила раньше основного пути: он медленный либо мёртвый —
+    /// новые соединения не должны идти им.
+    fn spare_won(&self, _target: &Target) {}
 }
 
 /// ⚡ Срок молчания до «зависло» — с ростом, если зависания идут подряд.
@@ -205,7 +226,7 @@ async fn handle<C: Connector>(
         return;
     };
 
-    let Ok(Ok(mut upstream)) = timeout(CONNECT_TIMEOUT, connector.connect(&target)).await else {
+    let Ok(Ok(upstream)) = timeout(CONNECT_TIMEOUT, connector.connect(&target)).await else {
         let _ = socks::reply(&mut socket, Reply::HostUnreachable).await;
 
         return;
@@ -215,16 +236,15 @@ async fn handle<C: Connector>(
         return;
     }
 
-    match connector.stall_after(&target) {
-        Some(after) => {
-            if relay_watched(&mut socket, &mut upstream, after).await == Relayed::Stalled {
-                tracing::debug!("tor bridge: stream stalled, path dropped");
-                connector.stalled(&target);
-            }
+    if let Some(after) = connector.stall_after(&target) {
+        let relay = Relay::new(connector, &target, upstream, after);
+        if relay_watched(&mut socket, relay).await == Relayed::Stalled {
+            tracing::debug!("tor bridge: stream stalled, path dropped");
+            connector.stalled(&target);
         }
-        None => {
-            let _ = tokio::io::copy_bidirectional(&mut socket, &mut upstream).await;
-        }
+    } else {
+        let mut upstream = upstream;
+        let _ = tokio::io::copy_bidirectional(&mut socket, &mut upstream).await;
     }
 }
 
@@ -271,76 +291,321 @@ fn opening(chunk: &[u8]) -> Option<Opening> {
     Some(Opening::Request(wait))
 }
 
-/// Пересылка, которая замечает мёртвый путь: запрос ушёл, а за `after`
-/// (у долгого опроса — за его ожидание и [`WAIT_GRACE`]) от сервера ни
-/// байта — соединение закрывается сразу. Платформа получает обрыв и
-/// повторяет запрос сейчас, а не через свой таймаут.
+/// Пересылка, которая замечает мёртвый путь и обходит медленный.
 ///
-/// Запись, которая стоит дольше `after` (поток Tor не принимает данных —
-/// цепочка мертва), — то же зависание.
-async fn relay_watched<S>(client: &mut TcpStream, upstream: &mut S, after: Duration) -> Relayed
-where
-    S: AsyncRead + AsyncWrite + Unpin,
-{
+/// * Запрос ушёл, а за `after` (у долгого опроса — за его ожидание и
+///   [`WAIT_GRACE`]) от сервера ни байта — соединение закрывается сразу.
+///   Платформа получает обрыв и повторяет запрос сейчас, а не через свой
+///   таймаут. Запись, которая стоит дольше `after` (поток Tor не принимает
+///   данных — цепочка мертва), — то же зависание.
+/// * ⚡ Раньше того, через пару обычных кругов ([`Hedging::after`]), запрос,
+///   повтор которого безвреден, уходит копией запасным путём
+///   ([`Connector::connect_spare`]). Чей ответ пришёл первым, тот и
+///   идёт платформе; дальше соединение идёт этим путём, второй
+///   закрывается. Основной путь оборвался до ответа — копия уходит сразу:
+///   платформа обрыва не видит.
+async fn relay_watched<C: Connector>(client: &mut TcpStream, mut relay: Relay<'_, C>) -> Relayed {
     let (mut from_client, mut to_client) = client.split();
-    let (mut from_upstream, mut to_upstream) = tokio::io::split(upstream);
     let mut client_buffer = vec![0_u8; RELAY_BUFFER];
     let mut upstream_buffer = vec![0_u8; RELAY_BUFFER];
-    // Когда ушёл последний байт запроса, на который ответа ещё не было.
-    let mut asked: Option<tokio::time::Instant> = None;
-    let mut silence = after;
-    let mut watching = true;
+    let mut spare_buffer = vec![0_u8; RELAY_BUFFER];
     let mut client_open = true;
 
     loop {
-        let deadline = asked
-            .filter(|_| watching)
-            .and_then(|at| at.checked_add(silence));
-        let stall = async {
-            match deadline {
-                Some(deadline) => tokio::time::sleep_until(deadline).await,
-                None => std::future::pending::<()>().await,
-            }
-        };
+        let stall = sleep_until(relay.stall_deadline());
+        let hedge = sleep_until(relay.hedge_deadline());
 
-        tokio::select! {
-            read = from_client.read(&mut client_buffer), if client_open => {
-                let size = match read {
-                    Ok(0) | Err(_) => {
-                        client_open = false;
-                        let _ = to_upstream.shutdown().await;
-                        continue;
-                    }
-                    Ok(size) => size,
-                };
-                let chunk = client_buffer.get(..size).unwrap_or_default();
-                match opening(chunk) {
-                    Some(Opening::WebSocket) => watching = false,
-                    Some(Opening::Request(wait)) => {
-                        silence = wait.map_or(after, |wait| wait.saturating_add(WAIT_GRACE));
-                    }
-                    None => {}
+        let outcome = tokio::select! {
+            read = from_client.read(&mut client_buffer), if client_open => match read {
+                Ok(0) | Err(_) => {
+                    client_open = false;
+                    relay.client_done().await;
+                    None
                 }
-                match timeout(after, to_upstream.write_all(chunk)).await {
-                    Ok(Ok(())) => {}
-                    Err(_) if watching => return Relayed::Stalled,
-                    Ok(Err(_)) | Err(_) => return Relayed::Closed,
-                }
-                asked = Some(tokio::time::Instant::now());
+                Ok(size) => relay.client_said(client_buffer.get(..size).unwrap_or_default()).await,
+            },
+            read = relay.from_upstream.read(&mut upstream_buffer), if relay.upstream_open => {
+                relay.upstream_said(read, &upstream_buffer, &mut to_client).await
             }
-            read = from_upstream.read(&mut upstream_buffer) => {
-                let size = match read {
-                    Ok(0) | Err(_) => return Relayed::Closed,
-                    Ok(size) => size,
-                };
-                let chunk = upstream_buffer.get(..size).unwrap_or_default();
-                if to_client.write_all(chunk).await.is_err() {
-                    return Relayed::Closed;
-                }
-                asked = None;
+            opened = pending_or(relay.spare_opening.as_mut()) => relay.spare_opened(opened),
+            read = read_or_pending(relay.spare.as_mut().map(|(from, _)| from), &mut spare_buffer) => {
+                relay.spare_said(read, &spare_buffer, &mut to_client).await
             }
-            () = stall => return Relayed::Stalled,
+            () = hedge => {
+                relay.hedge();
+                None
+            }
+            () = stall => Some(Relayed::Stalled),
+        };
+        if let Some(outcome) = outcome {
+            return outcome;
         }
+    }
+}
+
+/// Спит до срока; без срока — никогда не просыпается.
+async fn sleep_until(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending::<()>().await,
+    }
+}
+
+/// Ждёт будущее, если оно есть; иначе — никогда.
+async fn pending_or<F: Future + Unpin>(future: Option<&mut F>) -> F::Output {
+    match future {
+        Some(future) => future.await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Читает из потока, если он есть; иначе — никогда.
+async fn read_or_pending<R: AsyncRead + Unpin>(
+    from: Option<&mut R>,
+    buffer: &mut [u8],
+) -> io::Result<usize> {
+    match from {
+        Some(from) => from.read(buffer).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Открытие запасного потока вместе с записью в него копии запроса.
+type SpareOpening<'a, S> = Pin<Box<dyn Future<Output = io::Result<S>> + Send + 'a>>;
+
+/// Пересылка одного соединения ([`relay_watched`]): пути и что о них
+/// известно.
+struct Relay<'a, C: Connector> {
+    connector: &'a C,
+    target: &'a Target,
+    hedging: Option<&'a Hedging>,
+    /// Срок молчания до «зависло» у обычного запроса.
+    after: Duration,
+    /// Срок молчания у текущего (у долгого опроса — дольше).
+    silence: Duration,
+    /// Следить ли: сокет уведомлений молчит по своей природе.
+    watching: bool,
+    from_upstream: ReadHalf<C::Stream>,
+    to_upstream: WriteHalf<C::Stream>,
+    /// Основной путь открыт.
+    upstream_open: bool,
+    /// Когда ушёл последний байт запроса, на который ответа ещё не было.
+    asked: Option<tokio::time::Instant>,
+    /// Начало текущего запроса — для темпа (у долгого опроса нет).
+    started: Option<Instant>,
+    /// Текущий запрос целиком, если его можно повторить.
+    request: Option<Captured>,
+    /// Копия текущего запроса уже уходила.
+    hedged: bool,
+    /// Запасной поток открывается.
+    spare_opening: Option<SpareOpening<'a, C::Stream>>,
+    /// Запасной поток с копией — ждёт ответа.
+    spare: Option<(ReadHalf<C::Stream>, WriteHalf<C::Stream>)>,
+}
+
+impl<'a, C: Connector> Relay<'a, C> {
+    fn new(connector: &'a C, target: &'a Target, upstream: C::Stream, after: Duration) -> Self {
+        let (from_upstream, to_upstream) = tokio::io::split(upstream);
+        Self {
+            connector,
+            target,
+            hedging: connector.hedging(target),
+            after,
+            silence: after,
+            watching: true,
+            from_upstream,
+            to_upstream,
+            upstream_open: true,
+            asked: None,
+            started: None,
+            request: None,
+            hedged: false,
+            spare_opening: None,
+            spare: None,
+        }
+    }
+
+    fn stall_deadline(&self) -> Option<tokio::time::Instant> {
+        self.asked
+            .filter(|_| self.watching)
+            .and_then(|at| at.checked_add(self.silence))
+    }
+
+    /// Когда слать копию: запрос дошёл целиком, ответа нет, копии не было.
+    fn hedge_deadline(&self) -> Option<tokio::time::Instant> {
+        if self.hedged || !self.watching {
+            return None;
+        }
+        let hedging = self.hedging?;
+        self.request.as_ref()?.whole()?;
+        self.asked?.checked_add(hedging.after())
+    }
+
+    /// Кусок запроса от платформы — основному пути.
+    async fn client_said(&mut self, chunk: &[u8]) -> Option<Relayed> {
+        match opening(chunk) {
+            Some(Opening::WebSocket) => {
+                self.watching = false;
+                self.request = None;
+                self.started = None;
+            }
+            Some(Opening::Request(wait)) => {
+                self.silence = wait.map_or(self.after, |wait| wait.saturating_add(WAIT_GRACE));
+                self.started = wait.is_none().then(Instant::now);
+                self.request = self
+                    .hedging
+                    .filter(|_| wait.is_none())
+                    .and_then(|hedging| Captured::begin(chunk, hedging.once()));
+                self.hedged = false;
+                self.drop_spare();
+            }
+            None => {
+                if let Some(request) = self.request.as_mut() {
+                    if !request.extend(chunk) {
+                        self.request = None;
+                    }
+                }
+            }
+        }
+        if !self.upstream_open {
+            return Some(Relayed::Closed);
+        }
+        match timeout(self.after, self.to_upstream.write_all(chunk)).await {
+            Ok(Ok(())) => {}
+            Err(_) if self.watching => return Some(Relayed::Stalled),
+            Ok(Err(_)) | Err(_) => return Some(Relayed::Closed),
+        }
+        self.asked = Some(tokio::time::Instant::now());
+        None
+    }
+
+    /// Платформа закрыла свою сторону.
+    async fn client_done(&mut self) {
+        let _ = self.to_upstream.shutdown().await;
+    }
+
+    /// Байты от сервера основным путём.
+    async fn upstream_said<W: AsyncWrite + Unpin>(
+        &mut self,
+        read: io::Result<usize>,
+        buffer: &[u8],
+        client: &mut W,
+    ) -> Option<Relayed> {
+        let size = match read {
+            Ok(0) | Err(_) => return self.upstream_lost(),
+            Ok(size) => size,
+        };
+        let chunk = buffer.get(..size).unwrap_or_default();
+        if self.asked.is_some() {
+            // Первый байт ответа: путь жив, копия не нужна.
+            if let Some(hedging) = self.hedging {
+                hedging.learn(chunk);
+                if let Some(started) = self.started {
+                    hedging.record(started.elapsed());
+                }
+            }
+            self.answered();
+        }
+        if client.write_all(chunk).await.is_err() {
+            return Some(Relayed::Closed);
+        }
+        None
+    }
+
+    /// Основной путь закрылся. До ответа, с запросом, который можно
+    /// повторить, — ждём копию (или шлём её сейчас): платформа обрыва не
+    /// видит.
+    fn upstream_lost(&mut self) -> Option<Relayed> {
+        self.upstream_open = false;
+        if self.asked.is_none() {
+            return Some(Relayed::Closed);
+        }
+        if self.spare.is_some() || self.spare_opening.is_some() || self.hedge() {
+            return None;
+        }
+        Some(Relayed::Closed)
+    }
+
+    /// Шлёт копию текущего запроса запасным путём; `false` — нечего слать.
+    fn hedge(&mut self) -> bool {
+        if self.hedged || self.hedging.is_none() {
+            return false;
+        }
+        let Some(bytes) = self
+            .request
+            .as_ref()
+            .and_then(Captured::whole)
+            .map(<[u8]>::to_vec)
+        else {
+            return false;
+        };
+        self.hedged = true;
+        tracing::debug!("tor bridge: no answer yet, request copied to a spare path");
+        let opening = self.connector.connect_spare(self.target);
+        self.spare_opening = Some(Box::pin(async move {
+            let mut stream = opening.await?;
+            stream.write_all(&bytes).await?;
+            Ok(stream)
+        }));
+        true
+    }
+
+    /// Запасной поток открылся (копия в нём) либо не открылся.
+    fn spare_opened(&mut self, opened: io::Result<C::Stream>) -> Option<Relayed> {
+        self.spare_opening = None;
+        match opened {
+            Ok(stream) => {
+                self.spare = Some(tokio::io::split(stream));
+                None
+            }
+            Err(_) if self.upstream_open => None,
+            Err(_) => Some(Relayed::Closed),
+        }
+    }
+
+    /// Байты от сервера запасным путём: он ответил первым — дальше
+    /// соединение идёт им, основной закрывается.
+    async fn spare_said<W: AsyncWrite + Unpin>(
+        &mut self,
+        read: io::Result<usize>,
+        buffer: &[u8],
+        client: &mut W,
+    ) -> Option<Relayed> {
+        let size = match read {
+            Ok(0) | Err(_) => {
+                self.spare = None;
+                return (!self.upstream_open).then_some(Relayed::Closed);
+            }
+            Ok(size) => size,
+        };
+        let (from, to) = self.spare.take()?;
+        self.from_upstream = from;
+        self.to_upstream = to;
+        self.upstream_open = true;
+        let chunk = buffer.get(..size).unwrap_or_default();
+        if let Some(hedging) = self.hedging {
+            hedging.learn(chunk);
+        }
+        tracing::debug!("tor bridge: the spare path answered first");
+        self.connector.spare_won(self.target);
+        self.answered();
+        if client.write_all(chunk).await.is_err() {
+            return Some(Relayed::Closed);
+        }
+        None
+    }
+
+    /// Ответ на запрос пошёл: ждать больше нечего.
+    fn answered(&mut self) {
+        self.asked = None;
+        self.started = None;
+        self.request = None;
+        self.drop_spare();
+    }
+
+    fn drop_spare(&mut self) {
+        self.spare = None;
+        self.spare_opening = None;
     }
 }
 
@@ -627,5 +892,249 @@ mod tests {
         let (_, answer) = request(port, "gasapp.example.org").await;
 
         assert_eq!(answer[3], Reply::HostUnreachable as u8);
+    }
+
+    /// Соединитель с запасным путём: основной и запасной — разные порты.
+    struct Spared {
+        primary: u16,
+        spare: u16,
+        hedging: Hedging,
+        spares: std::sync::atomic::AtomicUsize,
+        won: std::sync::atomic::AtomicBool,
+    }
+
+    impl Connector for Spared {
+        type Stream = TcpStream;
+
+        fn connect(&self, _target: &Target) -> impl Future<Output = io::Result<TcpStream>> + Send {
+            TcpStream::connect((Ipv4Addr::LOCALHOST, self.primary))
+        }
+
+        fn stall_after(&self, _target: &Target) -> Option<Duration> {
+            Some(Duration::from_secs(5))
+        }
+
+        fn hedging(&self, _target: &Target) -> Option<&Hedging> {
+            Some(&self.hedging)
+        }
+
+        fn connect_spare(
+            &self,
+            _target: &Target,
+        ) -> impl Future<Output = io::Result<TcpStream>> + Send {
+            self.spares
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            TcpStream::connect((Ipv4Addr::LOCALHOST, self.spare))
+        }
+
+        fn spare_won(&self, _target: &Target) {
+            self.won.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    const ANSWER: &[u8] = b"HTTP/1.1 200 OK\r\nx-gasapp-once: 1\r\nContent-Length: 2\r\n\r\nok";
+
+    /// Сервер, который отвечает на каждый запрос (на каждый кусок).
+    async fn answering() -> u16 {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .expect("сервер");
+        let port = listener.local_addr().expect("адрес").port();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buffer = [0_u8; 4096];
+                    while let Ok(size) = socket.read(&mut buffer).await {
+                        if size == 0 || socket.write_all(ANSWER).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        port
+    }
+
+    /// Путь, который рвётся, получив запрос.
+    async fn breaking() -> u16 {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .expect("обрыв");
+        let port = listener.local_addr().expect("адрес").port();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buffer = [0_u8; 4096];
+                let _ = socket.read(&mut buffer).await;
+            }
+        });
+        port
+    }
+
+    async fn spared_bridge(primary: u16, spare: u16, floor: Duration) -> (u16, Arc<Spared>) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .expect("мост");
+        let port = listener.local_addr().expect("адрес").port();
+        let connector = Arc::new(Spared {
+            primary,
+            spare,
+            hedging: Hedging::new(floor, floor),
+            spares: std::sync::atomic::AtomicUsize::new(0),
+            won: std::sync::atomic::AtomicBool::new(false),
+        });
+        tokio::spawn(serve(
+            listener,
+            Arc::clone(&connector),
+            Arc::new(Allowlist::new([("gasapp.example.org", 443)])),
+            None,
+        ));
+        (port, connector)
+    }
+
+    /// Ответ целиком (`ANSWER`) — либо `None`, если не пришёл за `within`.
+    async fn answer(socket: &mut TcpStream, within: Duration) -> Option<Vec<u8>> {
+        let mut answer = vec![0_u8; ANSWER.len()];
+        timeout(within, socket.read_exact(&mut answer))
+            .await
+            .ok()?
+            .ok()?;
+        Some(answer)
+    }
+
+    /// ⚡ Основной путь молчит — через срок копия уходит запасным, её
+    /// ответ приходит платформе, и дальше соединение идёт запасным.
+    #[tokio::test]
+    async fn a_slow_path_is_overtaken_by_a_spare() {
+        let (port, connector) = spared_bridge(
+            silent().await,
+            answering().await,
+            Duration::from_millis(150),
+        )
+        .await;
+        let (mut socket, _) = request(port, "gasapp.example.org").await;
+
+        let began = Instant::now();
+        socket
+            .write_all(b"GET /v1/discovery/username/bob HTTP/1.1\r\nHost: x\r\n\r\n")
+            .await
+            .expect("запрос");
+        assert_eq!(
+            answer(&mut socket, Duration::from_secs(3)).await.as_deref(),
+            Some(ANSWER)
+        );
+        assert!(
+            began.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            began.elapsed()
+        );
+        assert!(connector.won.load(std::sync::atomic::Ordering::SeqCst));
+
+        socket
+            .write_all(b"GET /v1/kt/heads HTTP/1.1\r\nHost: x\r\n\r\n")
+            .await
+            .expect("следующий");
+        assert_eq!(
+            answer(&mut socket, Duration::from_millis(100))
+                .await
+                .as_deref(),
+            Some(ANSWER),
+            "следующий запрос — сразу живым путём"
+        );
+        assert_eq!(
+            connector.spares.load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+    }
+
+    /// Отправка конверта копируется, только когда сервер узнаёт повтор.
+    #[tokio::test]
+    async fn a_send_is_copied_only_if_the_server_drops_repeats() {
+        const SEND: &[u8] =
+            b"POST /v1/sealed/messages HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\n{}";
+
+        let (port, connector) = spared_bridge(
+            silent().await,
+            answering().await,
+            Duration::from_millis(100),
+        )
+        .await;
+        let (mut socket, _) = request(port, "gasapp.example.org").await;
+        socket.write_all(SEND).await.expect("отправка");
+        assert!(answer(&mut socket, Duration::from_millis(600))
+            .await
+            .is_none());
+        assert_eq!(
+            connector.spares.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "сервер не сказал, что узнаёт повтор"
+        );
+
+        let (port, connector) = spared_bridge(
+            silent().await,
+            answering().await,
+            Duration::from_millis(100),
+        )
+        .await;
+        connector.hedging.learn(ANSWER);
+        let (mut socket, _) = request(port, "gasapp.example.org").await;
+        socket.write_all(SEND).await.expect("отправка");
+        assert_eq!(
+            answer(&mut socket, Duration::from_secs(3)).await.as_deref(),
+            Some(ANSWER)
+        );
+        assert_eq!(
+            connector.spares.load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+    }
+
+    /// Основной путь оборвался до ответа — копия уходит сразу, не дожидаясь
+    /// срока, и платформа обрыва не видит.
+    #[tokio::test]
+    async fn a_broken_path_hands_the_request_to_a_spare_at_once() {
+        let (port, connector) =
+            spared_bridge(breaking().await, answering().await, Duration::from_secs(4)).await;
+        let (mut socket, _) = request(port, "gasapp.example.org").await;
+
+        socket
+            .write_all(b"GET /v1/messages/abc HTTP/1.1\r\nHost: x\r\n\r\n")
+            .await
+            .expect("запрос");
+        assert_eq!(
+            answer(&mut socket, Duration::from_secs(2)).await.as_deref(),
+            Some(ANSWER),
+            "ответ пришёл запасным путём раньше срока копии"
+        );
+        assert!(connector.won.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    /// Живой путь отвечает быстро — копии нет, а ответ учтён в темпе.
+    #[tokio::test]
+    async fn a_quick_answer_needs_no_copy() {
+        let (port, connector) = spared_bridge(
+            answering().await,
+            silent().await,
+            Duration::from_millis(300),
+        )
+        .await;
+        let (mut socket, _) = request(port, "gasapp.example.org").await;
+
+        socket
+            .write_all(b"GET /v1/kt/heads HTTP/1.1\r\nHost: x\r\n\r\n")
+            .await
+            .expect("запрос");
+        assert_eq!(
+            answer(&mut socket, Duration::from_secs(2)).await.as_deref(),
+            Some(ANSWER)
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(
+            connector.spares.load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+        assert!(
+            connector.hedging.once(),
+            "ответ сказал, что сервер узнаёт повтор"
+        );
     }
 }
