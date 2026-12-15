@@ -36,6 +36,8 @@ import org.gasapp.app.core.SecureClipboard
 import org.gasapp.app.core.SecureWindow
 import org.gasapp.app.core.AttachmentPrep
 import org.gasapp.app.core.SendGuard
+import org.gasapp.app.net.EmbeddedTor
+import org.gasapp.app.net.NetworkProxy
 import org.gasapp.app.net.NotificationHub
 import org.gasapp.app.ui.AttachmentKindMark
 import org.gasapp.app.ui.AttachmentPreview
@@ -679,22 +681,20 @@ class ChatActivity : AppCompatActivity() {
         val local = placeholder(AttachmentKindMark.Voice, null, voice.audio.size.toLong(), voice.durationMillis)
         startUpload(local)
         lifecycleScope.launch {
+            awaitTorForAction()
             val done = withContext(Dispatchers.IO) {
                 runCatching {
-                    Core.messenger().sendAttachment(
-                        peerUsername,
-                        device,
-                        FfiAttachmentFile(
-                            kind = FfiAttachmentKind.VOICE,
-                            bytes = voice.audio,
-                            name = "voice.m4a",
-                            description = null,
-                            durationMillis = voice.durationMillis.toUInt(),
-                            waveform = voice.waveform,
-                        ),
-                        "",
-                        System.currentTimeMillis(),
+                    val file = FfiAttachmentFile(
+                        kind = FfiAttachmentKind.VOICE,
+                        bytes = voice.audio,
+                        name = "voice.m4a",
+                        description = null,
+                        durationMillis = voice.durationMillis.toUInt(),
+                        waveform = voice.waveform,
                     )
+                    withQuickRetry {
+                        Core.messenger().sendAttachment(peerUsername, device, file, "", System.currentTimeMillis())
+                    }
                 }.isSuccess
             }
             uploading.remove(local)
@@ -816,6 +816,7 @@ class ChatActivity : AppCompatActivity() {
         startUpload(local)
 
         lifecycleScope.launch {
+            awaitTorForAction()
             val outcome = withContext(Dispatchers.IO) {
                 runCatching {
                     val raw = readAttachment(uri)
@@ -839,20 +840,17 @@ class ChatActivity : AppCompatActivity() {
                         return@runCatching AttachOutcome.TooLarge
                     }
 
-                    Core.messenger().sendAttachment(
-                        peerUsername,
-                        device,
-                        FfiAttachmentFile(
-                            kind = kind,
-                            bytes = bytes,
-                            name = displayNameOf(uri),
-                            description = null,
-                            durationMillis = null,
-                            waveform = null,
-                        ),
-                        "",
-                        System.currentTimeMillis(),
+                    val file = FfiAttachmentFile(
+                        kind = kind,
+                        bytes = bytes,
+                        name = displayNameOf(uri),
+                        description = null,
+                        durationMillis = null,
+                        waveform = null,
                     )
+                    withQuickRetry {
+                        Core.messenger().sendAttachment(peerUsername, device, file, "", System.currentTimeMillis())
+                    }
 
                     AttachOutcome.Sent
                 }.getOrDefault(AttachOutcome.Failed)
@@ -2224,6 +2222,34 @@ class ChatActivity : AppCompatActivity() {
     }
 
     /**
+     * Tor ещё подключается (вернулись из фона) — дождаться, не дольше
+     * [ACTION_TOR_WAIT_MS], а не упасть сразу: при закрытом маршруте запрос
+     * отвергается без сети, и человек видел «Не удалось» / «Фото не
+     * отправлено», хотя через секунды Tor готов. Как `awaitRoute` на iOS.
+     */
+    private suspend fun awaitTorForAction() {
+        if (NetworkProxy.viaEmbeddedTor) EmbeddedTor.awaitReady(ACTION_TOR_WAIT_MS) { }
+    }
+
+    /**
+     * Отправка вложения с одним тихим повтором — только после быстрого
+     * отказа (до [QUICK_FAILURE_MS]): так отказывает связь, а не сервер,
+     * и запрос до него не дошёл. Медленный отказ не повторяется: запрос
+     * мог дойти, и повтор дал бы собеседнику два фото. Как на iOS.
+     * Фоновый поток.
+     */
+    private fun <T> withQuickRetry(send: () -> T): T {
+        val started = android.os.SystemClock.elapsedRealtime()
+        return try {
+            send()
+        } catch (error: Exception) {
+            if (android.os.SystemClock.elapsedRealtime() - started >= QUICK_FAILURE_MS) throw error
+            Thread.sleep(QUICK_RETRY_PAUSE_MS)
+            send()
+        }
+    }
+
+    /**
      * Выполняет действие над сообщением в фоне и перечитывает переписку.
      *
      * Отказ показывается явно: действие, которое выглядит выполненным,
@@ -2238,7 +2264,20 @@ class ChatActivity : AppCompatActivity() {
             reload()
         }
         lifecycleScope.launch {
-            val done = withContext(Dispatchers.IO) { runCatching { action() }.isSuccess }
+            // Tor ещё подключается (вернулись из фона) — дождаться, а не
+            // упасть сразу: при закрытом маршруте запрос отвергается без
+            // сети, и человек видел «Не удалось», хотя через секунды Tor готов.
+            awaitTorForAction()
+
+            // Правка, удаление и настройка задают состояние: повтор ничего
+            // не удваивает. Через Tor цепочка рвётся и перестраивается за
+            // секунды — до трёх попыток, как на iOS.
+            var done = false
+            for (pause in ACTION_RETRY_PAUSES_MS) {
+                if (pause > 0L) delay(pause)
+                done = withContext(Dispatchers.IO) { runCatching { action() }.isSuccess }
+                if (done) break
+            }
 
             if (!done) {
                 GasAppToast.show(this@ChatActivity, R.string.message_action_failed, GasAppToast.Tone.Error)
@@ -2413,6 +2452,18 @@ class ChatActivity : AppCompatActivity() {
          * ядро уже записало их у себя, сеть ещё идёт.
          */
         private const val LOCAL_ACTION_RELOAD_MS = 150L
+
+        /** Сколько действие ждёт подключения Tor, прежде чем пробовать. */
+        private const val ACTION_TOR_WAIT_MS = 30_000L
+
+        /** Паузы перед попытками действия ([runAction]): сразу, 2 с, 6 с. */
+        private val ACTION_RETRY_PAUSES_MS = longArrayOf(0L, 2_000L, 6_000L)
+
+        /** Отказ быстрее этого — запрос не дошёл до сервера ([withQuickRetry]). */
+        private const val QUICK_FAILURE_MS = 10_000L
+
+        /** Пауза перед тихим повтором вложения. */
+        private const val QUICK_RETRY_PAUSE_MS = 2_000L
 
         /** Быстрые реакции в меню сообщения — как на iOS. */
         private val QUICK_REACTIONS = listOf("👍", "❤️", "😂", "😮", "😢", "🔥")
