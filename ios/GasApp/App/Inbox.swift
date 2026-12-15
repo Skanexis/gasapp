@@ -234,13 +234,17 @@ final class Inbox {
         // неотправленное в путь сейчас, а не к её паузе.
         if waitFailures > 0 { Outbox.shared.kick() }
         waitFailures = 0
+        // Сервер ответил — связь есть, даже если ответ пуст: «Нет связи» от
+        // прошлых сбоев приёма больше не правда. Прежде её снимал только
+        // ответ с конвертами, и с закрытым сокетом (iOS через Tor) полоса
+        // говорила «Нет связи» до следующего обычного приёма — до минуты.
+        NetworkController.shared.requestSucceeded()
+        failuresInRow = 0
+        setLastError(nil)
         if report.envelopes > 0 {
             quickEmpties = 0
-            // Сервер ответил — связь есть; новое — на экран сразу, доделки
-            // приёма и квитанции — следом, в фоне (`afterReceiving`).
-            NetworkController.shared.requestSucceeded()
-            failuresInRow = 0
-            setLastError(nil)
+            // Новое — на экран сразу, доделки приёма и квитанции — следом,
+            // в фоне (`afterReceiving`).
             if report.accepted > 0 {
                 // Отсюда экран переписки считает «пришло → показано».
                 noteArrival()
