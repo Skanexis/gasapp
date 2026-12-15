@@ -130,7 +130,7 @@ pub struct AppState {
     /// Места для одновременных загрузок вложений (см. `limit_uploads`).
     pub upload_slots: Arc<tokio::sync::Semaphore>,
     /// Бюджет памяти одновременных скачиваний вложений и медиа каналов:
-    /// место — мегабайт; блоб целиком занимает [`FULL_DOWNLOAD_PERMITS`],
+    /// место — мегабайт; блоб целиком занимает `FULL_DOWNLOAD_PERMITS`,
     /// часть по `Range` — свои мегабайты.
     pub download_slots: Arc<tokio::sync::Semaphore>,
 
@@ -191,7 +191,7 @@ const FULL_DOWNLOAD_PERMITS: u32 = 101;
 /// Весь бюджет скачиваний: столько блобов целиком одновременно.
 const DOWNLOAD_BUDGET: usize = MAX_CONCURRENT_DOWNLOADS * FULL_DOWNLOAD_PERMITS as usize;
 
-/// Наибольшая часть вложения по `Range` ([`attachment_range`]). Часть
+/// Наибольшая часть вложения по `Range` (`attachment_range`). Часть
 /// занимает в памяти и в бюджете скачиваний только свои мегабайты:
 /// клиент качает большой файл несколькими частями одновременно — через
 /// Tor каждая идёт своей цепочкой, — не забирая у других мест на весь блоб.

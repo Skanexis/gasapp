@@ -200,7 +200,7 @@ pub async fn publish_key(pool: &PgPool, key: Option<&EvidenceKey>) -> Result<(),
 const KEY_GUARD_PERIOD: std::time::Duration = std::time::Duration::from_mins(5);
 
 /// Сверяет открытый ключ улик в базе со своим — каждые
-/// [`KEY_GUARD_PERIOD`], пока работает админ-центр.
+/// `KEY_GUARD_PERIOD`, пока работает админ-центр.
 ///
 /// 🔐 Узлы отдают телефонам ключ из `admin_state`. Подменивший его (узел
 /// под старой общей ролью, кто-то в базе) получал бы улики под свой ключ.

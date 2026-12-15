@@ -8,7 +8,7 @@
 //! конверт. Клиент, попросивший об этом при подключении (заголовок
 //! [`PUSH_HEADER`], приложение с 1.3), получает сами конверты — тот же
 //! шифр, что отдал бы `GET /v1/messages/{device}`; прежний клиент — одно
-//! слово [`NOTIFY`] и забирает очередь запросом.
+//! слово `NOTIFY` и забирает очередь запросом.
 //!
 //! # Почему теперь доставка, а не только уведомление
 //!
@@ -560,11 +560,11 @@ pub async fn broadcast(pool: &sqlx::PgPool, device_id: Uuid) -> Result<(), sqlx:
 /// им разбор, пока обновляются узлы по одному.
 pub const QUIET_CHANNEL: &str = "gasapp_envelope_quiet";
 
-/// [`broadcast`] для служебного конверта: сокеты — да, пуш — нет.
+/// `broadcast` для служебного конверта: сокеты — да, пуш — нет.
 ///
 /// # Errors
 ///
-/// Как у [`broadcast`]: отправку не отменяет.
+/// Как у `broadcast`: отправку не отменяет.
 pub async fn broadcast_quiet(pool: &sqlx::PgPool, device_id: Uuid) -> Result<(), sqlx::Error> {
     sqlx::query("SELECT pg_notify($1, $2)")
         .bind(QUIET_CHANNEL)

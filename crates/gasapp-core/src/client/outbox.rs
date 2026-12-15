@@ -87,7 +87,7 @@ impl<T: Transport> Client<T> {
     ///
     /// # Errors
     ///
-    /// [`GasAppError::InvalidArgument`] — имя не разобрано;
+    /// `GasAppError::InvalidArgument` — имя не разобрано;
     /// [`GasAppError::Storage`] — запись не удалась.
     pub fn queue_message(
         &self,
@@ -299,7 +299,7 @@ impl<T: Transport> Client<T> {
     ///
     /// # Errors
     ///
-    /// [`GasAppError::InvalidArgument`] — имя не разобрано;
+    /// `GasAppError::InvalidArgument` — имя не разобрано;
     /// [`GasAppError::Storage`] — очередь не прочиталась.
     pub fn flush_outbox_peer<R: RngCore + CryptoRng>(
         &self,
@@ -604,7 +604,7 @@ impl<T: Transport> Client<T> {
     ///
     /// # Errors
     ///
-    /// [`GasAppError::InvalidArgument`] — имя не разобрано;
+    /// `GasAppError::InvalidArgument` — имя не разобрано;
     /// [`GasAppError::Storage`] — чтение не удалось.
     pub fn outbox_count_for(&self, peer_username: &str) -> Result<u32> {
         let peer_username = canonical_username(peer_username)?;

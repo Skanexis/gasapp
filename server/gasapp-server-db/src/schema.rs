@@ -95,7 +95,7 @@ pub async fn check(pool: &PgPool, migrator: &Migrator) -> Result<(), SchemaError
     }
 }
 
-/// Раздаёт права ролям ([`ROLE_GRANTS`]) — если роли заведены.
+/// Раздаёт права ролям (`ROLE_GRANTS`) — если роли заведены.
 /// Возвращает, раздал ли. Выполняет владелец схемы.
 ///
 /// # Errors

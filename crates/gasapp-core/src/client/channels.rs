@@ -397,7 +397,7 @@ pub struct AccountRestriction {
     pub blocked: bool,
     /// Конец заморозки, миллисекунды Unix.
     pub until_millis: Option<i64>,
-    /// Причина — код из [`RESTRICTION_REASONS`].
+    /// Причина — код из `RESTRICTION_REASONS`.
     pub reason: Option<String>,
     /// Ограничен владелец бота, а не сам бот.
     pub via_owner: bool,
@@ -435,7 +435,7 @@ impl<T: Transport> Client<T> {
     ///
     /// [`GasAppError::SessionNotFound`] — аккаунт не зарегистрирован;
     /// [`GasAppError::Network`] — сервер недоступен, и сохранённого
-    /// ответа нет либо он старше [`STATUS_TTL_MILLIS`].
+    /// ответа нет либо он старше `STATUS_TTL_MILLIS`.
     pub fn refresh_premium(&self, now: Timestamp) -> Result<bool> {
         Ok(self.account_state(now, STATUS_TTL_MILLIS)?.premium)
     }
@@ -459,7 +459,7 @@ impl<T: Transport> Client<T> {
     ///
     /// [`GasAppError::SessionNotFound`] — аккаунт не зарегистрирован;
     /// [`GasAppError::Network`] — сервер недоступен, и сохранённого
-    /// ответа нет либо он старше [`STATUS_TTL_MILLIS`].
+    /// ответа нет либо он старше `STATUS_TTL_MILLIS`.
     pub fn account_restriction(&self, now: Timestamp) -> Result<Option<AccountRestriction>> {
         Ok(self.account_state(now, STATUS_TTL_MILLIS)?.restriction)
     }

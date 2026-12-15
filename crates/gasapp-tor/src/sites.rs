@@ -280,7 +280,10 @@ mod tests {
         // Окно открыли через минуту, закрыли и открыли снова.
         let later = now + Duration::from_mins(1);
         assert_eq!(sites.token(&key(), later), Some(warm));
-        assert_eq!(sites.token(&key(), later + Duration::from_mins(5)), Some(warm));
+        assert_eq!(
+            sites.token(&key(), later + Duration::from_mins(5)),
+            Some(warm)
+        );
     }
 
     #[test]
@@ -306,8 +309,12 @@ mod tests {
         sites.opened(&key(), epoch, stream, now);
         assert_eq!(sites.step(&key(), now), Step::Wait(SITE_HOT_TTL));
 
-        assert!(sites.take_hot(&key(), now + Duration::from_secs(5)).is_some());
-        assert!(sites.take_hot(&key(), now + Duration::from_secs(5)).is_none());
+        assert!(sites
+            .take_hot(&key(), now + Duration::from_secs(5))
+            .is_some());
+        assert!(sites
+            .take_hot(&key(), now + Duration::from_secs(5))
+            .is_none());
         // Окно получило поток — задача не открывает новый.
         assert_eq!(sites.step(&key(), now + Duration::from_secs(5)), Step::Stop);
     }
@@ -344,7 +351,10 @@ mod tests {
         };
         let (stream, _peer) = pair();
         sites.opened(&key(), epoch, stream, now);
-        assert!(matches!(sites.step(&key(), now + SITE_HOT_TTL), Step::Open(..)));
+        assert!(matches!(
+            sites.step(&key(), now + SITE_HOT_TTL),
+            Step::Open(..)
+        ));
         assert_eq!(sites.step(&key(), now + SITE_HOT_FOR), Step::Stop);
         // Задача завершилась — следующая подсказка запустит новую.
         assert_eq!(sites.arm(now + SITE_HOT_FOR), vec![key()]);

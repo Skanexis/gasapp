@@ -183,7 +183,7 @@ impl DirectFront {
     }
 
     /// Скоро анонимный запрос (человек набирает текст, открыл чат, получил
-    /// сообщение): на [`HOT_FOR`] держать [`HOT`] соединений с TLS открытыми.
+    /// сообщение): на `HOT_FOR` держать `HOT` соединений с TLS открытыми.
     /// Не ждёт.
     pub fn prepare_send(&self) {
         if let Some(until) = Instant::now().checked_add(HOT_FOR) {

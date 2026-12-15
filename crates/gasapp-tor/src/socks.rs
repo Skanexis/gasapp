@@ -991,7 +991,9 @@ mod tests {
             ("G7.API.gasapp.invalid", 7),
             ("g2147483649.api.gasapp.invalid", 2_147_483_649),
         ] {
-            let routed = list.route(&target(host, 80)).unwrap_or_else(|| panic!("{host}"));
+            let routed = list
+                .route(&target(host, 80))
+                .unwrap_or_else(|| panic!("{host}"));
             assert_eq!(
                 (routed.host.as_str(), routed.port, routed.tls, routed.group),
                 (ONION, 443, true, number),

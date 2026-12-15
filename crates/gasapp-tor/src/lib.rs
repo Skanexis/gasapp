@@ -403,7 +403,12 @@ impl EmbeddedTor {
             runtime.spawn(warm_onion(Arc::clone(&client), host, port));
         }
 
-        let warm = spawn_warm_pool(&runtime, &client, destinations.onion_targets(), front.clone());
+        let warm = spawn_warm_pool(
+            &runtime,
+            &client,
+            destinations.onion_targets(),
+            front.clone(),
+        );
 
         runtime.spawn(bridge::serve(
             listener,
@@ -452,7 +457,7 @@ impl EmbeddedTor {
     /// Скоро анонимный запрос — сообщение, квитанция, «печатает»: человек
     /// набирает текст, нажал «Отправить» или получил сообщение.
     ///
-    /// На [`HOT_FOR`] пул держит [`HOT_STREAMS`] потоков к onion-сервису
+    /// На `HOT_FOR` пул держит `HOT_STREAMS` потоков к onion-сервису
     /// уже открытыми, каждый на своей прогретой изоляции. Запрос, который
     /// возьмёт такой поток, начинает сразу с TLS: на круг через Tor меньше
     /// (было три — поток, TLS, запрос; стало два).
@@ -483,7 +488,7 @@ impl EmbeddedTor {
     }
 
     /// Приложение на экране (`true`) или свёрнуто. 🔋 Свёрнутому — малый
-    /// запас прогретых цепочек ([`WARM_BACKGROUND`]) и ни одного открытого
+    /// запас прогретых цепочек (`WARM_BACKGROUND`) и ни одного открытого
     /// потока; вернули — запас добирается сразу. Не ждёт.
     pub fn set_foreground(&self, foreground: bool) {
         self.warm.set_background(!foreground);
@@ -495,7 +500,7 @@ impl EmbeddedTor {
     /// Скоро откроют мини-приложение: на экране чат с его кнопкой либо
     /// открывается само окно. Onion-сайты из сборки (`TorSettings::sites`)
     /// прогреваются **той изоляцией, которой потом пойдут страницы**, и
-    /// [`sites::SITE_HOT_FOR`] к каждому держится поток, открытый заранее.
+    /// `sites::SITE_HOT_FOR` к каждому держится поток, открытый заранее.
     /// Окно открывается на готовой цепочке встречи, а первое соединение
     /// страницы начинается сразу с TLS. Подробнее и 🔐 — в `sites.rs`.
     ///
@@ -1631,7 +1636,10 @@ impl<R: tor_rtcompat::Runtime> Connector for WebArti<R> {
         let token = self.sites.token(&site, now).unwrap_or_else(|| {
             self.isolation.lock().map_or_else(
                 |_| IsolationToken::new(),
-                |mut map| *map.entry(site.0.clone()).or_insert_with(IsolationToken::new),
+                |mut map| {
+                    *map.entry(site.0.clone())
+                        .or_insert_with(IsolationToken::new)
+                },
             )
         });
         let (host, port) = site;

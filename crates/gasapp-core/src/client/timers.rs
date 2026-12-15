@@ -41,7 +41,7 @@ impl<T: Transport> Client<T> {
     }
 
     /// Меняет общий таймер. Собеседники чатов без своей настройки узнают о
-    /// нём с ближайшим сообщением ([`Client::announce_default_timer`]).
+    /// нём с ближайшим сообщением (`Client::announce_default_timer`).
     ///
     /// # Errors
     ///
