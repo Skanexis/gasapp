@@ -226,7 +226,7 @@ async fn handle<C: Connector>(
         return;
     };
 
-    let Ok(Ok(upstream)) = timeout(CONNECT_TIMEOUT, connector.connect(&target)).await else {
+    let Ok(Ok(upstream)) = timeout(CONNECT_TIMEOUT, open_upstream(connector, &target)).await else {
         let _ = socks::reply(&mut socket, Reply::HostUnreachable).await;
 
         return;
@@ -246,6 +246,51 @@ async fn handle<C: Connector>(
         let mut upstream = upstream;
         let _ = tokio::io::copy_bidirectional(&mut socket, &mut upstream).await;
     }
+}
+
+/// Открывает поток до назначения. ⚡ Открытие медлит дольше обычного
+/// (вдвое против срока копии запроса, [`Hedging::after`]) либо сразу
+/// отказало — параллельно открывается запасной путь
+/// ([`Connector::connect_spare`]), и берётся первый открывшийся.
+///
+/// Гонять открытие безопасно всегда: данных ещё не ушло ни одним путём.
+/// Через Tor поток по мёртвой цепочке (скачок сотовой сети) открывался
+/// до отказа Arti — около 10 с, и запрос платформы всё это время стоял.
+async fn open_upstream<C: Connector>(connector: &C, target: &Target) -> io::Result<C::Stream> {
+    let Some(hedging) = connector.hedging(target) else {
+        return connector.connect(target).await;
+    };
+    let primary = connector.connect(target);
+    tokio::pin!(primary);
+    let failed = tokio::select! {
+        opened = &mut primary => match opened {
+            Ok(stream) => return Ok(stream),
+            Err(error) => Some(error),
+        },
+        () = tokio::time::sleep(hedging.after().saturating_mul(2)) => None,
+    };
+
+    tracing::debug!("tor bridge: slow or failed connect, opening a spare path");
+    let spare = connector.connect_spare(target);
+    tokio::pin!(spare);
+    let opened = if failed.is_some() {
+        spare.await
+    } else {
+        tokio::select! {
+            opened = &mut primary => match opened {
+                Ok(stream) => return Ok(stream),
+                Err(_) => spare.await,
+            },
+            opened = &mut spare => match opened {
+                Ok(stream) => Ok(stream),
+                Err(_) => return primary.await,
+            },
+        }
+    };
+    if opened.is_ok() {
+        connector.spare_won(target);
+    }
+    opened
 }
 
 /// Чем кончилась пересылка с наблюдением.
@@ -898,6 +943,10 @@ mod tests {
     struct Spared {
         primary: u16,
         spare: u16,
+        /// Основной путь открывается столько…
+        connect_delay: Duration,
+        /// …и отказывает.
+        connect_fails: bool,
         hedging: Hedging,
         spares: std::sync::atomic::AtomicUsize,
         won: std::sync::atomic::AtomicBool,
@@ -907,7 +956,14 @@ mod tests {
         type Stream = TcpStream;
 
         fn connect(&self, _target: &Target) -> impl Future<Output = io::Result<TcpStream>> + Send {
-            TcpStream::connect((Ipv4Addr::LOCALHOST, self.primary))
+            let (port, delay, fails) = (self.primary, self.connect_delay, self.connect_fails);
+            async move {
+                tokio::time::sleep(delay).await;
+                if fails {
+                    return Err(io::Error::other("путь мёртв"));
+                }
+                TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await
+            }
         }
 
         fn stall_after(&self, _target: &Target) -> Option<Duration> {
@@ -970,18 +1026,28 @@ mod tests {
         port
     }
 
+    fn spared(primary: u16, spare: u16, floor: Duration) -> Spared {
+        Spared {
+            primary,
+            spare,
+            connect_delay: Duration::ZERO,
+            connect_fails: false,
+            hedging: Hedging::new(floor, floor),
+            spares: std::sync::atomic::AtomicUsize::new(0),
+            won: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
     async fn spared_bridge(primary: u16, spare: u16, floor: Duration) -> (u16, Arc<Spared>) {
+        serve_spared(spared(primary, spare, floor)).await
+    }
+
+    async fn serve_spared(connector: Spared) -> (u16, Arc<Spared>) {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
             .expect("мост");
         let port = listener.local_addr().expect("адрес").port();
-        let connector = Arc::new(Spared {
-            primary,
-            spare,
-            hedging: Hedging::new(floor, floor),
-            spares: std::sync::atomic::AtomicUsize::new(0),
-            won: std::sync::atomic::AtomicBool::new(false),
-        });
+        let connector = Arc::new(connector);
         tokio::spawn(serve(
             listener,
             Arc::clone(&connector),
@@ -1135,6 +1201,60 @@ mod tests {
         assert!(
             connector.hedging.once(),
             "ответ сказал, что сервер узнаёт повтор"
+        );
+    }
+
+    /// ⚡ Основной путь открывается дольше обычного — параллельно
+    /// открывается запасной, и соединение идёт им.
+    #[tokio::test]
+    async fn a_slow_connect_is_overtaken_by_a_spare() {
+        let mut connector = spared(
+            answering().await,
+            answering().await,
+            Duration::from_millis(100),
+        );
+        connector.connect_delay = Duration::from_secs(30);
+        let (port, connector) = serve_spared(connector).await;
+
+        let began = Instant::now();
+        let (mut socket, reply) = request(port, "gasapp.example.org").await;
+        assert_eq!(reply[1], 0, "соединение открыто");
+        assert!(
+            began.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            began.elapsed()
+        );
+        assert!(connector.won.load(std::sync::atomic::Ordering::SeqCst));
+
+        socket
+            .write_all(b"GET /v1/kt/heads HTTP/1.1\r\nHost: x\r\n\r\n")
+            .await
+            .expect("запрос");
+        assert_eq!(
+            answer(&mut socket, Duration::from_secs(2)).await.as_deref(),
+            Some(ANSWER)
+        );
+    }
+
+    /// Основной путь сразу отказал — запасной открывается тут же, и
+    /// платформа отказа не видит.
+    #[tokio::test]
+    async fn a_failed_connect_falls_over_to_a_spare() {
+        let mut connector = spared(answering().await, answering().await, Duration::from_secs(5));
+        connector.connect_fails = true;
+        let (port, connector) = serve_spared(connector).await;
+
+        let began = Instant::now();
+        let (_socket, reply) = request(port, "gasapp.example.org").await;
+        assert_eq!(reply[1], 0, "соединение открыто запасным путём");
+        assert!(
+            began.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            began.elapsed()
+        );
+        assert_eq!(
+            connector.spares.load(std::sync::atomic::Ordering::SeqCst),
+            1
         );
     }
 }

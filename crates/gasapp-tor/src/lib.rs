@@ -429,23 +429,13 @@ impl EmbeddedTor {
 
         runtime.spawn(bridge::serve(
             listener,
-            Arc::new(Arti {
-                client: Arc::clone(&client),
-                isolated: false,
-                front: front.clone(),
-                paths: Arc::clone(&paths),
-            }),
+            Arti::new(&client, false, front.clone(), &paths),
             Arc::clone(&destinations),
             Some(Arc::clone(&credentials)),
         ));
         runtime.spawn(bridge::serve(
             isolated_listener,
-            Arc::new(Arti {
-                client: Arc::clone(&client),
-                isolated: true,
-                front: front.clone(),
-                paths: Arc::clone(&paths),
-            }),
+            Arti::new(&client, true, front.clone(), &paths),
             destinations,
             Some(credentials),
         ));
@@ -923,6 +913,30 @@ struct Arti<R: tor_rtcompat::Runtime> {
     front: Option<front::TlsFront>,
     /// Цепочки групп, общая цепочка, запас — общие у обоих портов.
     paths: Arc<Paths>,
+    /// Изоляции запасных путей, открытых последними (`hedge`).
+    spares: Spares,
+}
+
+/// Изоляция запасного пути, открытого последним, — по группе (у порта без
+/// изоляции — одна, `0`). Ответил запасной путь первым — его цепочка
+/// доказано жива, и группа (или общая цепочка) переходит на неё, а не на
+/// новую, которую ещё строить.
+///
+/// 🔐 По группе, а не одна на всех: иначе разговор мог бы перейти на
+/// цепочку, открытую для другого, — два собеседника на одной цепочке.
+#[derive(Default)]
+struct Spares(Mutex<HashMap<u32, IsolationToken>>);
+
+impl Spares {
+    fn note(&self, key: u32, token: IsolationToken) {
+        if let Ok(mut spares) = self.0.lock() {
+            spares.insert(key, token);
+        }
+    }
+
+    fn take(&self, key: u32) -> Option<IsolationToken> {
+        self.0.lock().ok()?.remove(&key)
+    }
 }
 
 /// Пути через Tor, которые смена сети и зависший поток выбрасывают
@@ -978,6 +992,13 @@ impl Epoch {
     fn rotate(&self) {
         if let Ok(mut token) = self.0.lock() {
             *token = None;
+        }
+    }
+
+    /// Дальше — эта цепочка (запасной путь ответил первым).
+    fn adopt(&self, token: IsolationToken) {
+        if let Ok(mut current) = self.0.lock() {
+            *current = Some(token);
         }
     }
 }
@@ -1636,6 +1657,34 @@ fn jitter_millis(base: u64, spread: u64) -> Duration {
     Duration::from_millis(base.saturating_add(random))
 }
 
+impl<R: tor_rtcompat::Runtime> Arti<R> {
+    /// Соединитель порта: `isolated` — анонимный порт (группы и запас).
+    fn new(
+        client: &Arc<TorClient<R>>,
+        isolated: bool,
+        front: Option<front::TlsFront>,
+        paths: &Arc<Paths>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            client: Arc::clone(client),
+            isolated,
+            front,
+            paths: Arc::clone(paths),
+            spares: Spares::default(),
+        })
+    }
+
+    /// Чей запасной путь ([`Spares`]): группа разговора; у порта без
+    /// изоляции — общая цепочка, `0`.
+    const fn spare_key(&self, group: u32) -> u32 {
+        if self.isolated {
+            group
+        } else {
+            0
+        }
+    }
+}
+
 impl<R: tor_rtcompat::Runtime> Connector for Arti<R> {
     type Stream = Upstream;
 
@@ -1715,6 +1764,7 @@ impl<R: tor_rtcompat::Runtime> Connector for Arti<R> {
         let client = Arc::clone(&self.client);
         let tls = target.tls;
         let front = self.front.clone();
+        let group = target.group;
         let target = (target.host.clone(), target.port);
         let mut prefs = arti_prefs(&target.0);
         let mut hot = None;
@@ -1727,17 +1777,23 @@ impl<R: tor_rtcompat::Runtime> Connector for Arti<R> {
             None => IsolationToken::new(),
         };
         prefs.set_isolation(token);
+        self.spares.note(self.spare_key(group), token);
         arti_open(client, target, prefs, hot, tls, front, None)
     }
 
-    /// Копия ответила первой — цепочка, которой шёл запрос, медленная или
-    /// мёртвая: новые соединения разговора (или подписанные) идут другой.
-    /// Остальное не трогается: это не смена сети.
+    /// Запасной путь ответил (или открылся) первым — цепочка, которой шёл
+    /// запрос, медленная или мёртвая. Новые соединения разговора (или
+    /// подписанные) идут цепочкой запасного пути — она доказано жива;
+    /// неизвестна — новой. Остальное не трогается: это не смена сети.
     fn spare_won(&self, target: &Target) {
-        if !self.isolated {
-            self.paths.shared.rotate();
-        } else if target.group != 0 {
-            self.paths.groups.forget(target.group);
+        let spare = self.spares.take(self.spare_key(target.group));
+        match (self.isolated, spare) {
+            (false, Some(token)) => self.paths.shared.adopt(token),
+            (false, None) => self.paths.shared.rotate(),
+            // Без группы у каждого соединения и так своя цепочка.
+            (true, _) if target.group == 0 => {}
+            (true, Some(token)) => self.paths.groups.remember(target.group, token),
+            (true, None) => self.paths.groups.forget(target.group),
         }
     }
 }
