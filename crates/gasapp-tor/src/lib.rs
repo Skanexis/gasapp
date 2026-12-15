@@ -331,12 +331,7 @@ impl EmbeddedTor {
         // Повторная установка (второй запуск в процессе) — не ошибка.
         let _ = rustls::crypto::ring::default_provider().install_default();
 
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .thread_name("gasapp-tor")
-            .enable_all()
-            .build()
-            .map_err(|_| TorError::Runtime)?;
+        let runtime = tor_runtime()?;
 
         // Мосты WebTunnel обслуживает свой клиент в этом же процессе
         // (`webtunnel`): Arti видит его как запущенный PT.
@@ -625,6 +620,16 @@ impl EmbeddedTor {
     pub fn status(&self) -> TorStatus {
         *self.status.borrow()
     }
+}
+
+/// Рантайм встроенного Tor: два рабочих потока — мост, Arti и прогрев.
+fn tor_runtime() -> Result<tokio::runtime::Runtime, TorError> {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("gasapp-tor")
+        .enable_all()
+        .build()
+        .map_err(|_| TorError::Runtime)
 }
 
 /// Слушатель своего PT на 127.0.0.1 — только если есть его мосты.

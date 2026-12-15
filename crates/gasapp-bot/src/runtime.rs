@@ -111,6 +111,7 @@ impl<T: Transport> Runtime<T> {
     /// конверта на стороне узла (`fetch_incoming_waiting`) и будит
     /// основной круг. Состояние движка такой поток не трогает — разбор
     /// и выдача событий остаются в основном потоке, по одному.
+    #[must_use]
     pub fn shared_client(&self) -> std::sync::Arc<Client<T>> {
         std::sync::Arc::clone(&self.client)
     }
