@@ -2148,6 +2148,10 @@ class ChatActivity : AppCompatActivity() {
      * ему откажут, значит предлагать то, чего он сделать не может.
      */
     private fun showMessageActions(message: MessageItem) {
+        // ⚡ Меню открыто — скорее всего, будет реакция, закреп, правка или
+        // удаление: discovery заранее, и действие пойдёт через Tor одним
+        // кругом, а не двумя (не чаще раза в 12 с, как при наборе).
+        prefetchDiscovery()
         // Реакции теперь хранятся и показываются у обоих (ядро, 2026-11).
         val sheet = GasAppSheet.on(this, R.string.message_actions)
         val sent = !message.messageId.startsWith(MessageAdapter.LOCAL_ID_PREFIX) &&
