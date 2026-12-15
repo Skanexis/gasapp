@@ -26,7 +26,13 @@ object AppVisibility : Application.ActivityLifecycleCallbacks {
     private const val AWAY_MS = 5_000L
 
     private val main = Handler(Looper.getMainLooper())
+
+    @Volatile
     private var visible = 0
+
+    /** Приложение на экране — хоть одно окно видно. */
+    val onScreen: Boolean
+        get() = visible > 0
     private var background = false
 
     /** Когда свернули — чтобы назвать, сколько приложение было свёрнуто. */

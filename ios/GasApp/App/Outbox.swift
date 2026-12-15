@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import Foundation
+import UIKit
 
 /// Очередь отправки — доставщик (ядро: `queueMessage`, `flushOutbox`).
 ///
@@ -44,6 +45,12 @@ final class Outbox {
     private var followUps = 0
     /// Потолок паузы между повторами.
     private static let maxRetrySeconds: Double = 60
+    /// ⚡ Потолок, пока приложение на экране: на мобильной сети обрывы
+    /// короткие (сменилась вышка, сигнал пропал на секунды), и пауза в
+    /// полминуты-минуту после них — «отправка висит». Так же у Telegram
+    /// (переподключение — не реже раза в 5 с). В фоне — прежняя минута:
+    /// радио не будится зря.
+    private static let onScreenMaxRetrySeconds: Double = 5
     /// Пауза до следующего повтора; растёт, пока очередь не уходит.
     private var retryDelay: Double = Outbox.retrySeconds
 
@@ -111,8 +118,10 @@ final class Outbox {
             followUps += 1
             wait = Self.followUpSeconds
         } else {
-            wait = retryDelay
-            retryDelay = min(Self.maxRetrySeconds, retryDelay * 2)
+            let onScreen = UIApplication.shared.applicationState == .active
+            let cap = onScreen ? Self.onScreenMaxRetrySeconds : Self.maxRetrySeconds
+            wait = min(cap, retryDelay)
+            retryDelay = min(cap, retryDelay * 2)
         }
         retry = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))

@@ -46,6 +46,14 @@ object Outbox {
     /** Потолок паузы между повторами без сети. */
     private const val MAX_RETRY_MILLIS = 60_000L
 
+    /**
+     * ⚡ Потолок, пока приложение на экране: на мобильной сети обрывы
+     * короткие (сменилась вышка, сигнал пропал на секунды), и пауза в
+     * полминуты-минуту после них — «отправка висит». Так же у Telegram
+     * (переподключение — не реже раза в 5 с). В фоне — прежняя минута.
+     */
+    private const val ON_SCREEN_MAX_RETRY_MILLIS = 5_000L
+
     private val _revision = MutableStateFlow(0)
 
     /** Растёт, когда очередь что-то доставила или пометила «не отправлено». */
@@ -131,7 +139,8 @@ object Outbox {
                 followUps++
                 FOLLOW_UP_MILLIS
             } else {
-                retryDelay.also { retryDelay = (it * 2).coerceAtMost(MAX_RETRY_MILLIS) }
+                val cap = if (org.gasapp.app.net.AppVisibility.onScreen) ON_SCREEN_MAX_RETRY_MILLIS else MAX_RETRY_MILLIS
+                retryDelay.coerceAtMost(cap).also { retryDelay = (it * 2).coerceAtMost(cap) }
             }
             retry = AppScope.launch {
                 delay(wait)
