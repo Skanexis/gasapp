@@ -366,7 +366,11 @@ fn digest_health(out: &mut String, all: &[Stage<'_>], hours: i32) {
         .iter()
         .filter(|stage| stage.stage.starts_with("app died"))
         .fold(0_i64, |sum, stage| sum.saturating_add(stage.samples));
-    let _ = writeln!(out, "\n  APP HEALTH · {deaths} run{} killed by the system", plural(deaths));
+    let _ = writeln!(
+        out,
+        "\n  APP HEALTH · {deaths} run{} killed by the system",
+        plural(deaths)
+    );
     let _ = writeln!(
         out,
         "  {:>7}{:>7}{:>9}{:>9}{:>9}  {:<8}{:<7}event",
@@ -409,6 +413,19 @@ fn digest_speed(out: &mut String, data: &Diagnostics) {
             "  no measurements in this window; apps send a summary every 10 minutes and when backgrounded\n",
         );
         return;
+    }
+
+    // Поломки — первыми: их видно по замерам самим (`crate::problems`).
+    let problems = crate::problems::find(&data.stages);
+    if !problems.is_empty() {
+        out.push_str("\n  PROBLEMS\n");
+        for problem in &problems {
+            let _ = writeln!(
+                out,
+                "  !  {} ({} {})\n     {}",
+                problem.title, problem.platform, problem.route, problem.detail
+            );
+        }
     }
 
     digest_health(out, &all, data.speed.hours);
@@ -664,6 +681,15 @@ pub fn json(data: &Diagnostics) -> String {
             "bucket_bounds_ms": BUCKETS_MS,
             "buckets_note": "one count per bound, last count is everything slower than the last bound",
             "versions_seen": data.versions,
+            "problems": crate::problems::find(&data.stages)
+                .iter()
+                .map(|problem| serde_json::json!({
+                    "platform": problem.platform,
+                    "route": problem.route,
+                    "title": problem.title,
+                    "detail": problem.detail,
+                }))
+                .collect::<Vec<_>>(),
             "stages": stage_rows,
         },
         "moderation": {

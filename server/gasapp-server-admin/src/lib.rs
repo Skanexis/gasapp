@@ -36,6 +36,7 @@ pub mod export;
 mod icons;
 pub mod insights;
 pub mod moderation;
+pub mod problems;
 pub mod push;
 pub mod queries;
 pub mod speed;

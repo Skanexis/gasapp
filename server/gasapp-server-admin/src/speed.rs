@@ -146,6 +146,35 @@ fn health(rows: &[StageSummary]) -> String {
     html
 }
 
+/// Карточка «Problems» — поломки, найденные по замерам сами
+/// ([`crate::problems`]), первой на странице. Нет поломок — нет карточки.
+fn problems(rows: &[StageSummary]) -> String {
+    let found = crate::problems::find(rows);
+    if found.is_empty() {
+        return String::new();
+    }
+    let mut html = String::from(
+        "<div class=\"card mb-4 border-danger\"><div class=\"card-header\">\
+         <h3 class=\"card-title text-danger\">Problems</h3>\
+         <span class=\"ms-auto text-secondary small\">found in the measurements of all users</span></div>\
+         <div class=\"list-group list-group-flush\">",
+    );
+    for problem in found {
+        let _ = write!(
+            html,
+            "<div class=\"list-group-item\"><div><strong>{}</strong> \
+             <span class=\"text-secondary\">· {} · {}</span></div>\
+             <div class=\"text-secondary small\">{}</div></div>",
+            escape(&problem.title),
+            escape(&problem.platform),
+            escape(&problem.route),
+            escape(&problem.detail),
+        );
+    }
+    html.push_str("</div></div>");
+    html
+}
+
 /// Страница целиком.
 #[must_use]
 // Полосы фильтров, кнопки и таблицы: одна разметка.
@@ -217,6 +246,7 @@ pub fn html(rows: &[StageSummary], versions: &[String], filter: &Filter) -> Stri
         return html;
     }
 
+    html.push_str(&problems(rows));
     html.push_str(&health(rows));
 
     for (route, title) in [("tor", "Tor"), ("direct", "Direct"), ("proxy", "Own proxy")] {
@@ -340,9 +370,12 @@ mod tests {
         assert!(died < memory, "смерти — выше");
         let routes = html.find(">Tor<").expect("маршрут");
         assert!(died < routes, "карточка здоровья — выше таблиц маршрутов");
+        // Смерть — и в карточке поломок, первой на странице.
+        let problems = html.find(">Problems<").expect("поломки");
+        assert!(problems < html.find(">App health<").expect("здоровье"));
         // В таблице маршрута остались только этапы: место смерти
-        // встречается один раз, в карточке здоровья.
-        assert_eq!(html.matches("messenger.rs:7").count(), 1);
+        // встречается в карточке поломок и в карточке здоровья — и всё.
+        assert_eq!(html.matches("messenger.rs:7").count(), 2);
     }
 
     #[test]

@@ -1,0 +1,279 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! Поломки, которые видны по замерам сами — словами, над таблицами
+//! страницы «Speed» и в выгрузке диагностики.
+//!
+//! 🔴 Зачем: 2026-12-15 запросы разговора на iOS отвергал сам телефон
+//! (ATS не пускал поддомены моста Tor) — отказ за 0 мс и ни одного
+//! удачного, — а сокет уведомлений через Tor не открылся ни разу. Всё это
+//! было в выгрузке, но найти можно было, только читая её строка за
+//! строкой. Здесь те же признаки проверяются сами, на всех пользователях
+//! сразу: никого не нужно просить прислать файл.
+
+use gasapp_server_db::perf::StageSummary;
+
+/// Сколько отказов нужно, чтобы назвать запрос сломанным, а не случайным.
+const MIN_FAILURES: i64 = 3;
+/// «До сети»: 90% отказов быстрее этого, мс. Круг даже напрямую — десятки
+/// миллисекунд, через Tor — сотни: быстрее отказывает только сам телефон.
+const BEFORE_NETWORK_MS: u32 = 100;
+/// Сколько приёмов на маршруте без единого открытого сокета — «сокет не
+/// открывается», а не «ещё не успел».
+const MIN_RECEIVES: i64 = 5;
+/// Отправка ждёт долго: 90-й перцентиль от «отправить» до «принято».
+const SLOW_SEND_MS: u32 = 3_000;
+/// Сколько отправок нужно, чтобы судить об их скорости.
+const MIN_SENDS: i64 = 5;
+
+/// Вид поломки.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// Запрос отвергается до сети.
+    BeforeNetwork,
+    /// Сокет уведомлений не открывается.
+    NoSocket,
+    /// Отправка ждёт долго.
+    SlowSend,
+    /// Система снимает приложение.
+    Killed,
+}
+
+/// Одна поломка: что, где и чем подтверждено.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Problem {
+    /// Вид.
+    pub kind: Kind,
+    /// `ios`, `android`.
+    pub platform: String,
+    /// `tor`, `direct`, `proxy`.
+    pub route: String,
+    /// Что сломано — одной строкой.
+    pub title: String,
+    /// Чем подтверждено и что это обычно значит.
+    pub detail: String,
+}
+
+/// Поломки по сводке этапов (версии вместе либо одна версия).
+#[must_use]
+pub fn find(rows: &[StageSummary]) -> Vec<Problem> {
+    let mut found = before_network(rows);
+    found.extend(no_socket(rows));
+    found.extend(slow_sends(rows));
+    found.extend(deaths(rows));
+    found
+}
+
+/// Сколько замеров у этапа на этой платформе и маршруте.
+fn samples(rows: &[StageSummary], platform: &str, route: &str, stage: &str) -> i64 {
+    rows.iter()
+        .filter(|row| row.platform == platform && row.route == route && row.stage == stage)
+        .map(|row| row.samples)
+        .sum()
+}
+
+/// Отказ до сети: быстрые отказы, а удачных меньше, чем отказов.
+fn before_network(rows: &[StageSummary]) -> Vec<Problem> {
+    let mut found = Vec::new();
+    for row in rows {
+        let Some(request) = row.stage.strip_suffix(" (failed)") else {
+            continue;
+        };
+        let Some(call) = request.strip_prefix("net ") else {
+            continue;
+        };
+        if row.samples < MIN_FAILURES || row.percentile(90) > BEFORE_NETWORK_MS {
+            continue;
+        }
+        let succeeded = samples(rows, &row.platform, &row.route, request);
+        if succeeded >= row.samples {
+            continue;
+        }
+        found.push(Problem {
+            kind: Kind::BeforeNetwork,
+            platform: row.platform.clone(),
+            route: row.route.clone(),
+            title: format!("{call} fails before reaching the network"),
+            detail: format!(
+                "{} of {} calls failed in under {BEFORE_NETWORK_MS} ms ({succeeded} succeeded). \
+                 A failure this fast never left the phone: the platform refused the request \
+                 itself (security policy, closed route) — not the server and not Tor.",
+                row.samples,
+                row.samples.saturating_add(succeeded),
+            ),
+        });
+    }
+    found
+}
+
+/// Сокет уведомлений не открывается: приём идёт, а открытий нет.
+fn no_socket(rows: &[StageSummary]) -> Vec<Problem> {
+    let mut pairs: Vec<(&str, &str)> = rows
+        .iter()
+        .map(|row| (row.platform.as_str(), row.route.as_str()))
+        .collect();
+    pairs.sort_unstable();
+    pairs.dedup();
+    let mut found = Vec::new();
+    for (platform, route) in pairs {
+        let receives = samples(rows, platform, route, "receive fetch").saturating_add(samples(
+            rows,
+            platform,
+            route,
+            "receive wait",
+        ));
+        if receives < MIN_RECEIVES || samples(rows, platform, route, "app socket opened (ms)") > 0 {
+            continue;
+        }
+        let reason = rows
+            .iter()
+            .filter(|row| {
+                row.platform == platform
+                    && row.route == route
+                    && row.stage.starts_with("app socket failed ")
+            })
+            .max_by_key(|row| row.samples)
+            .map_or_else(
+                || {
+                    "no refusal reason reported (app builds before 2026-12-15 do not send it)"
+                        .to_owned()
+                },
+                |row| {
+                    format!(
+                        "most common refusal: {} (×{})",
+                        row.stage.trim_start_matches("app socket failed "),
+                        row.samples
+                    )
+                },
+            );
+        found.push(Problem {
+            kind: Kind::NoSocket,
+            platform: platform.to_owned(),
+            route: route.to_owned(),
+            title: "notification socket never opens".to_owned(),
+            detail: format!(
+                "{receives} receives and not one socket opened; {reason}. Without the socket new \
+                 messages wait for the next poll or a long poll (receive wait)."
+            ),
+        });
+    }
+    found
+}
+
+/// Отправка ждёт долго: от «отправить» до «принято».
+fn slow_sends(rows: &[StageSummary]) -> Vec<Problem> {
+    rows.iter()
+        .filter(|row| row.stage == "send queued → sent" && row.samples >= MIN_SENDS)
+        .filter_map(|row| {
+            let p90 = row.percentile(90);
+            (p90 >= SLOW_SEND_MS).then(|| Problem {
+                kind: Kind::SlowSend,
+                platform: row.platform.clone(),
+                route: row.route.clone(),
+                title: "messages take long to send".to_owned(),
+                detail: format!(
+                    "from tapping Send to the server accepting it: p90 ≤ {p90} ms over {} messages.",
+                    row.samples
+                ),
+            })
+        })
+        .collect()
+}
+
+/// Система снимает приложение (`app died at …`).
+fn deaths(rows: &[StageSummary]) -> Vec<Problem> {
+    rows.iter()
+        .filter(|row| row.stage.starts_with("app died at "))
+        .map(|row| Problem {
+            kind: Kind::Killed,
+            platform: row.platform.clone(),
+            route: row.route.clone(),
+            title: format!(
+                "app killed {} time{}",
+                row.samples,
+                if row.samples == 1 { "" } else { "s" }
+            ),
+            detail: format!(
+                "last held: {} — the run lived {} ms (median).",
+                row.stage.trim_start_matches("app died at "),
+                row.percentile(50)
+            ),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(platform: &str, route: &str, stage: &str, samples: i64, bucket: usize) -> StageSummary {
+        let mut buckets = vec![0_i64; gasapp_server_db::perf::BUCKET_COUNT];
+        buckets[bucket] = samples;
+        StageSummary {
+            platform: platform.to_owned(),
+            route: route.to_owned(),
+            stage: stage.to_owned(),
+            samples,
+            total_ms: 0,
+            max_ms: 60_000,
+            buckets,
+        }
+    }
+
+    /// Ровно то, что было 2026-12-15: отказы за 0 мс без удачных — это
+    /// поломка в телефоне; отказы за секунды при удачных — сеть, не она.
+    #[test]
+    fn instant_failures_without_successes_are_named() {
+        let rows = [
+            row("ios", "tor", "net POST /v1/sealed/messages (failed)", 9, 0),
+            row("ios", "tor", "net GET /v1/messages/* (failed)", 4, 8),
+            row("ios", "tor", "net GET /v1/messages/*", 40, 3),
+            row(
+                "ios",
+                "tor",
+                "net GET /v1/discovery/username/* (failed)",
+                5,
+                0,
+            ),
+            row("ios", "tor", "net GET /v1/discovery/username/*", 30, 2),
+        ];
+        let found = find(&rows);
+        let titles: Vec<&str> = found.iter().map(|p| p.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            ["POST /v1/sealed/messages fails before reaching the network"],
+            "медленный отказ и отказ при многих удачных — не поломка"
+        );
+        assert!(found[0].detail.contains("9 of 9 calls"));
+    }
+
+    /// Приём есть, открытий сокета нет — названо, с самой частой причиной.
+    #[test]
+    fn a_socket_that_never_opens_is_named_with_its_reason() {
+        let rows = [
+            row("ios", "tor", "receive fetch", 27, 3),
+            row("ios", "tor", "app socket failed url -1003", 12, 0),
+            row("ios", "tor", "app socket failed url -1001", 2, 9),
+            row("android", "tor", "receive fetch", 30, 3),
+            row("android", "tor", "app socket opened (ms)", 4, 5),
+        ];
+        let found = find(&rows);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].kind, Kind::NoSocket);
+        assert_eq!(found[0].platform, "ios");
+        assert!(
+            found[0].detail.contains("url -1003 (×12)"),
+            "{}",
+            found[0].detail
+        );
+    }
+
+    #[test]
+    fn slow_sends_and_deaths_are_named() {
+        let rows = [
+            row("ios", "tor", "send queued → sent", 10, 9),
+            row("ios", "tor", "app died at messenger.rs:7 (plain)", 2, 12),
+        ];
+        let kinds: Vec<Kind> = find(&rows).iter().map(|p| p.kind).collect();
+        assert_eq!(kinds, [Kind::SlowSend, Kind::Killed]);
+    }
+}
