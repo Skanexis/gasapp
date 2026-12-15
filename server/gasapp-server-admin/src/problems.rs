@@ -29,6 +29,12 @@ const MIN_SENDS: i64 = 5;
 const SLOW_TOR_MS: u32 = 15_000;
 /// Сколько подключений нужно, чтобы судить о них.
 const MIN_TOR_STARTS: i64 = 3;
+/// Новое при входе ждёт долго: медиана от возврата на экран (PIN, снова
+/// на экране) до забранной очереди, мс. Всё это время список чатов —
+/// прежний: «захожу — и долго не обновляется».
+const SLOW_CATCH_UP_MS: u32 = 5_000;
+/// Сколько возвратов нужно, чтобы судить о них.
+const MIN_CATCH_UPS: i64 = 5;
 
 /// Вид поломки.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +47,8 @@ pub enum Kind {
     SlowSend,
     /// Tor подключается долго.
     SlowTor,
+    /// Новое при входе в приложение появляется долго.
+    SlowCatchUp,
     /// Система снимает приложение.
     Killed,
 }
@@ -67,6 +75,7 @@ pub fn find(rows: &[StageSummary]) -> Vec<Problem> {
     found.extend(no_socket(rows));
     found.extend(slow_sends(rows));
     found.extend(slow_tor(rows));
+    found.extend(slow_catch_up(rows));
     found.extend(deaths(rows));
     found
 }
@@ -213,6 +222,29 @@ fn slow_tor(rows: &[StageSummary]) -> Vec<Problem> {
         .collect()
 }
 
+/// Новое при входе появляется долго (`app caught up after`, приложения с
+/// 2026-12-15).
+fn slow_catch_up(rows: &[StageSummary]) -> Vec<Problem> {
+    rows.iter()
+        .filter(|row| row.stage == "app caught up after (ms)" && row.samples >= MIN_CATCH_UPS)
+        .filter_map(|row| {
+            let p50 = row.percentile(50);
+            (p50 >= SLOW_CATCH_UP_MS).then(|| Problem {
+                kind: Kind::SlowCatchUp,
+                platform: row.platform.clone(),
+                route: row.route.clone(),
+                title: "new messages take long to appear on return".to_owned(),
+                detail: format!(
+                    "median ≤ {p50} ms from returning to the app (PIN, back on screen) to the \
+                     fetched queue over {} returns: the chat list stays stale that long. \
+                     Compare «app tor ready» and «receive …» on the same route.",
+                    row.samples
+                ),
+            })
+        })
+        .collect()
+}
+
 /// Система снимает приложение (`app died at …`).
 fn deaths(rows: &[StageSummary]) -> Vec<Problem> {
     rows.iter()
@@ -309,6 +341,21 @@ mod tests {
         ];
         let kinds: Vec<Kind> = find(&rows).iter().map(|p| p.kind).collect();
         assert_eq!(kinds, [Kind::SlowSend, Kind::Killed]);
+    }
+
+    /// Долгое «новое при входе» названо; быстрое и редкое — нет.
+    #[test]
+    fn slow_catch_up_is_named() {
+        let rows = [
+            row("ios", "tor", "app caught up after (ms)", 6, 11),
+            row("android", "tor", "app caught up after (ms)", 8, 4),
+            row("ios", "direct", "app caught up after (ms)", 2, 13),
+        ];
+        let found = find(&rows);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].kind, Kind::SlowCatchUp);
+        assert_eq!(found[0].platform, "ios");
+        assert!(found[0].detail.contains("10000 ms"), "{}", found[0].detail);
     }
 
     /// Медленное подключение Tor названо; быстрое и редкое — нет.
