@@ -848,7 +848,13 @@ struct ChatScreen: View {
               let messenger = try? CoreStore.shared.current() else { return }
         lastPrefetch = Date()
         let peer = peerUsername
-        Background.detach { _ = try? messenger.prefetchDiscovery(peerUsername: peer, nowMillis: CoreStore.nowMillis) }
+        Task {
+            // Чат открыли сразу после входа — Tor ещё подключается: запрос
+            // отвергся бы мгновенно, а следующий — не раньше чем через 12 с,
+            // и первое сообщение шло бы через Tor двумя кругами. Дождаться.
+            await NetworkController.shared.awaitRoute(upTo: 30)
+            Background.detach { _ = try? messenger.prefetchDiscovery(peerUsername: peer, nowMillis: CoreStore.nowMillis) }
+        }
     }
 
     private func loadTimer() async {

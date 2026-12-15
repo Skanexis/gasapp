@@ -1221,6 +1221,10 @@ class ChatActivity : AppCompatActivity() {
         if (peer.isEmpty() || now - lastPrefetch < 12_000) return
         lastPrefetch = now
         lifecycleScope.launch(Dispatchers.IO) {
+            // Чат открыли сразу после входа — Tor ещё подключается: запрос
+            // отвергся бы мгновенно, а следующий — не раньше чем через 12 с,
+            // и первое сообщение шло бы через Tor двумя кругами. Дождаться.
+            Reach.awaitRoute()
             runCatching { Core.messenger().prefetchDiscovery(peer, System.currentTimeMillis()) }
         }
     }
