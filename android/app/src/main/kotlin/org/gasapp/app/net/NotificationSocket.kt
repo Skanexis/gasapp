@@ -143,6 +143,12 @@ class NotificationSocket(
                     runCatching { Thread.sleep(WAKE_CHECK_MS) }
                     if (NetworkProxy.viaEmbeddedTor && !torWasReady && EmbeddedTor.status().ready) {
                         delay = MIN_RETRY_MS
+                        // Неотправленное — в путь сразу, не дожидаясь сокета
+                        // (как на iOS): очередь, пока Tor подключался,
+                        // отложила повтор до минуты, а сокет может и не
+                        // открыться.
+                        android.os.Handler(android.os.Looper.getMainLooper())
+                            .post { org.gasapp.app.core.Outbox.kick() }
                         break
                     }
                 }
