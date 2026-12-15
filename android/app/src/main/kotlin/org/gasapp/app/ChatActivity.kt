@@ -84,6 +84,15 @@ class ChatActivity : AppCompatActivity() {
 
     /** Закреплённое сообщение чата (у обоих). */
     private var pinnedId: String? = null
+
+    /**
+     * Закреп в пути (ждёт Tor): ядро запишет его у себя только после
+     * отправки, и до того перечитывание вернуло бы прежний.
+     */
+    private var pendingPin: PendingPin? = null
+
+    /** Свои реакции в пути: сообщение → значок (`""` — снята). Поверх базы. */
+    private val pendingReactions = mutableMapOf<String, String>()
     private lateinit var pinnedBar: TextView
 
     /** Последнее показанное — для цитат, закрепа и пересылки. */
@@ -569,13 +578,18 @@ class ChatActivity : AppCompatActivity() {
     /** Закрепить у обоих (`null` — открепить): на экране сразу. */
     private fun pin(messageId: String?) {
         val previous = pinnedId
+        val intent = PendingPin(messageId)
+        pendingPin = intent
         pinnedId = messageId
         showPinned()
         lifecycleScope.launch {
-            val done = withContext(Dispatchers.IO) {
-                runCatching { Core.messenger().pinMessage(peerUsername, messageId, System.currentTimeMillis()) }.isSuccess
+            val done = reachPeer({ pendingPin == intent }) {
+                Core.messenger().pinMessage(peerUsername, messageId, System.currentTimeMillis())
             }
-            if (!done) {
+            // Снимается только своё: новое нажатие поставило другое.
+            val latest = pendingPin == intent
+            if (latest) pendingPin = null
+            if (!done && latest) {
                 pinnedId = previous
                 showPinned()
                 GasAppToast.show(this@ChatActivity, R.string.pin_failed, GasAppToast.Tone.Error)
@@ -583,18 +597,38 @@ class ChatActivity : AppCompatActivity() {
         }
     }
 
-    /** Реакция: та же своя — снять, иная — поставить. */
+    /**
+     * Реакция: та же своя — снять, иная — поставить. На экране сразу,
+     * собеседнику — следом; не ушла — перечитывание вернёт как было.
+     * Прежде реакция появлялась только после круга через Tor.
+     */
     private fun react(message: MessageItem, emoji: String) {
         val own = message.reactions.firstOrNull { it.second }?.first
         val next = if (own == emoji) "" else emoji
+        val target = message.messageId
+        pendingReactions[target] = next
+        withPendingReactions(shownMessages).let {
+            adapter.submit(it)
+            shownMessages = it
+        }
         lifecycleScope.launch {
-            val done = withContext(Dispatchers.IO) {
-                runCatching {
-                    Core.messenger().sendReaction(peerUsername, message.messageId, next, System.currentTimeMillis())
-                }.isSuccess
+            val done = reachPeer({ pendingReactions[target] == next }) {
+                Core.messenger().sendReaction(peerUsername, target, next, System.currentTimeMillis())
             }
+            if (pendingReactions[target] == next) pendingReactions.remove(target)
             if (!done) GasAppToast.show(this@ChatActivity, R.string.reaction_failed, GasAppToast.Tone.Error)
             reload()
+        }
+    }
+
+    /** Свои реакции в пути — поверх прочитанного из базы. */
+    private fun withPendingReactions(messages: List<MessageItem>): List<MessageItem> {
+        if (pendingReactions.isEmpty()) return messages
+
+        return messages.map { item ->
+            val emoji = pendingReactions[item.messageId] ?: return@map item
+            val others = item.reactions.filter { !it.second }
+            item.copy(reactions = if (emoji.isEmpty()) others else others + (emoji to true))
         }
     }
 
@@ -1509,14 +1543,15 @@ class ChatActivity : AppCompatActivity() {
         val atEnd = !messageList.canScrollVertically(1)
 
         // Уходящие вложения — в конце, пока ядро их не записало.
-        val withUploads = if (uploading.isEmpty()) messages else messages + uploading
+        val withUploads = withPendingReactions(if (uploading.isEmpty()) messages else messages + uploading)
         adapter.submit(withUploads)
         shownMessages = withUploads
         noteShown()
         lifecycleScope.launch {
-            pinnedId = withContext(Dispatchers.IO) {
+            val stored = withContext(Dispatchers.IO) {
                 runCatching { Core.messenger().pinnedMessage(chatId) }.getOrNull()
             }
+            pinnedId = pendingPin.let { if (it != null) it.target else stored }
             showPinned()
         }
 
@@ -2250,6 +2285,41 @@ class ChatActivity : AppCompatActivity() {
     }
 
     /**
+     * Действие, задающее состояние, — правка, удаление, реакция, закреп:
+     * повтор ничего не удваивает. Ждёт Tor (вернулись из фона: при
+     * закрытом маршруте запрос отвергается без сети, и человек видел
+     * «Не удалось», хотя через секунды Tor готов) и до трёх попыток —
+     * цепочка через Tor рвётся и перестраивается за секунды, как на iOS.
+     * Ошибки, которые повтор не исправит, — сразу.
+     *
+     * [wanted] — перед каждой попыткой: человек передумал (снял реакцию,
+     * закрепил другое) — старое не отправляется, иначе его повтор, позже
+     * по времени, перебил бы новое. `true` — дошло либо уже не нужно.
+     */
+    private suspend fun reachPeer(wanted: () -> Boolean, action: () -> Unit): Boolean {
+        awaitTorForAction()
+        for (pause in ACTION_RETRY_PAUSES_MS) {
+            if (pause > 0L) delay(pause)
+            if (!wanted()) return true
+            val failure = withContext(Dispatchers.IO) { runCatching { action() }.exceptionOrNull() }
+                ?: return true
+            if (!mayRetry(failure)) return false
+        }
+
+        return false
+    }
+
+    /** Повтор не исправит: ключ сменился, запрет, нужен премиум, неверный ввод. */
+    private fun mayRetry(failure: Throwable): Boolean = when (failure) {
+        is FfiException.IdentityChanged,
+        is FfiException.PeerUnconfirmed,
+        is FfiException.AccountRestricted,
+        is FfiException.PremiumRequired,
+        is FfiException.InvalidArgument -> false
+        else -> true
+    }
+
+    /**
      * Выполняет действие над сообщением в фоне и перечитывает переписку.
      *
      * Отказ показывается явно: действие, которое выглядит выполненным,
@@ -2264,20 +2334,7 @@ class ChatActivity : AppCompatActivity() {
             reload()
         }
         lifecycleScope.launch {
-            // Tor ещё подключается (вернулись из фона) — дождаться, а не
-            // упасть сразу: при закрытом маршруте запрос отвергается без
-            // сети, и человек видел «Не удалось», хотя через секунды Tor готов.
-            awaitTorForAction()
-
-            // Правка, удаление и настройка задают состояние: повтор ничего
-            // не удваивает. Через Tor цепочка рвётся и перестраивается за
-            // секунды — до трёх попыток, как на iOS.
-            var done = false
-            for (pause in ACTION_RETRY_PAUSES_MS) {
-                if (pause > 0L) delay(pause)
-                done = withContext(Dispatchers.IO) { runCatching { action() }.isSuccess }
-                if (done) break
-            }
+            val done = reachPeer({ true }, action)
 
             if (!done) {
                 GasAppToast.show(this@ChatActivity, R.string.message_action_failed, GasAppToast.Tone.Error)
@@ -2445,6 +2502,9 @@ class ChatActivity : AppCompatActivity() {
         }
     }
 
+
+    /** Закреп в пути: [target] — сообщение, `null` — открепить. */
+    private data class PendingPin(val target: String?)
 
     companion object {
         /**
