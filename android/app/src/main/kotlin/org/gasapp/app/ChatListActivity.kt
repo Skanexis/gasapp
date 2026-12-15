@@ -397,17 +397,22 @@ class ChatListActivity : AppCompatActivity() {
                     syncAgain = false
 
                     val startedAt = android.os.SystemClock.elapsedRealtime()
+                    // Только забрать и сохранить — список не ждёт доделок
+                    // приёма (сеть, через Tor секунды); они — следом, в фоне.
                     val fetched = withContext(Dispatchers.IO) {
-                        runCatching { Core.messenger().receiveMessages(device, System.currentTimeMillis()) }.isSuccess
+                        runCatching {
+                            Core.messenger().receiveMessagesWaiting(device, 0u, System.currentTimeMillis())
+                        }.isSuccess
                     }
                     if (fetched) {
                         NotificationHub.fetched(startedAt)
                         // Сервер отвечает — очередь отправки в путь (в том
                         // числе неотправленное с прошлого запуска).
                         org.gasapp.app.core.Outbox.kick()
-                        // Две галочки собеседнику — за принятое, в фоне.
+                        // Две галочки собеседнику и доделки приёма — в фоне.
                         lifecycleScope.launch(Dispatchers.IO) {
                             runCatching { Core.messenger().sendDeliveryReceipts(System.currentTimeMillis()) }
+                            runCatching { Core.messenger().afterReceive(System.currentTimeMillis()) }
                         }
                     }
 

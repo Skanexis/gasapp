@@ -1630,19 +1630,25 @@ class ChatActivity : AppCompatActivity() {
                     fetchAgain = false
 
                     val startedAt = android.os.SystemClock.elapsedRealtime()
+                    // Только забрать и сохранить: доделки приёма (сверка
+                    // журнала ключей, история своим устройствам, копии
+                    // своим — сеть) — следом, в фоне. Прежде
+                    // (`receiveMessagesReport`) экран ждал и их: через Tor
+                    // секунды после того, как сообщение уже лежало в базе.
                     val outcome = withContext(Dispatchers.IO) {
                         runCatching {
                             Core.messenger()
-                                .receiveMessagesReport(device, System.currentTimeMillis())
+                                .receiveMessagesWaiting(device, 0u, System.currentTimeMillis())
                         }
                     }
                     if (outcome.isSuccess) {
                         NotificationHub.fetched(startedAt)
                         // Сервер отвечает — очередь отправки в путь.
                         Outbox.kick()
-                        // Две галочки собеседнику — за принятое, в фоне.
+                        // Две галочки собеседнику и доделки приёма — в фоне.
                         lifecycleScope.launch(Dispatchers.IO) {
                             runCatching { Core.messenger().sendDeliveryReceipts(System.currentTimeMillis()) }
+                            runCatching { Core.messenger().afterReceive(System.currentTimeMillis()) }
                         }
                     }
                     val report = outcome.getOrNull()

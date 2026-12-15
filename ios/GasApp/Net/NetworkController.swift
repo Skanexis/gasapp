@@ -225,6 +225,19 @@ final class NetworkController: @unchecked Sendable {
         return NetworkRoute.current == .closed
     }
 
+    /// Дождаться, пока Tor подключится, — не дольше `seconds`.
+    ///
+    /// Пока маршрут закрыт, запрос отвергается сразу, без сети: фото или
+    /// «удалить у всех», нажатые в секунды подключения после возврата из
+    /// фона, падали «нет связи» и не повторялись. Действие человека ждёт
+    /// Tor здесь — с кольцом загрузки, а не с крестом.
+    func awaitRoute(upTo seconds: TimeInterval) async {
+        let deadline = Date().addingTimeInterval(seconds)
+        while isConnectingTor, Date() < deadline, !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 250_000_000)
+        }
+    }
+
     /// Приложение снова на экране после `seconds` в фоне.
     func didReturnToForeground(afterSeconds seconds: TimeInterval) {
         lock.lock()
@@ -466,6 +479,10 @@ final class NetworkController: @unchecked Sendable {
             Task { @MainActor in
                 Inbox.shared.hurry()
                 NotificationSocket.shared.reconnectNow()
+                // Написанное, пока Tor подключался, — сразу: прежде оно
+                // ждало удачного приёма (через Tor секунды) или паузы
+                // повтора очереди, выросшей за время подключения до минуты.
+                Outbox.shared.kick()
             }
         }
     }

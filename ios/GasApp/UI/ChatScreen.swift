@@ -911,6 +911,9 @@ struct ChatScreen: View {
             // удалить», хотя сообщение уже исчезло (владелец, 1.3.7).
             // Повтор безопасен: удалённое повторно ничего не меняет.
             var reached = false
+            // Tor ещё подключается (возврат из фона) — дождаться, а не
+            // отказать сразу.
+            await NetworkController.shared.awaitRoute(upTo: 30)
             for attempt in 0..<3 {
                 if attempt > 0 { try? await Task.sleep(for: .seconds(attempt == 1 ? 2 : 6)) }
                 do {
@@ -986,6 +989,9 @@ struct ChatScreen: View {
             // Быстрый отказ (цепочка Tor не построилась, узел занят) — ещё
             // раз, молча: человек видит кольцо загрузки, а не крест. Долгий —
             // нет: запрос мог дойти, и повтор дал бы собеседнику два фото.
+            // Tor ещё подключается (возврат из фона) — дождаться с кольцом
+            // загрузки, а не показать крест сразу.
+            await NetworkController.shared.awaitRoute(upTo: 30)
             var attempt = 0
             while true {
                 attempt += 1
