@@ -274,6 +274,8 @@ final class AppModel {
                 NetworkController.shared.didReturnToForeground(afterSeconds: Date().timeIntervalSince(since))
                 // Сокет уведомлений в фоне умирает — открыть заново сразу.
                 NotificationSocket.shared.reconnectNow()
+                // Отсюда — замер «сколько ждали новое при входе».
+                Inbox.shared.noteReturned()
                 Inbox.shared.hurry()
                 ConnectionStatus.shared.start()
                 AutoBackup.shared.runIfDue(afterSeconds: 20)

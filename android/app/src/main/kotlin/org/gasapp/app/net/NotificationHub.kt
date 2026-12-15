@@ -7,6 +7,8 @@ import android.os.Looper
 import java.util.concurrent.Executors
 import org.gasapp.app.BuildConfig
 import org.gasapp.app.core.Core
+import uniffi.gasapp.FfiAppEvent
+import uniffi.gasapp.perfAppEvent
 
 /**
  * Один сокет уведомлений на все экраны.
@@ -102,6 +104,27 @@ object NotificationHub {
     /** Очередь забрана; [startedAt] — когда запрос начался (`elapsedRealtime`). */
     fun fetched(startedAt: Long) {
         fetchedAt = startedAt
+        // ⚡ Первый приём, начатый после возврата на экран, — замер «сколько
+        // ждали новое при входе» (подключение Tor включительно).
+        val returned = returnedAt
+        if (returned != 0L && startedAt >= returned) {
+            returnedAt = 0L
+            val waited = android.os.SystemClock.elapsedRealtime() - returned
+            runCatching { perfAppEvent(FfiAppEvent.CAUGHT_UP, waited.coerceAtLeast(0L).toULong()) }
+        }
+    }
+
+    /**
+     * Когда приложение вернулось на экран (из фона — [AppVisibility], либо
+     * открытием базы — [Core.open]) и очередь ещё не забрана; `0` — забрана.
+     * Пишется из потока входа, читается в главном.
+     */
+    @Volatile
+    private var returnedAt = 0L
+
+    /** Приложение снова на экране либо база только что открыта. */
+    fun returned() {
+        returnedAt = android.os.SystemClock.elapsedRealtime()
     }
 
     /** Сколько последнему приёму верят без нового запроса. */

@@ -40,6 +40,16 @@ final class Inbox {
         return arrivedAt
     }
 
+    /// ⚡ Когда приложение вернулось на экран (из фона либо входом по PIN),
+    /// а очередь ещё не забрана; `nil` — забрана. Первый удачный приём
+    /// после этого — замер «новое на экране при входе» (`caughtUp`).
+    @ObservationIgnored private var returnedAt: UInt64?
+
+    /// Приложение снова на экране без входа по PIN (`AppModel`).
+    func noteReturned() {
+        returnedAt = perfMark()
+    }
+
     /// Последняя ошибка приёма; `nil` — сервер отвечает.
     /// Пишется через [`Inbox.setLastError`].
     private(set) var lastError: String?
@@ -131,6 +141,8 @@ final class Inbox {
         // Замеры скорости — в мониторинг раз в 10 минут (`PerfReports`).
         PerfReports.shared.start()
         guard loop == nil else { return }
+        // Запуск либо вход по PIN: отсюда считается, когда очередь забрана.
+        returnedAt = perfMark()
         // Застрявшие «отправляется» (приложение выгрузили посреди отправки)
         // — «не отправлено», с повтором по нажатию.
         if let messenger = try? CoreStore.shared.current() {
@@ -350,6 +362,10 @@ final class Inbox {
                                                      nowMillis: CoreStore.nowMillis)
             }
             let received = report.accepted
+            if let at = returnedAt {
+                returnedAt = nil
+                perfAppEvent(event: .caughtUp, value: elapsedMillis(since: at))
+            }
             network.requestSucceeded()
             failuresInRow = 0
             setLastError(nil)

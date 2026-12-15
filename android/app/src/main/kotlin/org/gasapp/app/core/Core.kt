@@ -88,6 +88,9 @@ object Core {
 
         messenger = opened
         openedKey.remember(key)
+        // Отсюда — замер «сколько ждали новое при входе» (`NotificationHub`):
+        // вход по PIN или отпечатку, запуск.
+        org.gasapp.app.net.NotificationHub.returned()
         // 🔐 Ключ улик к жалобам — из сборки, а не от узла (аудит
         // 2026-11-28): взломанный узел не подставит свой.
         runCatching { opened.pinReportEvidenceKey(BuildConfig.GASAPP_EVIDENCE_KEY.ifBlank { null }) }

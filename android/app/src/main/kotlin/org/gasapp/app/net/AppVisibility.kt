@@ -59,6 +59,8 @@ object AppVisibility : Application.ActivityLifecycleCallbacks {
                 val away = (System.currentTimeMillis() - awaySince).coerceAtLeast(0L)
                 runCatching { perfAppEvent(FfiAppEvent.RESUMED, away.toULong()) }
             }
+            // Отсюда — замер «сколько ждали новое при входе» (`NotificationHub`).
+            NotificationHub.returned()
             runCatching { torAppForeground(true) }
         }
     }

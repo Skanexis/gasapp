@@ -115,6 +115,11 @@ pub enum FfiAppEvent {
     /// (растяжка ключа и база), мс. Растяжка медленна нарочно —
     /// замер показывает, когда к ней прибавилось что-то ещё.
     Unlocked,
+    /// Приложение снова на экране (из фона либо после входа по PIN), и
+    /// очередь сервера забрана; значение — сколько это заняло, мс,
+    /// подключение Tor включительно. Ровно то, что человек ждёт «новые
+    /// сообщения при входе» (владелец, 2026-12-15).
+    CaughtUp,
 }
 
 impl FfiAppEvent {
@@ -132,6 +137,7 @@ impl FfiAppEvent {
             Self::ChatsOpened => "app chats opened (ms)",
             Self::MessageShown => "app message shown after (ms)",
             Self::Unlocked => "app unlocked in (ms)",
+            Self::CaughtUp => "app caught up after (ms)",
         }
     }
 }
