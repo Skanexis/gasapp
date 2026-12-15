@@ -340,6 +340,70 @@ async fn envelope_round_trips() {
     assert_eq!(first.ciphertext, b"opaque ciphertext");
 }
 
+/// ⚡ Повтор запечатанного конверта узнаётся только в окне: след старше
+/// окна не мешает, `retention` его стирает, и тот же шифротекст снова
+/// встаёт как новый. Минута в следе огрублена.
+#[tokio::test]
+async fn a_sealed_repeat_is_known_only_within_the_window() {
+    let pool = require_pool!();
+    let (_account, device) =
+        repo::register_account(&pool, &unique_name("once"), &key(), &key(), &key())
+            .await
+            .unwrap();
+    let sealed = vec![b"sealed once".to_vec()];
+
+    let first = repo::enqueue_sealed(&pool, device, &sealed, 3600)
+        .await
+        .unwrap();
+    let again = repo::enqueue_sealed(&pool, device, &sealed, 3600)
+        .await
+        .unwrap();
+    assert_eq!(first.fresh, 1);
+    assert_eq!(again.fresh, 0, "повтор встал вторым");
+    assert_eq!(again.ids, first.ids);
+    assert_eq!(
+        repo::fetch_envelopes(&pool, device, 10)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let unaligned: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sealed_seen
+         WHERE destination_device_id = $1 AND seen_at <> date_trunc('minute', seen_at)",
+    )
+    .bind(device)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(unaligned, 0, "время следа точнее минуты");
+
+    sqlx::query(
+        "UPDATE sealed_seen SET seen_at = seen_at - ($2 * INTERVAL '1 second')
+         WHERE destination_device_id = $1",
+    )
+    .bind(device)
+    .bind(repo::SEALED_SEEN_SECONDS)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(repo::purge_sealed_seen(&pool).await.unwrap() >= 1);
+    let left: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM sealed_seen WHERE destination_device_id = $1")
+            .bind(device)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(left, 0, "старый след не стёрт");
+
+    let later = repo::enqueue_sealed(&pool, device, &sealed, 3600)
+        .await
+        .unwrap();
+    assert_eq!(later.fresh, 1, "после окна — новый конверт");
+    assert_ne!(later.ids, first.ids);
+}
+
 /// 🔐 Очередь получателя не растёт без предела.
 ///
 /// Незнакомец клал конверты в очередь любого, кто не в сети, — 3,7 ГБ

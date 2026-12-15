@@ -1070,7 +1070,25 @@ pub fn router(state: Arc<AppState>) -> Router {
             state.clone(),
             crate::upgrade::require_protocol,
         ))
+        // ⚡ Каждый ответ говорит мосту приложения, что повтор конверта
+        // узнаётся ([`ONCE_HEADER`]): только тогда он копирует отправку.
+        .layer(axum::middleware::map_response(advertise_once))
         .with_state(state)
+}
+
+/// Заголовок ответа: узел узнаёт повтор запечатанного конверта
+/// (`repo::enqueue_sealed`). По нему мост приложения (`gasapp-tor`,
+/// `hedge`) решает, можно ли слать копию медленной отправки запасной
+/// цепочкой: без него копия легла бы вторым конвертом. Есть в каждом
+/// ответе — мост узнаёт это с первого же запроса.
+pub const ONCE_HEADER: &str = "x-gasapp-once";
+
+async fn advertise_once(mut response: axum::response::Response) -> axum::response::Response {
+    response.headers_mut().insert(
+        axum::http::HeaderName::from_static(ONCE_HEADER),
+        axum::http::HeaderValue::from_static("1"),
+    );
+    response
 }
 
 /// Регистрация аккаунта.
@@ -2485,15 +2503,22 @@ async fn send_sealed_message(
     )
     .await?;
 
-    let envelope_id = repo::enqueue_envelope(
+    // Повтор того же конверта (копия запасным путём, повтор потерянного
+    // ответа) — тот же номер, второй конверт не ставится
+    // (`repo::enqueue_sealed`).
+    let queued = repo::enqueue_sealed(
         &state.pool,
         request.destination_device_id,
-        &sealed,
+        std::slice::from_ref(&sealed),
         i64::try_from(ENVELOPE_TTL.as_secs()).unwrap_or(i64::MAX),
     )
     .await?;
+    let envelope_id = queued.ids.first().copied().ok_or(ApiError::Internal)?;
 
-    wake_recipient(&state, request.destination_device_id, request.quiet);
+    // Повтор не будит: получатель уже разбужен первым.
+    if queued.fresh > 0 {
+        wake_recipient(&state, request.destination_device_id, request.quiet);
+    }
 
     Ok(Json(envelope_id))
 }
@@ -2575,21 +2600,25 @@ async fn send_sealed_batch(
         return Err(refused.unwrap_or(ApiError::BadRequest));
     }
 
-    let ids = repo::enqueue_envelopes(
+    let queued = repo::enqueue_sealed(
         &state.pool,
         destination,
         &admitted,
         i64::try_from(ENVELOPE_TTL.as_secs()).unwrap_or(i64::MAX),
     )
     .await?;
+    let ids = queued.ids;
 
     // Пуш — если в серии есть хоть одно не служебное (среди принятых).
-    let quiet = batch
-        .messages
-        .iter()
-        .take(ids.len())
-        .all(|request| request.quiet);
-    wake_recipient(&state, destination, quiet);
+    // Серия из одних повторов не будит: получатель уже разбужен.
+    if queued.fresh > 0 {
+        let quiet = batch
+            .messages
+            .iter()
+            .take(ids.len())
+            .all(|request| request.quiet);
+        wake_recipient(&state, destination, quiet);
+    }
 
     Ok(Json(SealedBatchResponse {
         ids,

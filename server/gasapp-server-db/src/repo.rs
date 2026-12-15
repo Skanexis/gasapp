@@ -15,6 +15,8 @@
 //! как непрозрачный массив байт и отдаёт его получателю — ключей у него
 //! нет, и разбирать нечем.
 
+use std::collections::HashMap;
+
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 use subtle::ConstantTimeEq;
@@ -797,6 +799,60 @@ pub async fn enqueue_envelopes(
     ciphertexts: &[Vec<u8>],
     ttl_seconds: i64,
 ) -> Result<Vec<Uuid>, RepoError> {
+    Ok(
+        enqueue(pool, destination_device_id, ciphertexts, ttl_seconds, false)
+            .await?
+            .ids,
+    )
+}
+
+/// Сколько секунд помнить принятый запечатанный конверт, чтобы узнать
+/// его повтор ([`enqueue_sealed`]).
+pub const SEALED_SEEN_SECONDS: i64 = 600;
+
+/// Итог постановки с узнаванием повтора ([`enqueue_sealed`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Queued {
+    /// Номера конвертов по порядку; у повтора — номер первого.
+    pub ids: Vec<Uuid>,
+    /// Сколько встало в очередь впервые. Ноль — одни повторы: будить
+    /// получателя не ради чего.
+    pub fresh: usize,
+}
+
+/// Ставит запечатанные конверты одному получателю, узнавая повтор.
+///
+/// Конверт, принятый этому получателю за последние
+/// [`SEALED_SEEN_SECONDS`], второй раз не ставится: в ответ — номер
+/// первого. Повтор — не ошибка отправителя: мост приложения шлёт копию
+/// медленного запроса запасной цепочкой Tor, а платформа повторяет
+/// отправку, ответ на которую потерялся. Прежде повтор ложился вторым
+/// конвертом, который получатель не расшифрует — ключ сообщения уже
+/// израсходован первым (миграция 0036).
+///
+/// Порядок, транзакция и потолок очереди — как у [`enqueue_envelopes`];
+/// повторы места в очереди не занимают.
+///
+/// # Errors
+///
+/// Как у [`enqueue_envelope`].
+pub async fn enqueue_sealed(
+    pool: &PgPool,
+    destination_device_id: Uuid,
+    ciphertexts: &[Vec<u8>],
+    ttl_seconds: i64,
+) -> Result<Queued, RepoError> {
+    enqueue(pool, destination_device_id, ciphertexts, ttl_seconds, true).await
+}
+
+/// Постановка серии; `once` — узнавать повтор ([`enqueue_sealed`]).
+async fn enqueue(
+    pool: &PgPool,
+    destination_device_id: Uuid,
+    ciphertexts: &[Vec<u8>],
+    ttl_seconds: i64,
+    once: bool,
+) -> Result<Queued, RepoError> {
     if ciphertexts
         .iter()
         .any(|ciphertext| ciphertext.len() > MAX_ENVELOPE_BYTES)
@@ -827,15 +883,38 @@ pub async fn enqueue_envelopes(
     .fetch_one(&mut *transaction)
     .await?;
 
-    let adding = ciphertexts.iter().fold(0_i64, |sum, ciphertext| {
-        sum.saturating_add(i64::try_from(ciphertext.len()).unwrap_or(i64::MAX))
-    });
+    // Повторы — уже принятые конверты. Узнаются под той же блокировкой:
+    // копия, пришедшая одновременно с первым, ждёт его и видит его след.
+    let known = if once {
+        seen_before(&mut transaction, destination_device_id, ciphertexts).await?
+    } else {
+        vec![None; ciphertexts.len()]
+    };
+
+    let adding = ciphertexts
+        .iter()
+        .zip(&known)
+        .filter(|(_, known)| known.is_none())
+        .fold(0_i64, |sum, (ciphertext, _)| {
+            sum.saturating_add(i64::try_from(ciphertext.len()).unwrap_or(i64::MAX))
+        });
     if queued.saturating_add(adding) > MAX_QUEUE_BYTES_PER_DEVICE {
         return Err(RepoError::QuotaExceeded);
     }
 
     let mut ids = Vec::with_capacity(ciphertexts.len());
-    for ciphertext in ciphertexts {
+    let mut fresh = 0_usize;
+    // Новые конверты этой серии — чтобы и повтор внутри неё узнать.
+    let mut this_batch: HashMap<&[u8], Uuid> = HashMap::new();
+    for (ciphertext, known) in ciphertexts.iter().zip(known) {
+        let repeat = known.or_else(|| {
+            once.then(|| this_batch.get(ciphertext.as_slice()).copied())
+                .flatten()
+        });
+        if let Some(envelope_id) = repeat {
+            ids.push(envelope_id);
+            continue;
+        }
         let envelope_id = Uuid::new_v4();
         sqlx::query(INSERT_ENVELOPE)
             .bind(envelope_id)
@@ -844,12 +923,83 @@ pub async fn enqueue_envelopes(
             .bind(ttl_seconds)
             .execute(&mut *transaction)
             .await?;
+        if once {
+            sqlx::query(REMEMBER_SEALED)
+                .bind(destination_device_id)
+                .bind(ciphertext)
+                .bind(envelope_id)
+                .execute(&mut *transaction)
+                .await?;
+            this_batch.insert(ciphertext.as_slice(), envelope_id);
+        }
+        fresh = fresh.saturating_add(1);
         ids.push(envelope_id);
     }
 
     transaction.commit().await?;
 
-    Ok(ids)
+    Ok(Queued { ids, fresh })
+}
+
+/// След принятого запечатанного конверта: отпечаток и номер, с точностью
+/// до минуты (миграция 0036). След старше окна, ещё не убранный
+/// `retention`, переписывается.
+const REMEMBER_SEALED: &str = "
+    INSERT INTO sealed_seen (destination_device_id, digest, envelope_id, seen_at)
+    VALUES ($1, sha256($2), $3, date_trunc('minute', now()))
+    ON CONFLICT (destination_device_id, digest)
+    DO UPDATE SET envelope_id = EXCLUDED.envelope_id, seen_at = EXCLUDED.seen_at
+";
+
+/// Какие из конвертов этому получателю уже приняты за окно повтора
+/// ([`SEALED_SEEN_SECONDS`]): по позиции — номер первого.
+async fn seen_before(
+    transaction: &mut Transaction<'_, Postgres>,
+    destination_device_id: Uuid,
+    ciphertexts: &[Vec<u8>],
+) -> Result<Vec<Option<Uuid>>, RepoError> {
+    let rows: Vec<(i64, Uuid)> = sqlx::query_as(
+        "SELECT t.position, s.envelope_id
+         FROM unnest($2::bytea[]) WITH ORDINALITY AS t(ciphertext, position)
+         JOIN sealed_seen s
+           ON s.destination_device_id = $1 AND s.digest = sha256(t.ciphertext)
+         WHERE s.seen_at > now() - ($3 * INTERVAL '1 second')",
+    )
+    .bind(destination_device_id)
+    .bind(ciphertexts)
+    .bind(SEALED_SEEN_SECONDS)
+    .fetch_all(&mut **transaction)
+    .await?;
+
+    let mut known = vec![None; ciphertexts.len()];
+    for (position, envelope_id) in rows {
+        // `WITH ORDINALITY` считает с единицы.
+        if let Some(slot) = usize::try_from(position)
+            .ok()
+            .and_then(|position| position.checked_sub(1))
+            .and_then(|index| known.get_mut(index))
+        {
+            *slot = Some(envelope_id);
+        }
+    }
+    Ok(known)
+}
+
+/// Забывает следы запечатанных конвертов старше окна повтора
+/// ([`enqueue_sealed`]). Вызывается расписанием сроков хранения
+/// (`retention`).
+///
+/// # Errors
+///
+/// [`RepoError::Database`] — сбой базы.
+pub async fn purge_sealed_seen(pool: &PgPool) -> Result<u64, RepoError> {
+    let result =
+        sqlx::query("DELETE FROM sealed_seen WHERE seen_at <= now() - ($1 * INTERVAL '1 second')")
+            .bind(SEALED_SEEN_SECONDS)
+            .execute(pool)
+            .await?;
+
+    Ok(result.rows_affected())
 }
 
 /// Забирает ожидающие конверты устройства.

@@ -762,6 +762,86 @@ async fn queued_ciphertexts(
         .unwrap_or_default()
 }
 
+/// ⚡ Повтор того же конверта — копия запасной цепочкой Tor либо повтор
+/// отправки, ответ на которую потерялся, — получает номер первого: в
+/// очереди один конверт, и получатель не будится второй раз. Повтор
+/// внутри серии и повтор прежнего конверта в серии — тоже.
+#[tokio::test]
+async fn a_repeated_envelope_is_queued_once() {
+    use gasapp_server_api::hub::NOTIFY_CHANNEL;
+
+    let state = require_state!();
+    let (device, private, access_key) = keyed_recipient(&state, "repeat", 0x6b).await;
+    let mut listener = sqlx::postgres::PgListener::connect_with(&state.pool)
+        .await
+        .expect("слушатель");
+    listener.listen(NOTIFY_CHANNEL).await.expect("LISTEN");
+    let one = |sealed: &str| {
+        serde_json::json!({
+            "destination_device_id": device,
+            "sealed": hex::encode(sealed),
+            "access_key": hex::encode(access_key),
+        })
+    };
+
+    let (status, first) = call(&state, "POST", "/v1/sealed/messages", Some(one("twice"))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(next_channel(&mut listener, device).await, NOTIFY_CHANNEL);
+
+    let (status, again) = call(&state, "POST", "/v1/sealed/messages", Some(one("twice"))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(again, first, "повтору — номер первого");
+    let woke = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        next_channel(&mut listener, device),
+    )
+    .await;
+    assert!(woke.is_err(), "повтор разбудил получателя второй раз");
+
+    let (status, body) = call(
+        &state,
+        "POST",
+        "/v1/sealed/messages/batch",
+        Some(serde_json::json!({ "messages": [one("twice"), one("next"), one("next")] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let ids = body["ids"].as_array().cloned().unwrap_or_default();
+    assert_eq!(ids.len(), 3, "{body}");
+    assert_eq!(ids[0], first, "повтор прежнего в серии");
+    assert_eq!(ids[1], ids[2], "повтор внутри серии");
+    assert_ne!(ids[1], first);
+
+    assert_eq!(
+        queued_ciphertexts(&state, device, &private).await,
+        vec![hex::encode("twice"), hex::encode("next")],
+        "повтор лёг вторым конвертом"
+    );
+}
+
+/// Каждый ответ говорит мосту приложения, что повтор конверта узнаётся:
+/// без этого он не копирует отправку запасной цепочкой.
+#[tokio::test]
+async fn every_answer_says_repeats_are_recognised() {
+    let state = require_state!();
+    let router = gasapp_server_api::router(Arc::clone(&state));
+    let request = Request::builder()
+        .method("GET")
+        .uri("/health")
+        .body(Body::empty())
+        .unwrap();
+
+    let response = router.oneshot(request).await.unwrap();
+
+    assert_eq!(
+        response
+            .headers()
+            .get(gasapp_server_api::routes::ONCE_HEADER)
+            .and_then(|value| value.to_str().ok()),
+        Some("1")
+    );
+}
+
 /// ⚡ Серия одному устройству — одним запросом, и в очереди она лежит по
 /// порядку написания.
 #[tokio::test]

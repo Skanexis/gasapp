@@ -51,6 +51,8 @@ pub struct Purged {
     pub perf: u64,
     /// Ячеек резервных копий, которых не касались год (миграция 0035).
     pub backups: u64,
+    /// Следов запечатанных конвертов старше окна повтора (миграция 0036).
+    pub sealed_seen: u64,
 }
 
 /// Удаляет истёкшее — конверты, вложения, коды, ящики, улики — один раз.
@@ -70,6 +72,7 @@ pub async fn purge_once(pool: &PgPool) -> Result<Purged, RepoError> {
         evidence: repo::purge_old_evidence(pool).await?,
         perf: gasapp_server_db::perf::purge_old(pool).await?,
         backups: gasapp_server_db::backups::purge_stale(pool).await?,
+        sealed_seen: repo::purge_sealed_seen(pool).await?,
     })
 }
 

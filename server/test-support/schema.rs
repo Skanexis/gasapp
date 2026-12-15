@@ -39,7 +39,7 @@ const BOOTSTRAP_LOCK: i64 = 0x0AE6_1500;
 /// Хранится в базе. Пока он совпадает, схема не пересоздаётся —
 /// значит второй набор тестов не снесёт таблицы из-под первого.
 const SCHEMA_FINGERPRINT: &str =
-    "0001+0002+0003+0004+0005+0006+0007+0008+0009+0010+0011+0012+0013+0014+0015+0016+0017+0018+0019d+0020+0021+0022+0023+0024+0025+0026+0027+0028+0029+0030+0031+0032+0033+0034+0035";
+    "0001+0002+0003+0004+0005+0006+0007+0008+0009+0010+0011+0012+0013+0014+0015+0016+0017+0018+0019d+0020+0021+0022+0023+0024+0025+0026+0027+0028+0029+0030+0031+0032+0033+0034+0035+0036";
 
 /// Адрес тестовой базы, если он задан.
 ///
@@ -121,7 +121,7 @@ pub async fn bootstrap(pool: &sqlx::PgPool) {
         // на пустую базу. Здесь схема готовится к прогону, поэтому
         // прежняя сносится целиком.
         sqlx::raw_sql(
-            "DROP TABLE IF EXISTS gasapp_test_schema, backup_links, backup_slots, perf_stats, link_boxes, device_lists, report_evidence, pass_quota, spent_passes, notify_tokens, bots, bot_tokens,
+            "DROP TABLE IF EXISTS gasapp_test_schema, sealed_seen, backup_links, backup_slots, perf_stats, link_boxes, device_lists, report_evidence, pass_quota, spent_passes, notify_tokens, bots, bot_tokens,
                  channel_reports, channel_member_keys, channel_epochs,
                  channel_bans,
                  channel_grants, channel_join_requests, channel_invites, channel_admins, channel_reaction_counts, channel_reactions,
@@ -174,6 +174,7 @@ pub async fn bootstrap(pool: &sqlx::PgPool) {
             include_str!("../migrations/0033_reports_outlive_devices.sql"),
             include_str!("../migrations/0034_perf_stats.sql"),
             include_str!("../migrations/0035_server_backups.sql"),
+            include_str!("../migrations/0036_sealed_seen.sql"),
         ] {
             sqlx::raw_sql(migration)
                 .execute(&mut *conn)
