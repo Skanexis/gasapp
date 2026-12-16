@@ -8222,6 +8222,48 @@ fn outbox_peer_survives_a_refused_series() {
     assert_eq!(received, vec!["warm-up", "one", "two"]);
 }
 
+/// Сколько бы проходов очереди ни сорвалось из-за сети — сообщение
+/// «отправляется», а не «не отправлено», и уходит само, когда связь
+/// вернулась. Прежде шести сбоев подряд хватало для «не отправлено»: на
+/// мобильной сети и через мосты Tor это полминуты (запись экрана
+/// 2026-12-16 — «Non inviato» у сообщений, которые ушли бы сами).
+#[test]
+fn network_failures_never_turn_a_queued_message_into_not_sent() {
+    let server = FakeServer::new();
+    let dir = tempfile::tempdir().expect("временный каталог");
+    let (alice, bob) = unconfirmed_pair(&server, &dir);
+    confirm_pair(&alice, "alice", &bob, "bob");
+    alice
+        .send_message("bob", "warm-up", now(), &mut OsRng)
+        .expect("сессия");
+
+    // Десять минут без связи — обычный обрыв, не повод краснеть.
+    let written = Timestamp::from_millis(now().as_millis() - 10 * 60 * 1000);
+    alice
+        .queue_message("bob", "patient", None, written)
+        .expect("в очереди");
+    server.state.borrow_mut().sends_refused = true;
+    for _ in 0..12 {
+        let report = alice
+            .flush_outbox(now(), &mut OsRng, &|| true)
+            .expect("нет сети");
+        assert!(report.offline);
+        assert_eq!((report.sent, report.failed), (0, 0));
+        let report = alice
+            .flush_outbox_peer("bob", now(), &mut OsRng)
+            .expect("нет сети");
+        assert_eq!((report.sent, report.failed), (0, 0));
+    }
+    assert!(queued_texts(&alice).contains(&("patient".to_owned(), MessageStatus::Pending)));
+
+    server.state.borrow_mut().sends_refused = false;
+    let report = alice
+        .flush_outbox(now(), &mut OsRng, &|| true)
+        .expect("доставка");
+    assert_eq!(report.sent, 1);
+    assert!(queued_texts(&alice).contains(&("patient".to_owned(), MessageStatus::Sent)));
+}
+
 /// Нет сети — сообщение не теряется и не становится «не отправлено»:
 /// стоит «отправляется» и уходит само, как только сеть появилась.
 #[test]
@@ -8260,7 +8302,7 @@ fn queued_message_waits_for_the_network_and_then_goes_out() {
     assert_eq!(queued_texts(&bob).len(), 1);
 }
 
-/// Не ушло за пять минут — «не отправлено». «Повторить» ставит то же
+/// Не ушло за полчаса — «не отправлено». «Повторить» ставит то же
 /// сообщение обратно в очередь: у собеседника оно одно, без дубля.
 #[test]
 fn stale_queued_message_fails_and_retry_sends_the_same_message() {
@@ -8269,7 +8311,7 @@ fn stale_queued_message_fails_and_retry_sends_the_same_message() {
     let (alice, bob) = unconfirmed_pair(&server, &dir);
     confirm_pair(&alice, "alice", &bob, "bob");
 
-    let written = Timestamp::from_millis(now().as_millis() - 6 * 60 * 1000);
+    let written = Timestamp::from_millis(now().as_millis() - 31 * 60 * 1000);
     let id = alice
         .queue_message("bob", "slow", None, written)
         .expect("в очереди")
@@ -8278,7 +8320,7 @@ fn stale_queued_message_fails_and_retry_sends_the_same_message() {
     let report = alice
         .flush_outbox(now(), &mut OsRng, &|| true)
         .expect("проход");
-    assert_eq!(report.sent, 0, "старше пяти минут — не уходит само");
+    assert_eq!(report.sent, 0, "старше получаса — не уходит само");
     assert_eq!(
         queued_texts(&alice),
         vec![("slow".to_owned(), MessageStatus::Failed)]

@@ -425,8 +425,6 @@ pub struct Client<T: Transport> {
     /// Квитанции доставки, ждущие отправки: чат → последнее принятое
     /// ([`Client::send_delivery_receipts`]).
     pending_deliveries: Mutex<HashMap<ChatId, MessageId>>,
-    /// Неудачные попытки доставки из очереди отправки (`client::outbox`).
-    outbox_attempts: Mutex<HashMap<MessageId, u32>>,
     /// Идёт отправка истории своему новому устройству
     /// ([`Client::send_pending_history`]): пока её доставки уступают замок
     /// ядра (`client::yielding`), вторая такая же не начинается.
@@ -538,7 +536,6 @@ impl<T: Transport> Client<T> {
             deferred_acks: Mutex::new(Vec::new()),
             post_send: Mutex::new(Vec::new()),
             pending_deliveries: Mutex::new(HashMap::new()),
-            outbox_attempts: Mutex::new(HashMap::new()),
             history_running: std::sync::atomic::AtomicBool::new(false),
             outbox_running: std::sync::atomic::AtomicBool::new(false),
             outbox_busy: Mutex::new(HashMap::new()),

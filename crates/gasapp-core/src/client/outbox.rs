@@ -16,8 +16,9 @@
 //!    переживёт и выход из чата, и выгрузку приложения.
 //! 2. [`Client::flush_outbox`] доставляет очередь по порядку написания.
 //!    Нет сети — сообщения остаются «отправляется» и уходят сами, когда
-//!    она появится; «не отправлено» — отказ получателя или ключа либо
-//!    пять минут без доставки (`fail_stale_sends`), и тогда «Повторить».
+//!    она появится, сколько бы попыток ни сорвалось; «не отправлено» —
+//!    отказ получателя или ключа либо полчаса без доставки
+//!    (`fail_stale_sends`), и тогда «Повторить».
 //!
 //! 🔐 Проверки ключа те же, что у прямой отправки: доставка идёт через
 //! `deliver_text`, и непроверенному или сменившемуся ключу сообщение не
@@ -40,10 +41,6 @@ use super::{derive_chat_id, parse_public_key, verified_sealed_kem, ChatRequest, 
 
 /// Сколько сообщений берётся из очереди за проход.
 pub(crate) const OUTBOX_BATCH: u32 = 64;
-
-/// После скольких сбоев сети подряд сообщение — «не отправлено», хотя
-/// сервер в остальном отвечает: получатель, видимо, не принимает.
-const OUTBOX_NETWORK_ATTEMPTS: u32 = 6;
 
 /// Предел текста одной серии (`flush_outbox_peer`): конверты серии —
 /// одно тело запроса, и оно с запасом меньше предела сервера.
@@ -179,7 +176,7 @@ impl<T: Transport> Client<T> {
             });
         }
         let _running = OutboxRunning(&self.outbox_running);
-        // Не ушедшее за пять минут — «не отправлено», с повтором по
+        // Не ушедшее за полчаса — «не отправлено», с повтором по
         // нажатию: в очереди оно больше не стоит.
         let stale = self.fail_stale_sends(now)?;
         let queue = self.storage.queued_outgoing(OUTBOX_BATCH)?;
@@ -232,18 +229,21 @@ impl<T: Transport> Client<T> {
             );
             match sent {
                 Ok(_) => {
-                    self.forget_outbox_attempts(&message.id);
                     report.sent = report.sent.saturating_add(1);
                     if one_per_chat {
                         // Следующее в эту переписку — в следующем круге.
                         stopped.insert(message.chat_id);
                     }
                 }
-                Err(GasAppError::Network)
-                    if self.outbox_attempt(&message.id) < OUTBOX_NETWORK_ATTEMPTS =>
-                {
+                Err(GasAppError::Network) => {
                     // Сети нет — снова в очередь (доставка пометила его
                     // «не отправлено»): уйдёт, когда сеть появится.
+                    // 🔴 Сколько бы раз подряд: прежде шесть сбоев делали
+                    // его «не отправлено», а на мобильной сети и через мосты
+                    // Tor шесть повторов очереди — полминуты без связи
+                    // (запись экрана 2026-12-16: «Non inviato» у сообщений,
+                    // которые ушли бы сами через минуту). Предел — время
+                    // (`fail_stale_sends`), а не число попыток.
                     self.storage
                         .set_message_status(&message.id, MessageStatus::Pending, now)?;
                     stopped.insert(message.chat_id);
@@ -253,7 +253,6 @@ impl<T: Transport> Client<T> {
                 Err(_) => {
                     // Отказ ключа, получателя или сервера: повтором не
                     // уйдёт. «Не отправлено» — человек решит сам.
-                    self.forget_outbox_attempts(&message.id);
                     self.storage
                         .set_message_status(&message.id, MessageStatus::Failed, now)?;
                     report.failed = report.failed.saturating_add(1);
@@ -263,7 +262,7 @@ impl<T: Transport> Client<T> {
         Ok(report)
     }
 
-    /// «Не отправлено» — тому, что не ушло за пять минут (как в начале
+    /// «Не отправлено» — тому, что не ушло за полчаса (как в начале
     /// [`Client::flush_outbox_round`]); для доставки по переписками
     /// ([`Client::flush_outbox_peer`]). Возвращает, сколько таких.
     ///
@@ -360,19 +359,16 @@ impl<T: Transport> Client<T> {
         for (message, outcome) in series.iter().zip(outcomes) {
             match outcome {
                 Some(Ok(())) => {
-                    self.forget_outbox_attempts(&message.id);
                     report.sent = report.sent.saturating_add(1);
                 }
-                Some(Err(GasAppError::Network))
-                    if self.outbox_attempt(&message.id) < OUTBOX_NETWORK_ATTEMPTS =>
-                {
+                // Сеть — снова в очередь, сколько бы раз подряд (как выше).
+                Some(Err(GasAppError::Network)) => {
                     self.storage
                         .set_message_status(&message.id, MessageStatus::Pending, now)?;
                     report.offline = true;
                     report.remaining = report.remaining.saturating_add(1);
                 }
                 Some(Err(_)) => {
-                    self.forget_outbox_attempts(&message.id);
                     self.storage
                         .set_message_status(&message.id, MessageStatus::Failed, now)?;
                     report.failed = report.failed.saturating_add(1);
@@ -568,7 +564,6 @@ impl<T: Transport> Client<T> {
         if !self.storage.requeue_failed(id, now)? {
             return Ok(false);
         }
-        self.forget_outbox_attempts(id);
         if let Some(chat) = self.storage.message_chat(id)? {
             self.storage.touch_chat(&chat, Some(id), now)?;
         }
@@ -646,22 +641,6 @@ impl<T: Transport> Client<T> {
             names.insert(derive_chat_id(own, &PublicKeyBytes::new(key)), username);
         }
         Ok(names)
-    }
-
-    /// Ещё одна неудачная попытка; возвращает, сколько их было до неё.
-    fn outbox_attempt(&self, id: &MessageId) -> u32 {
-        self.outbox_attempts.lock().map_or(0, |mut attempts| {
-            let count = attempts.entry(*id).or_insert(0);
-            let before = *count;
-            *count = count.saturating_add(1);
-            before
-        })
-    }
-
-    fn forget_outbox_attempts(&self, id: &MessageId) {
-        if let Ok(mut attempts) = self.outbox_attempts.lock() {
-            attempts.remove(id);
-        }
     }
 }
 
