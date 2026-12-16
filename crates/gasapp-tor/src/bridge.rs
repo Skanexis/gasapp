@@ -48,6 +48,15 @@ const RELAY_BUFFER: usize = 16 * 1024;
 /// медленной сети, а не мёртвой, и срок молчания растёт ([`StallClock`]).
 const STALL_MEMORY: Duration = Duration::from_mins(2);
 
+/// Самый медленный живой канал от телефона к серверу, байт в секунду
+/// (плохой 3G, EDGE): по нему срок молчания растёт с размером запроса
+/// ([`drain`]).
+const SLOW_UPLINK: u64 = 16 * 1024;
+
+/// Столько запроса уходит сразу (первое окно TCP): за него срок
+/// молчания не растёт — сообщения, приём и чтения сторожатся как прежде.
+const FIRST_WINDOW: usize = 16 * 1024;
+
 /// Способ открыть поток до назначения.
 pub(crate) trait Connector: Send + Sync + 'static {
     /// Открытый поток.
@@ -117,9 +126,10 @@ impl StallClock {
         self.after_at(Instant::now())
     }
 
-    /// Зависание случилось.
-    pub(crate) fn note(&self) {
-        self.note_at(Instant::now());
+    /// Зависание случилось. `true` — не первое подряд: прошлое было
+    /// недавно (за [`STALL_MEMORY`]).
+    pub(crate) fn note(&self) -> bool {
+        self.note_at(Instant::now())
     }
 
     fn after_at(&self, now: Instant) -> Duration {
@@ -134,14 +144,16 @@ impl StallClock {
         self.base.saturating_mul(1_u32 << count.min(2))
     }
 
-    fn note_at(&self, now: Instant) {
-        if let Ok(mut recent) = self.recent.lock() {
-            let fresh = recent
-                .1
-                .is_some_and(|at| now.saturating_duration_since(at) < STALL_MEMORY);
-            recent.0 = if fresh { recent.0.saturating_add(1) } else { 1 };
-            recent.1 = Some(now);
-        }
+    fn note_at(&self, now: Instant) -> bool {
+        let Ok(mut recent) = self.recent.lock() else {
+            return false;
+        };
+        let fresh = recent
+            .1
+            .is_some_and(|at| now.saturating_duration_since(at) < STALL_MEMORY);
+        recent.0 = if fresh { recent.0.saturating_add(1) } else { 1 };
+        recent.1 = Some(now);
+        fresh
     }
 }
 
@@ -336,6 +348,73 @@ fn opening(chunk: &[u8]) -> Option<Opening> {
     Some(Opening::Request(wait))
 }
 
+/// Сколько молчания сверх обычного срока дать запросу в `bytes`: после
+/// последнего байта, отданного мостом, запрос ещё идёт к серверу — из
+/// буфера сокета (на сотовой сети это мегабайты) и окон Tor, со скоростью
+/// канала. Первые [`FIRST_WINDOW`] уходят сразу и сроку не прибавляют.
+///
+/// 🔴 Прежде срок считался от последнего байта, отданного мосту: фото на
+/// медленной сети ещё шло из буфера, а мост уже решал «зависло», рвал
+/// загрузку и выбрасывал пути — и платформа слала весь файл заново.
+fn drain(bytes: usize) -> Duration {
+    let behind = u64::try_from(bytes.saturating_sub(FIRST_WINDOW)).unwrap_or(u64::MAX);
+    Duration::from_millis(
+        behind
+            .saturating_mul(1_000)
+            .checked_div(SLOW_UPLINK)
+            .unwrap_or(u64::MAX),
+    )
+}
+
+/// Начало ответа — отказ сервера, а не ответ на запрос: `429` (предел
+/// частоты) либо `5xx` (узел перегружен или обновляется).
+fn refused(response: &[u8]) -> bool {
+    let Some(rest) = response.strip_prefix(b"HTTP/1.") else {
+        return false;
+    };
+    matches!(rest.get(2..5), Some([b'5', _, _] | [b'4', b'2', b'9']))
+}
+
+/// 🔐 Заголовок `Host` без номера группы: `g7.api.gasapp.invalid` →
+/// `api.gasapp.invalid`; `None` — номера нет.
+///
+/// Номер в имени нужен только своему мосту — по нему он выбирает цепочку
+/// ([`socks`]). Номер — хеш имени собеседника (`gasapp_net::Grouping`), и
+/// дошедший до сервера, он говорил бы, о ком запрос: например, копия
+/// сообщения своему второму устройству называла бы собеседника.
+fn without_group(head: &[u8]) -> Option<Vec<u8>> {
+    const NAME: &[u8] = b"\r\nhost:";
+    let end = head
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .unwrap_or(head.len());
+    let lower = head.get(..end)?.to_ascii_lowercase();
+    let line = lower
+        .windows(NAME.len())
+        .position(|window| window == NAME)?;
+    let mut start = line.checked_add(NAME.len())?;
+    while lower
+        .get(start)
+        .is_some_and(|byte| *byte == b' ' || *byte == b'\t')
+    {
+        start = start.checked_add(1)?;
+    }
+    let number = lower.get(start..)?.strip_prefix(b"g")?;
+    let digits = number
+        .iter()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    if digits == 0 || number.get(digits) != Some(&b'.') {
+        return None;
+    }
+    // `g`, цифры и точка.
+    let cut = start.checked_add(digits)?.checked_add(2)?;
+    let mut ungrouped = Vec::with_capacity(head.len());
+    ungrouped.extend_from_slice(head.get(..start)?);
+    ungrouped.extend_from_slice(head.get(cut..)?);
+    Some(ungrouped)
+}
+
 /// Пересылка, которая замечает мёртвый путь и обходит медленный.
 ///
 /// * Запрос ушёл, а за `after` (у долгого опроса — за его ожидание и
@@ -428,6 +507,8 @@ struct Relay<'a, C: Connector> {
     after: Duration,
     /// Срок молчания у текущего (у долгого опроса — дольше).
     silence: Duration,
+    /// Сколько байт текущего запроса отдано основному пути ([`drain`]).
+    sent: usize,
     /// Следить ли: сокет уведомлений молчит по своей природе.
     watching: bool,
     from_upstream: ReadHalf<C::Stream>,
@@ -457,6 +538,7 @@ impl<'a, C: Connector> Relay<'a, C> {
             hedging: connector.hedging(target),
             after,
             silence: after,
+            sent: 0,
             watching: true,
             from_upstream,
             to_upstream,
@@ -473,7 +555,7 @@ impl<'a, C: Connector> Relay<'a, C> {
     fn stall_deadline(&self) -> Option<tokio::time::Instant> {
         self.asked
             .filter(|_| self.watching)
-            .and_then(|at| at.checked_add(self.silence))
+            .and_then(|at| at.checked_add(self.silence.saturating_add(drain(self.sent))))
     }
 
     /// Когда слать копию: запрос дошёл целиком, ответа нет, копии не было.
@@ -483,12 +565,16 @@ impl<'a, C: Connector> Relay<'a, C> {
         }
         let hedging = self.hedging?;
         self.request.as_ref()?.whole()?;
-        self.asked?.checked_add(hedging.after())
+        self.asked?
+            .checked_add(hedging.after().saturating_add(drain(self.sent)))
     }
 
     /// Кусок запроса от платформы — основному пути.
     async fn client_said(&mut self, chunk: &[u8]) -> Option<Relayed> {
-        match opening(chunk) {
+        let opening = opening(chunk);
+        let ungrouped = opening.as_ref().and_then(|_| without_group(chunk));
+        let chunk = ungrouped.as_deref().unwrap_or(chunk);
+        match opening {
             Some(Opening::WebSocket) => {
                 self.watching = false;
                 self.request = None;
@@ -496,6 +582,7 @@ impl<'a, C: Connector> Relay<'a, C> {
             }
             Some(Opening::Request(wait)) => {
                 self.silence = wait.map_or(self.after, |wait| wait.saturating_add(WAIT_GRACE));
+                self.sent = 0;
                 self.started = wait.is_none().then(Instant::now);
                 self.request = self
                     .hedging
@@ -520,6 +607,7 @@ impl<'a, C: Connector> Relay<'a, C> {
             Err(_) if self.watching => return Some(Relayed::Stalled),
             Ok(Err(_)) | Err(_) => return Some(Relayed::Closed),
         }
+        self.sent = self.sent.saturating_add(chunk.len());
         self.asked = Some(tokio::time::Instant::now());
         None
     }
@@ -610,6 +698,12 @@ impl<'a, C: Connector> Relay<'a, C> {
 
     /// Байты от сервера запасным путём: он ответил первым — дальше
     /// соединение идёт им, основной закрывается.
+    ///
+    /// Отказ ([`refused`]: `429`, `5xx`) первым не побеждает, пока основной
+    /// путь жив: ждём его ответа. 🔴 Прежде побеждал любой первый байт —
+    /// и ответ «200», который вот-вот пришёл бы медленной цепочкой,
+    /// выбрасывался ради мгновенного «429» от общего на всех Tor предела
+    /// частоты балансировщика: платформа видела «нет связи» и повторяла.
     async fn spare_said<W: AsyncWrite + Unpin>(
         &mut self,
         read: io::Result<usize>,
@@ -623,11 +717,16 @@ impl<'a, C: Connector> Relay<'a, C> {
             }
             Ok(size) => size,
         };
+        let chunk = buffer.get(..size).unwrap_or_default();
+        if self.upstream_open && refused(chunk) {
+            tracing::debug!("tor bridge: the spare path was refused, waiting for the primary");
+            self.spare = None;
+            return None;
+        }
         let (from, to) = self.spare.take()?;
         self.from_upstream = from;
         self.to_upstream = to;
         self.upstream_open = true;
-        let chunk = buffer.get(..size).unwrap_or_default();
         if let Some(hedging) = self.hedging {
             hedging.learn(chunk);
         }
@@ -908,9 +1007,9 @@ mod tests {
         let start = Instant::now();
         assert_eq!(clock.after_at(start), Duration::from_secs(10));
 
-        clock.note_at(start);
+        assert!(!clock.note_at(start), "первое зависание");
         assert_eq!(clock.after_at(start), Duration::from_secs(20));
-        clock.note_at(start);
+        assert!(clock.note_at(start), "второе подряд");
         clock.note_at(start);
         clock.note_at(start);
         assert_eq!(
@@ -1255,6 +1354,205 @@ mod tests {
         assert_eq!(
             connector.spares.load(std::sync::atomic::Ordering::SeqCst),
             1
+        );
+    }
+
+    /// Сервер, который отвечает `reply` на каждый кусок — через `delay`.
+    async fn replying(delay: Duration, reply: &'static [u8]) -> u16 {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .expect("сервер");
+        let port = listener.local_addr().expect("адрес").port();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buffer = [0_u8; 4096];
+                    while let Ok(size) = socket.read(&mut buffer).await {
+                        if size == 0 {
+                            break;
+                        }
+                        tokio::time::sleep(delay).await;
+                        if socket.write_all(reply).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        port
+    }
+
+    /// Сервер, который отвечает, лишь приняв запрос целиком (по
+    /// `Content-Length`), и не сразу — как узел, сохраняющий загрузку.
+    async fn storing(delay: Duration) -> u16 {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .expect("сервер");
+        let port = listener.local_addr().expect("адрес").port();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut got = Vec::new();
+                    let mut buffer = vec![0_u8; RELAY_BUFFER];
+                    while let Ok(size) = socket.read(&mut buffer).await {
+                        if size == 0 {
+                            break;
+                        }
+                        got.extend_from_slice(buffer.get(..size).unwrap_or_default());
+                        let Some(end) = got.windows(4).position(|window| window == b"\r\n\r\n")
+                        else {
+                            continue;
+                        };
+                        let head = String::from_utf8_lossy(got.get(..end).unwrap_or_default())
+                            .to_ascii_lowercase();
+                        let length: usize = head
+                            .lines()
+                            .find_map(|line| line.strip_prefix("content-length:"))
+                            .and_then(|value| value.trim().parse().ok())
+                            .unwrap_or(0);
+                        if got.len() >= end.saturating_add(4).saturating_add(length) {
+                            tokio::time::sleep(delay).await;
+                            if socket.write_all(ANSWER).await.is_err() {
+                                break;
+                            }
+                            got.clear();
+                        }
+                    }
+                });
+            }
+        });
+        port
+    }
+
+    /// Отказ запасным путём не побеждает медленный, но живой ответ
+    /// основного: платформа получает «200», а не «429».
+    #[tokio::test]
+    async fn a_refused_copy_does_not_beat_a_slow_answer() {
+        const REFUSED: &[u8] = b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\n\r\n";
+        let (port, connector) = spared_bridge(
+            replying(Duration::from_millis(600), ANSWER).await,
+            replying(Duration::ZERO, REFUSED).await,
+            Duration::from_millis(100),
+        )
+        .await;
+        let (mut socket, _) = request(port, "gasapp.example.org").await;
+
+        socket
+            .write_all(b"GET /v1/discovery/username/bob HTTP/1.1\r\nHost: x\r\n\r\n")
+            .await
+            .expect("запрос");
+        assert_eq!(
+            answer(&mut socket, Duration::from_secs(3)).await.as_deref(),
+            Some(ANSWER),
+            "ответ основного пути, а не отказ копии"
+        );
+        assert_eq!(
+            connector.spares.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "копия уходила"
+        );
+        assert!(!connector.won.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    /// ⚡ Большая загрузка ещё идёт к серверу из буферов после последнего
+    /// байта моста — её молчание не «зависание»; маленький запрос с тем же
+    /// молчанием по-прежнему рвётся.
+    #[tokio::test]
+    async fn a_large_upload_may_take_its_time() {
+        let pause = Duration::from_millis(500);
+        let (port, connector) =
+            watched_bridge(storing(pause).await, Duration::from_millis(200)).await;
+        let (mut socket, _) = request(port, "gasapp.example.org").await;
+        let body = vec![7_u8; 64 * 1024];
+        let mut upload = format!(
+            "POST /v1/attachments/blob HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        upload.extend_from_slice(&body);
+        socket.write_all(&upload).await.expect("загрузка");
+        assert_eq!(
+            answer(&mut socket, Duration::from_secs(3)).await.as_deref(),
+            Some(ANSWER),
+            "загрузку оборвали"
+        );
+        assert!(!connector.stalled.load(std::sync::atomic::Ordering::SeqCst));
+
+        let (port, connector) =
+            watched_bridge(storing(pause).await, Duration::from_millis(200)).await;
+        let (mut socket, _) = request(port, "gasapp.example.org").await;
+        socket
+            .write_all(
+                b"POST /v1/sealed/messages HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\n{}",
+            )
+            .await
+            .expect("отправка");
+        let mut rest = Vec::new();
+        let closed = timeout(Duration::from_secs(3), socket.read_to_end(&mut rest)).await;
+        assert!(closed.is_ok(), "маленький запрос сторожится как прежде");
+        assert!(connector.stalled.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    /// 🔐 Номер группы из имени моста до сервера не доходит.
+    #[tokio::test]
+    async fn the_group_number_never_reaches_the_server() {
+        let (port, _) = watched_bridge(echo().await, Duration::from_secs(2)).await;
+        let (mut socket, _) = request(port, "gasapp.example.org").await;
+        socket
+            .write_all(b"GET /v1/kt/heads HTTP/1.1\r\nHost: g2147483655.api.gasapp.invalid\r\n\r\n")
+            .await
+            .expect("запрос");
+        let seen = b"GET /v1/kt/heads HTTP/1.1\r\nHost: api.gasapp.invalid\r\n\r\n";
+        let mut back = vec![0_u8; seen.len()];
+        socket.read_exact(&mut back).await.expect("эхо");
+        assert_eq!(back, seen);
+    }
+
+    #[test]
+    fn a_group_host_is_ungrouped() {
+        assert_eq!(
+            without_group(
+                b"POST /v1/sealed/messages HTTP/1.1\r\nHost: g7.api.gasapp.invalid\r\nContent-Length: 2\r\n\r\n{}"
+            )
+            .as_deref(),
+            Some(&b"POST /v1/sealed/messages HTTP/1.1\r\nHost: api.gasapp.invalid\r\nContent-Length: 2\r\n\r\n{}"[..])
+        );
+        assert_eq!(
+            without_group(b"GET / HTTP/1.1\r\nhost:g12.x.invalid\r\n\r\n").as_deref(),
+            Some(&b"GET / HTTP/1.1\r\nhost:x.invalid\r\n\r\n"[..])
+        );
+        for kept in [
+            &b"GET / HTTP/1.1\r\nHost: gasapp.example.org\r\n\r\n"[..],
+            b"GET / HTTP/1.1\r\nHost: api.gasapp.invalid\r\n\r\n",
+            b"GET / HTTP/1.1\r\nHost: g.api.gasapp.invalid\r\n\r\n",
+            b"POST / HTTP/1.1\r\nHost: x\r\n\r\n\r\nHost: g7.y",
+        ] {
+            assert!(
+                without_group(kept).is_none(),
+                "{}",
+                String::from_utf8_lossy(kept)
+            );
+        }
+    }
+
+    #[test]
+    fn refusals_and_slow_uploads_are_recognised() {
+        assert!(refused(b"HTTP/1.1 429 Too Many Requests\r\n"));
+        assert!(refused(b"HTTP/1.1 503 Service Unavailable\r\n"));
+        assert!(refused(b"HTTP/1.0 502 Bad Gateway\r\n"));
+        assert!(!refused(b"HTTP/1.1 200 OK\r\n"));
+        assert!(!refused(b"HTTP/1.1 404 Not Found\r\n"));
+        assert!(!refused(b"HTTP/1.1 5"), "кода не видно — не отказ");
+        assert!(!refused(b"{\"error\":503}"));
+
+        assert_eq!(drain(3_000), Duration::ZERO, "сообщение — как прежде");
+        assert_eq!(
+            drain(FIRST_WINDOW.saturating_add(16 * 1024)),
+            Duration::from_secs(1)
+        );
+        assert_eq!(
+            drain(FIRST_WINDOW.saturating_add(2 * 1024 * 1024)),
+            Duration::from_secs(128)
         );
     }
 }
