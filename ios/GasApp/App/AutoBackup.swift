@@ -91,6 +91,12 @@ final class AutoBackup {
 
     /// Выключить: ключ уходит с устройства. Копия на сервере остаётся,
     /// если её не удалили (`deleteFromServer`).
+    ///
+    /// Следующая копия файлом начнётся полным снимком. 🔴 Прежде она
+    /// продолжала цепочку, что лежит (или лежала) на сервере: файл-инкремент
+    /// без серверных звеньев не восстанавливается, и единственная копия,
+    /// сохранённая человеком, оказывалась бесполезной. Ядро дождётся копии
+    /// на сервер, если она ещё идёт.
     func disable() {
         SecureStore.remove(Self.keyItem)
         SecureStore.remove(Self.replaceItem)
@@ -100,6 +106,9 @@ final class AutoBackup {
         serverBytes = nil
         outcome = .none
         enabled = false
+        if let messenger = try? CoreStore.shared.current() {
+            Background.detach { _ = try? messenger.forgetBackupChain() }
+        }
     }
 
     /// При входе и возвращении в приложение: копия, если пришёл срок.

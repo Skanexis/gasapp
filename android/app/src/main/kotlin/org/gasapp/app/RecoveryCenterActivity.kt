@@ -564,8 +564,9 @@ class RecoveryCenterActivity : AppCompatActivity() {
                 runCatching { Core.messenger().forgetBackupChain() }
                     .onSuccess {
                         // Новый ключ — новая копия на сервере: подтверждение
-                        // ключа включит её заново (см. onStart).
-                        AutoBackup.disable(this)
+                        // ключа включит её заново (см. onStart). Цепочка уже
+                        // забыта — здесь, до выключения.
+                        AutoBackup.disable(this, forgetChain = false)
                         serverBytes = null
                         startActivity(Intent(this, RecoveryKeyActivity::class.java))
                     }

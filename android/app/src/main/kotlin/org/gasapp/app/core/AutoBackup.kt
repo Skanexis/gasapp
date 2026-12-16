@@ -95,16 +95,25 @@ object AutoBackup {
     /**
      * Выключить: ключ уходит с устройства. Копия на сервере остаётся,
      * если её не удалили ([deleteFromServer]).
+     *
+     * `forgetChain` — следующая копия файлом начнётся полным снимком.
+     * 🔴 Прежде она продолжала цепочку, что лежит (или лежала) на сервере:
+     * файл-инкремент без серверных звеньев не восстанавливается, и
+     * единственная копия, сохранённая человеком, оказывалась бесполезной.
+     * Ядро дождётся копии на сервер, если она ещё идёт.
      */
-    fun disable(context: Context) {
+    fun disable(context: Context, forgetChain: Boolean = true) {
         keyFile(context).delete()
         prefs(context).edit().clear().apply()
         BackupKeyVault.destroy()
         outcome = Outcome.None
+        if (forgetChain) {
+            AppScope.launch(Dispatchers.IO) { runCatching { Core.messenger().forgetBackupChain() } }
+        }
     }
 
-    /** 🔐 Стирание аккаунта: ни ключа, ни его следов. */
-    fun forget(context: Context) = disable(context)
+    /** 🔐 Стирание аккаунта: ни ключа, ни его следов (база стирается сама). */
+    fun forget(context: Context) = disable(context, forgetChain = false)
 
     /** При входе и возвращении на экран: копия, если пришёл срок. */
     fun runIfDue(context: Context) {

@@ -402,12 +402,19 @@ impl Messenger {
 
     /// Удаляет копию этого ключа с нашего сервера.
     ///
+    /// 🔐 Ждёт копию, которая уже идёт (`backup_running`): иначе её
+    /// загрузка, дошедшая после удаления, заводила ячейку снова — и после
+    /// «удалить копию» или удаления аккаунта полная копия переписки
+    /// оставалась на сервере на год. Копия собирается минуты (Argon2id,
+    /// загрузка через Tor) — звать в фоновом потоке.
+    ///
     /// # Errors
     ///
     /// [`FfiError::InvalidArgument`] — recovery key не разбирается;
     /// [`FfiError::Network`] — сервер недоступен.
     pub fn delete_server_backup(&self, recovery_key: String) -> Result<(), FfiError> {
         let secret = slot_secret(&recovery_key)?;
+        let _running = self.backup_running.lock().map_err(|_| FfiError::Panic)?;
         guard(|| self.client.delete_server_backup(&secret))
     }
 
@@ -534,6 +541,8 @@ impl Messenger {
     ///
     /// [`FfiError::Core`] — запись не удалась.
     pub fn forget_backup_chain(&self) -> Result<(), FfiError> {
+        // Копия, что идёт сейчас, записала бы цепочку снова — дождаться её.
+        let _running = self.backup_running.lock().map_err(|_| FfiError::Panic)?;
         let client = self.client()?;
 
         guard(|| client.forget_backup_chain())
