@@ -129,6 +129,12 @@ object EmbeddedTor {
         }
         lastUserBridges = bridges
 
+        // Отсчёт «долго подключается» для подсказки о своих мостах
+        // ([needsUserBridges]) — и с новой попытки, а не только со смены
+        // мостов: прежде он шёл от первого запуска процесса, и любая
+        // минутная потеря готовности часы спустя выглядела блокировкой.
+        val wasRunning = status().running
+
         val noBackup = context.applicationContext.noBackupFilesDir
         val tor = File(noBackup, "tor")
 
@@ -168,8 +174,9 @@ object EmbeddedTor {
 
         if (port != 0) installAuthenticator()
 
-        // Отсчёт «долго подключается» — заново при каждой смене пути.
-        if (effective != lastEffective) {
+        // Отсчёт «долго подключается» — заново при каждой смене пути и
+        // каждом новом запуске.
+        if (effective != lastEffective || !wasRunning) {
             lastEffective = effective
             startedAt = System.currentTimeMillis()
         }
@@ -269,15 +276,44 @@ object EmbeddedTor {
      */
     fun needsUserBridges(context: Context): Boolean {
         val status = status()
-        val blocked = status.running && !status.ready &&
-            (status.stalled || System.currentTimeMillis() - startedAt > SLOW_MS)
+        val blocked = looksBlocked(status, startedAt)
 
         return blocked && !refreshing &&
             (status.bridges || automaticBridges(context).isEmpty())
     }
 
-    /** Шёл ли Tor в прошлый раз через мосты без участия человека. */
-    fun usesBuiltin(context: Context): Boolean = prefs(context).getBoolean(KEY_BUILTIN, false)
+    /**
+     * Шёл ли Tor в прошлый раз через мосты без участия человека.
+     *
+     * Помнится [BRIDGES_FOR_MS], дальше — снова напрямую; решение прежних
+     * сборок (без срока) снимается однажды ([KEY_RECHECK]). 🔴 Прежде —
+     * навсегда: один обрыв связи при подключении — и телефон там, где Tor
+     * не блокируют, навсегда ходил через чужие перегруженные мосты
+     * (запись экрана из Италии 2026-12-16). Если и правда блокируют,
+     * сторож вернёт мосты за [SLOW_MS]. 🔐 Цена — раз в неделю прямая
+     * попытка: провайдер видит попытку подключиться к Tor.
+     */
+    fun usesBuiltin(context: Context): Boolean {
+        val prefs = prefs(context)
+        if (!prefs.getBoolean(KEY_BUILTIN, false)) return false
+        val decided = prefs.getLong(KEY_BUILTIN_AT, 0L)
+        val recheck = !prefs.getBoolean(KEY_RECHECK, false)
+        val expired = decided > 0L && System.currentTimeMillis() - decided > BRIDGES_FOR_MS
+        if (!recheck && !expired) return true
+        prefs.edit().putBoolean(KEY_RECHECK, true).putBoolean(KEY_BUILTIN, false).apply()
+        return false
+    }
+
+    /** Tor понадобились мосты: дальше через них — [BRIDGES_FOR_MS] с этой минуты. */
+    private fun rememberBuiltin(context: Context) {
+        val prefs = prefs(context)
+        if (prefs.getBoolean(KEY_BUILTIN, false)) return
+        prefs.edit()
+            .putBoolean(KEY_BUILTIN, true)
+            .putLong(KEY_BUILTIN_AT, System.currentTimeMillis())
+            .putBoolean(KEY_RECHECK, true)
+            .apply()
+    }
 
     /**
      * Следит за подключением, пока Tor не готов, и при признаках
@@ -291,18 +327,35 @@ object EmbeddedTor {
         if (watcher?.isActive == true) return
 
         watcher = watchScope.launch {
+            // Блокировка — подключение не движется, а не «идёт долго»: отсчёт
+            // от последнего роста процента. 🔴 Без сети, в фоне (Doze режет
+            // сеть свёрнутому) и со сбитыми часами Tor стоит не из-за
+            // блокировки — мосты не помогли бы, а запомнились бы.
+            var lastPercent = -1
+            var progressAt = System.currentTimeMillis()
             while (true) {
                 delay(WATCH_MS)
                 val status = status()
 
                 // Остановлен или готов — следить не за чем.
                 if (!status.running || status.ready) return@launch
-                if (!looksBlocked(status, startedAt)) continue
+                val now = System.currentTimeMillis()
+                if (status.percent.toInt() > lastPercent) {
+                    lastPercent = status.percent.toInt()
+                    progressAt = now
+                }
+                if (NetworkWatch.offline || !AppVisibility.onScreen || ClockCheck.off) {
+                    progressAt = now
+                    continue
+                }
+                if (!status.stalled && now - progressAt <= SLOW_MS) continue
+                lastPercent = -1
+                progressAt = now
 
                 if (!status.bridges) {
                     // Напрямую не выходит — сразу на мосты, какие есть,
                     // а свежие ищутся уже во время их попытки.
-                    prefs(context).edit().putBoolean(KEY_BUILTIN, true).apply()
+                    rememberBuiltin(context)
                     if (automaticBridges(context).isNotEmpty()) ensureStarted(context, emptyList())
                 }
 
@@ -375,6 +428,55 @@ object EmbeddedTor {
     fun stop() {
         runCatching { stopEmbeddedTor() }
         port = 0
+    }
+
+    /** Когда начались сбои приёма подряд при «готовом» Tor; 0 — сбоев нет. */
+    @Volatile
+    private var failingSince = 0L
+
+    @Volatile
+    private var failures = 0
+
+    /** Последний перезапуск из-за молчания сервера. */
+    @Volatile
+    private var lastHeal = 0L
+
+    /** Приём удался — сервер отвечает. */
+    fun requestSucceeded() {
+        failures = 0
+        failingSince = 0L
+    }
+
+    /**
+     * Приём не удался. Через Tor один-два сбоя — обычное дело (цепочка
+     * перестраивается сама), но если при «готовом» Tor сервер молчит
+     * [SILENT_RESTART_MS] — Tor заново (с кэшем каталога это секунды).
+     *
+     * 🔴 Прежде не перезапускался вовсе: умер мост или охранный узел — а
+     * Tor по-прежнему «готов», и связи не было до смены сети. На записи
+     * экрана 2026-12-16 (iPhone, та же логика) перезапуск лечил за 5 с.
+     * Без сети у телефона перезапуск ничего не даст — и не считается.
+     * Блокирует (остановка и запуск Tor) — звать не из главного потока.
+     */
+    fun requestFailed(context: Context) {
+        if (NetworkWatch.offline) return
+        val status = status()
+        if (!status.running || !status.ready) return
+        val now = System.currentTimeMillis()
+        failures++
+        if (failingSince == 0L) failingSince = now
+        if (failures < 2 || now - failingSince < SILENT_RESTART_MS || now - lastHeal < RESTART_GAP_MS) return
+        restartForHeal(context, now)
+    }
+
+    @Synchronized
+    private fun restartForHeal(context: Context, now: Long) {
+        if (now - lastHeal < RESTART_GAP_MS) return
+        failures = 0
+        failingSince = 0L
+        lastHeal = now
+        runCatching { stopEmbeddedTor() }
+        ensureStarted(context, lastUserBridges)
     }
 
     /** Порт запущенного моста; 0 — не запущен. */
@@ -502,6 +604,21 @@ object EmbeddedTor {
 
     /** Tor понадобились мосты — дальше сразу через них. */
     private const val KEY_BUILTIN = "tor_builtin_bridges"
+
+    /** Когда понадобились мосты (мс с 1970) — для [BRIDGES_FOR_MS]. */
+    private const val KEY_BUILTIN_AT = "tor_builtin_bridges_at"
+
+    /** Решение «нужны мосты» прежних сборок снято (сборка 2026-12-16). */
+    private const val KEY_RECHECK = "tor_builtin_recheck1"
+
+    /** Сколько помнить, что Tor нужны мосты. */
+    private const val BRIDGES_FOR_MS = 7 * 24 * 60 * 60_000L
+
+    /** Столько ни один приём не прошёл при «готовом» Tor — перезапуск. */
+    private const val SILENT_RESTART_MS = 20_000L
+
+    /** Перезапуски из-за молчания сервера — не чаще. */
+    private const val RESTART_GAP_MS = 60_000L
 
     /**
      * Свежие мосты от moat, строка на мост.

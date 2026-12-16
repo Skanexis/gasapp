@@ -1704,6 +1704,16 @@ class ChatActivity : AppCompatActivity() {
                         runCatching {
                             Core.messenger()
                                 .receiveMessagesWaiting(device, 0u, System.currentTimeMillis())
+                        }.also { result ->
+                            // Сервер молчит при «готовом» Tor — Tor заново
+                            // (`EmbeddedTor.requestFailed`).
+                            if (NetworkProxy.viaEmbeddedTor) {
+                                if (result.isSuccess) {
+                                    EmbeddedTor.requestSucceeded()
+                                } else {
+                                    EmbeddedTor.requestFailed(applicationContext)
+                                }
+                            }
                         }
                     }
                     if (outcome.isSuccess) {

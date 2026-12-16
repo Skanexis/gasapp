@@ -50,6 +50,16 @@ final class NetworkController: @unchecked Sendable {
     private var searching = false
     /// Сторож подключения: при признаках блокировки — мосты сами.
     private var watcher: Task<Void, Never>?
+    /// Есть ли у телефона сеть (NWPathMonitor) и на экране ли приложение.
+    /// Без сети и в фоне Tor «не движется» по причинам, к блокировке
+    /// отношения не имеющим, — сторож это блокировкой не считает.
+    private var online = true
+    private var foreground = true
+    /// Когда начались сбои подряд при «готовом» Tor; `nil` — сбоев нет.
+    private var failingSince: Date?
+    /// Последний перезапуск Tor из-за молчания сервера: не чаще
+    /// `Auto.restartGap` — иначе плохая сеть гоняла бы его по кругу.
+    private var lastHealRestart = Date.distantPast
 
     private static let stopped = FfiTorStatus(
         running: false, ready: false, percent: 0, stalled: false, port: 0, isolatedPort: 0,
@@ -140,10 +150,17 @@ final class NetworkController: @unchecked Sendable {
     private func pathChanged(_ path: NWPath) {
         guard path.status == .satisfied else {
             pathWasDown = true
+            lock.withLock { online = false }
             // 🔋 Сети нет вовсе — приём и очередь не стучатся в пустоту:
             // вернувшаяся сеть разбудит их сама (ниже).
             Task { @MainActor in Inbox.shared.setDeviceOnline(false) }
             return
+        }
+        lock.withLock {
+            // Сеть вернулась — отсчёт «Tor не движется» заново: пока её не
+            // было, стоять он и должен был.
+            if !online { lastProgressAt = Date() }
+            online = true
         }
         Task { @MainActor in Inbox.shared.setDeviceOnline(true) }
         let signature = Self.signature(of: path)
@@ -295,6 +312,20 @@ final class NetworkController: @unchecked Sendable {
         }
     }
 
+    /// Приложение на экране (`true`) или ушло в фон (`AppModel`).
+    ///
+    /// 🔴 Приостановленное приложение не движет Tor, а часы идут: прежде
+    /// сторож, проснувшись после фона, видел «не готов и не движется уже
+    /// минуту» и переводил Tor на мосты — навсегда, хотя сеть Tor не
+    /// блокирует (запись экрана из Италии 2026-12-16: «Tor tramite bridge»,
+    /// «Nessuna connessione»). Вернулось на экран — отсчёт заново.
+    func setForeground(_ value: Bool) {
+        lock.withLock {
+            if value, !foreground { lastProgressAt = Date() }
+            foreground = value
+        }
+    }
+
     /// Приложение снова на экране после `seconds` в фоне.
     func didReturnToForeground(afterSeconds seconds: TimeInterval) {
         lock.lock()
@@ -337,24 +368,61 @@ final class NetworkController: @unchecked Sendable {
 
     /// Запрос удался.
     func requestSucceeded() {
-        lock.lock(); failuresInRow = 0; lock.unlock()
+        lock.lock(); failuresInRow = 0; failingSince = nil; lock.unlock()
     }
 
     /// Запрос не прошёл. Через Tor это обычное дело: цепочка до
     /// onion-сервиса рвётся, и Tor сам строит новую за секунды. Поэтому
-    /// перезапуск — только когда порт моста мёртв (iOS забрала сокет у
-    /// приостановленного приложения) или сбоев подряд очень много.
-    /// Прежде Tor перезапускался после трёх сбоев — подключение заново с
-    /// нуля, полминуты без связи: «Tor постоянно выбивает».
+    /// не после первых сбоев, а когда сервер молчит долго: порт моста
+    /// мёртв (iOS забрала сокет у приостановленного приложения), сбоев
+    /// подряд очень много или ни один запрос не прошёл `Auto.silentRestart`.
+    ///
+    /// 🔴 Прежде при живом порту ждали двенадцати сбоев подряд, а каждый
+    /// приём через мёртвый мост ждёт своего таймаута: «Нет связи» висела
+    /// минутами, хотя перезапуск Tor (с кэшем каталога — секунды) лечил
+    /// сразу — на записи экрана 2026-12-16 после него всё ушло за 5 с.
+    /// Без сети у телефона перезапуск ничего не даст — и не считается.
     func requestFailed() {
         lock.lock(); defer { lock.unlock() }
-        guard case .tor = mode ?? .direct else { return }
+        guard case .tor = mode ?? .direct, online else { return }
+        let now = Date()
         failuresInRow += 1
-        guard failuresInRow >= 3, cached.ready else { return }
-        if NetworkController.portAlive(cached.port), failuresInRow < Auto.hopelessFailures {
-            return
+        let since = failingSince ?? now
+        failingSince = since
+        guard failuresInRow >= 2, cached.ready else { return }
+        let silentLong = now.timeIntervalSince(since) >= Auto.silentRestart
+            && now.timeIntervalSince(lastHealRestart) >= Auto.restartGap
+        guard silentLong || failuresInRow >= Auto.hopelessFailures
+            || !NetworkController.portAlive(cached.port) else { return }
+        restartForHealLocked(at: now)
+    }
+
+    /// «Повторить» на полосе «Нет связи»: человек видит, что связи нет, —
+    /// Tor заново сразу, не дожидаясь счёта сбоев. Прежде кнопка лишь
+    /// спрашивала сервер ещё раз тем же мёртвым путём, и полоса не уходила,
+    /// сколько ни нажимай (запись экрана 2026-12-16). Напрямую и через свой
+    /// прокси — свежие соединения.
+    func healNow() {
+        let viaTor: Bool = lock.withLock {
+            guard case .tor = mode ?? .direct else { return false }
+            // Tor и так подключается — перезапуск только отбросил бы ход.
+            let now = Date()
+            if cached.ready, NetworkRoute.current != .closed,
+               now.timeIntervalSince(lastHealRestart) >= Auto.healGap {
+                restartForHealLocked(at: now)
+            }
+            return true
         }
+        if !viaTor { PlatformTransport.resetConnections() }
+    }
+
+    /// Перезапуск Tor из-за молчания сервера. Сторож мостов его
+    /// блокировкой не сочтёт: Tor только что был готов (`Auto.recover`).
+    private func restartForHealLocked(at now: Date) {
         failuresInRow = 0
+        failingSince = nil
+        lastHealRestart = now
+        lastReadyAt = now
         NetworkRoute.current = .closed
         startTorLocked(restart: .force)
     }
@@ -580,8 +648,29 @@ final class NetworkController: @unchecked Sendable {
         static let recover: TimeInterval = 90
         /// Столько сбоев подряд при живом порту — всё-таки перезапуск.
         static let hopelessFailures = 12
+        /// Столько ни один запрос не прошёл при «готовом» Tor — перезапуск.
+        static let silentRestart: TimeInterval = 20
+        /// Перезапуски из-за молчания сервера — не чаще.
+        static let restartGap: TimeInterval = 60
+        /// «Повторить» человека — не чаще (двойное нажатие — один раз).
+        static let healGap: TimeInterval = 8
         /// Не чаще одного запроса к Tor Project за это время.
         static let freshRetry: TimeInterval = 90
+        /// Когда мосты стали нужны (секунды с 1970) — для `bridgesFor`.
+        static let decidedKey = "gasapp.tor.bridgesDecidedAt"
+        /// Решение «здесь Tor блокируют» снято однажды у всех (сборка
+        /// 2026-12-16): прежде его могли принять ошибочно, и снять его
+        /// было нечем.
+        static let recheckKey = "gasapp.tor.bridgesRecheck1"
+        /// Сколько помнить, что Tor нужны мосты; дальше — снова напрямую,
+        /// и если и правда блокируют, сторож вернёт мосты за `slow`.
+        ///
+        /// 🔴 Прежде — навсегда. Один обрыв связи при подключении (метро,
+        /// фон, VPN) — и телефон в Италии навсегда ходил через чужие
+        /// перегруженные мосты: «Нет связи», сообщения по минуте.
+        /// 🔐 Цена — раз в неделю прямая попытка там, где Tor блокируют:
+        /// провайдер видит попытку подключиться к Tor (не содержимое).
+        static let bridgesFor: TimeInterval = 7 * 24 * 3600
     }
 
     private var freshBridges: [String] {
@@ -597,12 +686,29 @@ final class NetworkController: @unchecked Sendable {
         }
     }
 
+    /// Нужны ли Tor мосты без участия человека. Помнится `Auto.bridgesFor`;
+    /// решение прежних сборок (без срока) снимается однажды.
     private var useBridges: Bool {
         get {
             Self.migrateBridgeDefaults()
-            return SecureStore.int(Auto.useKey) == 1
+            guard SecureStore.int(Auto.useKey) == 1 else { return false }
+            let decided = SecureStore.int(Auto.decidedKey)
+            let recheck = SecureStore.int(Auto.recheckKey) != 1
+            let expired = decided > 0 && Date().timeIntervalSince1970 - Double(decided) > Auto.bridgesFor
+            guard recheck || expired else { return true }
+            SecureStore.set(1, for: Auto.recheckKey, access: .afterFirstUnlock)
+            SecureStore.set(0, for: Auto.useKey, access: .afterFirstUnlock)
+            return false
         }
-        set { SecureStore.set(newValue ? 1 : 0, for: Auto.useKey, access: .afterFirstUnlock) }
+        set {
+            let was = SecureStore.int(Auto.useKey) == 1
+            SecureStore.set(newValue ? 1 : 0, for: Auto.useKey, access: .afterFirstUnlock)
+            // Срок — от перехода на мосты, а не от каждого подтверждения.
+            if newValue, !was {
+                SecureStore.set(Int(Date().timeIntervalSince1970), for: Auto.decidedKey, access: .afterFirstUnlock)
+                SecureStore.set(1, for: Auto.recheckKey, access: .afterFirstUnlock)
+            }
+        }
     }
 
     /// Однократный перенос из UserDefaults версий до аудита 2026-11-28:
@@ -683,6 +789,12 @@ final class NetworkController: @unchecked Sendable {
             if status.percent > lastPercent {
                 lastPercent = status.percent
                 lastProgressAt = now
+            }
+            // Без сети, в фоне и со сбитыми часами Tor стоит не из-за
+            // блокировки — мосты тут не помогут, а запомнились бы.
+            guard online, foreground, !ClockCheck.off else {
+                lastProgressAt = now
+                return false
             }
             // Был готов только что — Tor восстанавливает цепочки сам.
             if now.timeIntervalSince(lastReadyAt) < Auto.recover { return false }

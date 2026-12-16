@@ -232,6 +232,8 @@ final class AppModel {
         switch scene {
         case .active:
             setCover(false)
+            // Сторож мостов Tor: отсчёт «не движется» — с этой секунды.
+            NetworkController.shared.setForeground(true)
             // Прогон снова на экране: отсюда и до ухода в фон смерть
             // процесса — это сбой, и следующий запуск её назовёт
             // (`gasapp-ffi/src/health.rs`).
@@ -285,6 +287,7 @@ final class AppModel {
             setCover(true)
         case .background:
             setCover(true)
+            NetworkController.shared.setForeground(false)
             // Свёрнутое приложение система вправе снять когда угодно, и
             // это не сбой: прогон закрывается здесь.
             noteRunActive(false)

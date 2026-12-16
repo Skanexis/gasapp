@@ -404,9 +404,15 @@ class ChatListActivity : AppCompatActivity() {
                     // Только забрать и сохранить — список не ждёт доделок
                     // приёма (сеть, через Tor секунды); они — следом, в фоне.
                     val fetched = withContext(Dispatchers.IO) {
-                        runCatching {
+                        val ok = runCatching {
                             Core.messenger().receiveMessagesWaiting(device, 0u, System.currentTimeMillis())
                         }.isSuccess
+                        // Сервер молчит при «готовом» Tor — Tor заново
+                        // (`EmbeddedTor.requestFailed`), а не ждать смены сети.
+                        if (NetworkProxy.viaEmbeddedTor) {
+                            if (ok) EmbeddedTor.requestSucceeded() else EmbeddedTor.requestFailed(applicationContext)
+                        }
+                        ok
                     }
                     if (fetched) {
                         NotificationHub.fetched(startedAt)
