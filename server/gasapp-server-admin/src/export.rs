@@ -91,6 +91,8 @@ pub struct Diagnostics {
     pub health: Health,
     /// Замеры по этапам.
     pub stages: Vec<StageSummary>,
+    /// Место резервных копий на сервере, байт (карточка Problems).
+    pub backup_bytes: i64,
     /// Версии приложений, присылавшие замеры.
     pub versions: Vec<String>,
     /// Решения модерации по видам, за период журнала.
@@ -130,6 +132,7 @@ pub async fn collect(
         )
         .await?,
         versions: gasapp_server_db::perf::versions(pool, speed_filter.hours).await?,
+        backup_bytes: gasapp_server_db::backups::total_bytes(pool).await?,
         actions: insights::journal_counts(pool, journal_filter.days).await?,
         rows: insights::journal(pool, journal_filter).await?,
     })
@@ -408,15 +411,10 @@ fn digest_speed(out: &mut String, data: &Diagnostics) {
         "\nSPEED · {} h · {measurements} measurements · versions seen: {versions}",
         data.speed.hours
     );
-    if all.is_empty() {
-        out.push_str(
-            "  no measurements in this window; apps send a summary every 10 minutes and when backgrounded\n",
-        );
-        return;
-    }
 
-    // Поломки — первыми: их видно по замерам самим (`crate::problems`).
-    let problems = crate::problems::find(&data.stages);
+    // Поломки — первыми: их видно по замерам и состоянию сервера самим
+    // (`crate::problems`), и место для копий — даже без замеров.
+    let problems = crate::problems::all(&data.stages, data.backup_bytes);
     if !problems.is_empty() {
         out.push_str("\n  PROBLEMS\n");
         for problem in &problems {
@@ -426,6 +424,12 @@ fn digest_speed(out: &mut String, data: &Diagnostics) {
                 problem.title, problem.platform, problem.route, problem.detail
             );
         }
+    }
+    if all.is_empty() {
+        out.push_str(
+            "  no measurements in this window; apps send a summary every 10 minutes and when backgrounded\n",
+        );
+        return;
     }
 
     digest_health(out, &all, data.speed.hours);
@@ -685,7 +689,7 @@ pub fn json(data: &Diagnostics) -> String {
             "bucket_bounds_ms": BUCKETS_MS,
             "buckets_note": "one count per bound, last count is everything slower than the last bound",
             "versions_seen": data.versions,
-            "problems": crate::problems::find(&data.stages)
+            "problems": crate::problems::all(&data.stages, data.backup_bytes)
                 .iter()
                 .map(|problem| serde_json::json!({
                     "platform": problem.platform,
@@ -831,6 +835,7 @@ mod tests {
                 stage("direct", "receive fetch", 4, 800, 1),
             ],
             versions: vec!["1.3.3".to_owned()],
+            backup_bytes: 0,
             actions: vec![("account_deleted".to_owned(), 4)],
             rows: vec![JournalRow {
                 id: 212,

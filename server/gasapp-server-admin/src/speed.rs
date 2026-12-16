@@ -147,17 +147,18 @@ fn health(rows: &[StageSummary]) -> String {
     html
 }
 
-/// Карточка «Problems» — поломки, найденные по замерам сами
-/// ([`crate::problems`]), первой на странице. Нет поломок — нет карточки.
-fn problems(rows: &[StageSummary]) -> String {
-    let found = crate::problems::find(rows);
+/// Карточка «Problems» — поломки, найденные по замерам и состоянию
+/// сервера сами ([`crate::problems`]), первой на странице. Нет поломок —
+/// нет карточки.
+fn problems(rows: &[StageSummary], backup_bytes: i64) -> String {
+    let found = crate::problems::all(rows, backup_bytes);
     if found.is_empty() {
         return String::new();
     }
     let mut html = String::from(
         "<div class=\"card mb-4 border-danger\"><div class=\"card-header\">\
          <h3 class=\"card-title text-danger\">Problems</h3>\
-         <span class=\"ms-auto text-secondary small\">found in the measurements of all users</span></div>\
+         <span class=\"ms-auto text-secondary small\">found in the measurements of all users and on the server</span></div>\
          <div class=\"list-group list-group-flush\">",
     );
     for problem in found {
@@ -180,7 +181,12 @@ fn problems(rows: &[StageSummary]) -> String {
 #[must_use]
 // Полосы фильтров, кнопки и таблицы: одна разметка.
 #[allow(clippy::too_many_lines)]
-pub fn html(rows: &[StageSummary], versions: &[String], filter: &Filter) -> String {
+pub fn html(
+    rows: &[StageSummary],
+    versions: &[String],
+    filter: &Filter,
+    backup_bytes: i64,
+) -> String {
     let mut html = String::from("<div class=\"d-flex flex-wrap gap-2 mb-3\">");
     for (hours, label) in PERIODS {
         let active = if hours == filter.hours {
@@ -239,6 +245,9 @@ pub fn html(rows: &[StageSummary], versions: &[String], filter: &Filter) -> Stri
         ),
     ]));
 
+    // Состояние сервера — и без замеров.
+    html.push_str(&problems(rows, backup_bytes));
+
     if rows.is_empty() {
         html.push_str(
             "<div class=\"card\"><div class=\"card-body text-secondary\">No measurements in this period yet. \
@@ -247,7 +256,6 @@ pub fn html(rows: &[StageSummary], versions: &[String], filter: &Filter) -> Stri
         return html;
     }
 
-    html.push_str(&problems(rows));
     html.push_str(&health(rows));
 
     for (route, title) in [("tor", "Tor"), ("direct", "Direct"), ("proxy", "Own proxy")] {
@@ -369,6 +377,7 @@ mod tests {
             ],
             &[],
             &Filter::parse(None, None),
+            0,
         );
         assert!(html.contains(">App health<"));
         let died = html.find("app died at").expect("смерть");
@@ -401,9 +410,22 @@ mod tests {
             &[row("tor", "send queued → sent"), row("direct", "net <b>")],
             &["1.3.3".to_owned()],
             &Filter::parse(None, None),
+            0,
         );
         assert!(html.contains(">Tor<") && html.contains(">Direct<"));
         assert!(html.contains("text-danger"), "4 с — красным");
         assert!(!html.contains("<b>"));
+    }
+
+    #[test]
+    fn backup_storage_is_shown_without_measurements() {
+        let used = gasapp_server_db::backups::NEW_SLOTS_UP_TO;
+        let html = html(&[], &[], &Filter::parse(None, None), used);
+        let problems = html.find(">Problems<").expect("поломки");
+        let empty = html.find("No measurements").expect("пусто");
+        assert!(problems < empty, "место для копий — и без замеров");
+        assert!(html.contains("full for new backups"));
+        let calm = super::html(&[], &[], &Filter::parse(None, None), 0);
+        assert!(!calm.contains(">Problems<"), "мало занято — карточки нет");
     }
 }

@@ -40,6 +40,8 @@ const MIN_CATCH_UPS: i64 = 5;
 const MIN_OPENS: i64 = 20;
 /// Запас пуст слишком часто: такая доля открытий строила цепочку с нуля, %.
 const DRY_SHARE_PERCENT: i64 = 25;
+/// Место для резервных копий на сервере: с такой доли потолка — карточка, %.
+const BACKUP_WARN_PERCENT: i64 = 60;
 
 /// Вид поломки.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +58,8 @@ pub enum Kind {
     SlowCatchUp,
     /// Запаса прогретых цепочек Tor не хватает.
     WarmPoolDry,
+    /// Место для резервных копий на сервере заканчивается.
+    BackupStorage,
     /// Система снимает приложение.
     Killed,
 }
@@ -73,6 +77,16 @@ pub struct Problem {
     pub title: String,
     /// Чем подтверждено и что это обычно значит.
     pub detail: String,
+}
+
+/// Всё, что показывает карточка: состояние сервера (место для копий,
+/// `backup_bytes` — [`gasapp_server_db::backups::total_bytes`]) — первым,
+/// затем поломки по замерам ([`find`]).
+#[must_use]
+pub fn all(rows: &[StageSummary], backup_bytes: i64) -> Vec<Problem> {
+    let mut found: Vec<Problem> = backup_storage(backup_bytes).into_iter().collect();
+    found.extend(find(rows));
+    found
 }
 
 /// Поломки по сводке этапов (версии вместе либо одна версия).
@@ -297,6 +311,42 @@ fn warm_pool_dry(rows: &[StageSummary]) -> Vec<Problem> {
     found
 }
 
+/// Место для резервных копий на сервере заканчивается.
+///
+/// 🔴 Зачем: загрузка копий анонимна, и забить место мусором может кто
+/// угодно. Новые копии сервер принимает лишь до трёх четвертей потолка
+/// (`NEW_SLOTS_UP_TO`), дальше — только те, что уже лежат; карточка
+/// говорит об этом заранее, с [`BACKUP_WARN_PERCENT`].
+fn backup_storage(used: i64) -> Option<Problem> {
+    use gasapp_server_db::backups::{NEW_SLOTS_UP_TO, TOTAL_BACKUP_BYTES};
+
+    let percent = used
+        .saturating_mul(100)
+        .checked_div(TOTAL_BACKUP_BYTES)
+        .unwrap_or(0);
+    if percent < BACKUP_WARN_PERCENT {
+        return None;
+    }
+    let title = if used >= NEW_SLOTS_UP_TO {
+        "Backup storage is full for new backups"
+    } else {
+        "Backup storage is filling up"
+    };
+    Some(Problem {
+        kind: Kind::BackupStorage,
+        platform: "server".to_owned(),
+        route: "backups".to_owned(),
+        title: title.to_owned(),
+        detail: format!(
+            "{} of {} used ({percent}%). Above {} the server refuses new backups; \
+             backups already stored keep updating. A sudden jump means junk uploads.",
+            crate::bytes(used),
+            crate::bytes(TOTAL_BACKUP_BYTES),
+            crate::bytes(NEW_SLOTS_UP_TO),
+        ),
+    })
+}
+
 /// Система снимает приложение (`app died at …`).
 fn deaths(rows: &[StageSummary]) -> Vec<Problem> {
     rows.iter()
@@ -408,6 +458,32 @@ mod tests {
         assert_eq!(found[0].kind, Kind::SlowCatchUp);
         assert_eq!(found[0].platform, "ios");
         assert!(found[0].detail.contains("10000 ms"), "{}", found[0].detail);
+    }
+
+    /// Место для копий: до 60 % — молчит, дальше — карточка, с трёх
+    /// четвертей — «новые не принимаются»; и она первая в списке.
+    #[test]
+    fn backup_storage_is_named_before_it_runs_out() {
+        use gasapp_server_db::backups::{NEW_SLOTS_UP_TO, TOTAL_BACKUP_BYTES};
+
+        let half = TOTAL_BACKUP_BYTES / 2;
+        assert!(all(&[], half).is_empty());
+
+        // 5/8 от 32 ГБ — ровно 20 ГБ, без остатка от деления.
+        let filling = all(&[], TOTAL_BACKUP_BYTES / 8 * 5);
+        assert_eq!(filling.len(), 1);
+        assert_eq!(filling[0].kind, Kind::BackupStorage);
+        assert_eq!(filling[0].title, "Backup storage is filling up");
+        let detail = &filling[0].detail;
+        assert!(
+            detail.starts_with("20.0 GB of 32.0 GB used (62%)"),
+            "{detail}"
+        );
+
+        let rows = [row("ios", "tor", "app died at receive", 3, 0)];
+        let full = all(&rows, NEW_SLOTS_UP_TO);
+        assert_eq!(full[0].title, "Backup storage is full for new backups");
+        assert_eq!(full.len(), 2, "и поломки по замерам — следом");
     }
 
     /// Пустой запас назван; полный и редкий — нет.

@@ -556,14 +556,15 @@ async fn speed_page(
             gasapp_server_db::perf::summary(&state.pool, filter.hours, filter.app.as_deref())
                 .await?;
         let versions = gasapp_server_db::perf::versions(&state.pool, 720).await?;
-        Ok::<_, gasapp_server_db::repo::RepoError>((rows, versions))
+        let backups = gasapp_server_db::backups::total_bytes(&state.pool).await?;
+        Ok::<_, gasapp_server_db::repo::RepoError>((rows, versions, backups))
     }
     .await;
     match found {
-        Ok((rows, versions)) => Html(layout(
+        Ok((rows, versions, backups)) => Html(layout(
             "Speed",
             &csrf,
-            &speed::html(&rows, &versions, &filter),
+            &speed::html(&rows, &versions, &filter, backups),
         ))
         .into_response(),
         Err(error) => {

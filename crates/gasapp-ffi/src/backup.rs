@@ -333,8 +333,11 @@ impl Messenger {
         }
 
         // Инкремент — только поверх ровно той цепочки, что помнит
-        // устройство: звенья 0..=n подряд и n — его последнее.
-        let fresh = chain_end(&links) != plan.generation();
+        // устройство: звенья 0..=n подряд и n — его последнее. И не
+        // длиннее недели (`SERVER_LINKS_BEFORE_FULL`): дальше — свежий
+        // полный снимок, и он заменяет на сервере все прежние звенья.
+        let fresh =
+            chain_end(&links) != plan.generation() || links.len() >= SERVER_LINKS_BEFORE_FULL;
 
         let mut outcome =
             self.seal_step(&plan, &key, fresh, device_label.as_deref(), now_millis)?;
@@ -907,6 +910,17 @@ impl Messenger {
     }
 }
 
+/// Звеньев в ячейке на сервере, после которых копия начинается заново
+/// полным снимком: при ежедневной копии — раз в неделю.
+///
+/// 🔐 На сервере у человека одна копия — полный снимок и изменения за
+/// дни после него; новый снимок заменяет все прежние звенья разом. Пока
+/// его нет, в старом снимке живёт и то, что человек уже удалил на
+/// телефоне. Решение владельца (2026-12-16): на сервере — только свежая
+/// копия. Прежде новый снимок шёл раз в 30 звеньев (как у копий файлом,
+/// `gasapp_core::backup::INCREMENTS_BEFORE_FULL`) — до месяца.
+const SERVER_LINKS_BEFORE_FULL: usize = 7;
+
 /// Секрет ячейки на сервере из записи recovery key.
 fn slot_secret(recovery_key: &str) -> Result<String, FfiError> {
     let key = RecoveryKey::parse(recovery_key).map_err(|_| FfiError::InvalidArgument)?;
@@ -1165,5 +1179,43 @@ mod server_flow_tests {
         // Удаление убирает ячейку.
         new_phone.delete_server_backup(key.clone()).unwrap();
         assert_eq!(new_phone.server_backup_info(key).unwrap().links, 0);
+    }
+
+    /// 🔐 Неделя ежедневных копий — и следующая идёт свежим полным
+    /// снимком: на сервере остаётся только он.
+    #[test]
+    fn a_week_of_changes_is_folded_into_a_fresh_snapshot() {
+        let server = Arc::new(FakeServer::default());
+        let dir = tempfile::tempdir().unwrap();
+        let phone = open(&server, &dir, "phone.db");
+        let key = crate::backup::generate_recovery_key().unwrap().display;
+
+        for day in 0..super::SERVER_LINKS_BEFORE_FULL {
+            phone.set_setting_bool(format!("day_{day}"), true).unwrap();
+            let made = phone
+                .backup_to_server(key.clone(), None, false, 1_000)
+                .unwrap();
+            assert_eq!(made.is_full, day == 0, "день {day}");
+        }
+        assert_eq!(
+            generations(&server, &key).len(),
+            super::SERVER_LINKS_BEFORE_FULL
+        );
+
+        let fresh = phone
+            .backup_to_server(key.clone(), None, false, 2_000)
+            .unwrap();
+        assert!(fresh.stored && fresh.is_full && fresh.generation == 0);
+        assert_eq!(
+            generations(&server, &key),
+            vec![0],
+            "прежние звенья заменены"
+        );
+
+        // Свежий снимок — целая копия: новый телефон получает всё.
+        let new_phone = open(&server, &dir, "new.db");
+        let links = new_phone.fetch_server_backup(key.clone()).unwrap();
+        new_phone.restore_backup(key, links, 3_000).unwrap();
+        assert!(new_phone.setting_bool("day_6".to_owned(), false).unwrap());
     }
 }

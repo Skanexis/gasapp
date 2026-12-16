@@ -268,6 +268,61 @@ async fn deleting_a_slot_removes_every_link() {
     assert_eq!(put(&state, &key, 1, b"inc").await, StatusCode::NOT_FOUND);
 }
 
+/// Ячейка секрета — как её называет сервер (SHA-256 от секрета).
+fn slot_of(key: &str) -> [u8; 32] {
+    let mut raw = [0u8; 32];
+    hex::decode_to_slice(key, &mut raw).unwrap();
+    <sha2::Sha256 as sha2::Digest>::digest(raw).into()
+}
+
+/// 🔐 Место для копий: новые ячейки упираются в свою долю потолка, а
+/// копии, что уже лежат, обновляются до полного потолка — мусор из
+/// новых ячеек не лишает людей их копий.
+#[tokio::test]
+async fn new_slots_stop_before_stored_backups_do() {
+    use gasapp_server_db::backups::{put_link_within, Ceilings};
+    use gasapp_server_db::repo::RepoError;
+
+    let state = require_state!();
+    let key = secret();
+    assert_eq!(put(&state, &key, 0, b"full").await, StatusCode::NO_CONTENT);
+    let stored = slot_of(&key);
+
+    // Для новых ячеек места уже нет, всего — сколько угодно.
+    let tight = Ceilings {
+        total: i64::MAX,
+        new_slots: 0,
+    };
+    let fresh = slot_of(&secret());
+    assert!(matches!(
+        put_link_within(&state.pool, &fresh, 0, b"junk", tight).await,
+        Err(RepoError::QuotaExceeded)
+    ));
+    assert!(
+        put_link_within(&state.pool, &stored, 1, b"inc", tight)
+            .await
+            .is_ok(),
+        "инкремент своей ячейки — в запас"
+    );
+    assert!(
+        put_link_within(&state.pool, &stored, 0, b"full2", tight)
+            .await
+            .is_ok(),
+        "свежий снимок своей ячейки — тоже"
+    );
+
+    // Исчерпан весь потолок — тогда и своей ячейке нет.
+    let full = Ceilings {
+        total: 0,
+        new_slots: 0,
+    };
+    assert!(matches!(
+        put_link_within(&state.pool, &stored, 1, b"inc", full).await,
+        Err(RepoError::QuotaExceeded)
+    ));
+    assert_eq!(list(&state, &key).await, vec![(0, 5)]);
+}
+
 /// Ячейка, которой не касались год, удаляется очисткой.
 #[tokio::test]
 async fn stale_slots_are_purged() {
@@ -275,9 +330,7 @@ async fn stale_slots_are_purged() {
     let key = secret();
     assert_eq!(put(&state, &key, 0, b"full").await, StatusCode::NO_CONTENT);
 
-    let mut raw = [0u8; 32];
-    hex::decode_to_slice(&key, &mut raw).unwrap();
-    let slot: [u8; 32] = <sha2::Sha256 as sha2::Digest>::digest(raw).into();
+    let slot = slot_of(&key);
     sqlx::query("UPDATE backup_slots SET touched_on = CURRENT_DATE - 366 WHERE slot_id = $1")
         .bind(slot.as_slice())
         .execute(&state.pool)

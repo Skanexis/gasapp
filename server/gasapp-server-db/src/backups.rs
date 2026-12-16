@@ -35,6 +35,34 @@ pub const MAX_SLOT_BYTES: i64 = 128 * 1024 * 1024;
 /// целиком.
 pub const TOTAL_BACKUP_BYTES: i64 = 32 * 1024 * 1024 * 1024;
 
+/// До стольких байт всего принимаются **новые** ячейки: три четверти
+/// [`TOTAL_BACKUP_BYTES`]. Остальное — запас для копий, что уже лежат.
+///
+/// 🔐 Загрузка анонимна: новую ячейку заводит кто угодно, за одну лишь
+/// работу над звеном. Без запаса поток мусорных ячеек занимал потолок
+/// целиком, и ежедневные копии всех людей получали «места нет» — до
+/// года, пока мусор не истечёт. Теперь новые ячейки упираются в три
+/// четверти, а копии людей продолжают обновляться в последней четверти;
+/// карточка Problems админ-центра говорит об этом заранее.
+pub const NEW_SLOTS_UP_TO: i64 = 24 * 1024 * 1024 * 1024;
+
+/// Потолки места копий ([`put_link_within`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ceilings {
+    /// Всего, байт.
+    pub total: i64,
+    /// До скольких байт всего принимаются новые ячейки.
+    pub new_slots: i64,
+}
+
+impl Ceilings {
+    /// Рабочие: [`TOTAL_BACKUP_BYTES`] и [`NEW_SLOTS_UP_TO`].
+    pub const DEFAULT: Self = Self {
+        total: TOTAL_BACKUP_BYTES,
+        new_slots: NEW_SLOTS_UP_TO,
+    };
+}
+
 /// Наибольший номер звена (`gasapp_backup::MAX_CHAIN_LEN` − 1).
 pub const MAX_GENERATION: i32 = 127;
 
@@ -60,13 +88,30 @@ pub struct LinkInfo {
 /// * [`RepoError::Conflict`] — звено не продолжает цепочку ячейки либо
 ///   ячейка переросла [`MAX_SLOT_BYTES`]: клиенту начинать заново
 ///   полным снимком;
-/// * [`RepoError::QuotaExceeded`] — общий потолок исчерпан;
+/// * [`RepoError::QuotaExceeded`] — общий потолок исчерпан (новой
+///   ячейке — [`NEW_SLOTS_UP_TO`]);
 /// * [`RepoError::Database`] — сбой базы.
 pub async fn put_link(
     pool: &PgPool,
     slot_id: &[u8; 32],
     generation: i32,
     payload: &[u8],
+) -> Result<(), RepoError> {
+    put_link_within(pool, slot_id, generation, payload, Ceilings::DEFAULT).await
+}
+
+/// [`put_link`] с заданными потолками — для проверки потолков без
+/// десятков гигабайт.
+///
+/// # Errors
+///
+/// Те же, что у [`put_link`].
+pub async fn put_link_within(
+    pool: &PgPool,
+    slot_id: &[u8; 32],
+    generation: i32,
+    payload: &[u8],
+    ceilings: Ceilings,
 ) -> Result<(), RepoError> {
     if payload.is_empty() || payload.len() > MAX_LINK_BYTES {
         return Err(RepoError::AttachmentTooLarge);
@@ -78,7 +123,12 @@ pub async fn put_link(
 
     let mut transaction = pool.begin().await?;
 
-    if generation == 0 {
+    let new_slot = if generation == 0 {
+        let existed: Option<i32> =
+            sqlx::query_scalar("SELECT 1 FROM backup_slots WHERE slot_id = $1 FOR UPDATE")
+                .bind(slot_id.as_slice())
+                .fetch_optional(&mut *transaction)
+                .await?;
         // Полный снимок: ячейка заводится либо начинается заново.
         sqlx::query(
             "INSERT INTO backup_slots (slot_id) VALUES ($1)
@@ -91,6 +141,7 @@ pub async fn put_link(
             .bind(slot_id.as_slice())
             .execute(&mut *transaction)
             .await?;
+        existed.is_none()
     } else {
         // Строка ячейки запирается: два инкремента одной цепочки не
         // проверят «последнее звено» одновременно.
@@ -131,7 +182,8 @@ pub async fn put_link(
         if used.saturating_add(size) > MAX_SLOT_BYTES {
             return Err(RepoError::Conflict);
         }
-    }
+        false
+    };
 
     // Гонка двух загрузок в разные ячейки даёт небольшое превышение
     // потолка, а не его обход.
@@ -140,7 +192,12 @@ pub async fn put_link(
     )
     .fetch_one(&mut *transaction)
     .await?;
-    if total.saturating_add(size) > TOTAL_BACKUP_BYTES {
+    let ceiling = if new_slot {
+        ceilings.new_slots
+    } else {
+        ceilings.total
+    };
+    if total.saturating_add(size) > ceiling {
         return Err(RepoError::QuotaExceeded);
     }
 
@@ -157,6 +214,20 @@ pub async fn put_link(
 
     transaction.commit().await?;
     Ok(())
+}
+
+/// Сколько места занимают копии всего, байт: для карточки Problems
+/// админ-центра (см. [`NEW_SLOTS_UP_TO`]).
+///
+/// # Errors
+///
+/// [`RepoError::Database`] — сбой базы.
+pub async fn total_bytes(pool: &PgPool) -> Result<i64, RepoError> {
+    Ok(sqlx::query_scalar(
+        "SELECT COALESCE(SUM(octet_length(payload)), 0)::BIGINT FROM backup_links",
+    )
+    .fetch_one(pool)
+    .await?)
 }
 
 /// Звенья ячейки по порядку; ячейки нет — пустой список.
