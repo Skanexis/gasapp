@@ -35,6 +35,11 @@ const MIN_TOR_STARTS: i64 = 3;
 const SLOW_CATCH_UP_MS: u32 = 5_000;
 /// Сколько возвратов нужно, чтобы судить о них.
 const MIN_CATCH_UPS: i64 = 5;
+/// Сколько открытий потока через Tor (из запаса и с нуля) нужно, чтобы
+/// судить о запасе прогретых цепочек.
+const MIN_OPENS: i64 = 20;
+/// Запас пуст слишком часто: такая доля открытий строила цепочку с нуля, %.
+const DRY_SHARE_PERCENT: i64 = 25;
 
 /// Вид поломки.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +54,8 @@ pub enum Kind {
     SlowTor,
     /// Новое при входе в приложение появляется долго.
     SlowCatchUp,
+    /// Запаса прогретых цепочек Tor не хватает.
+    WarmPoolDry,
     /// Система снимает приложение.
     Killed,
 }
@@ -76,6 +83,7 @@ pub fn find(rows: &[StageSummary]) -> Vec<Problem> {
     found.extend(slow_sends(rows));
     found.extend(slow_tor(rows));
     found.extend(slow_catch_up(rows));
+    found.extend(warm_pool_dry(rows));
     found.extend(deaths(rows));
     found
 }
@@ -245,6 +253,50 @@ fn slow_catch_up(rows: &[StageSummary]) -> Vec<Problem> {
         .collect()
 }
 
+/// Запаса прогретых цепочек Tor не хватает (`app tor open …`, приложения
+/// с 2026-12-16): заметная доля соединений строит цепочку с нуля.
+///
+/// 🔴 Зачем: размер запаса (`WARM_POOL` в `crates/gasapp-tor/src/lib.rs`)
+/// подбирался на глаз. Каждая лишняя цепочка — батарея телефона и цепочка
+/// встречи, которую строит onion-сервис сервера; поднимать — только когда
+/// здесь видно, что не хватает.
+fn warm_pool_dry(rows: &[StageSummary]) -> Vec<Problem> {
+    const COLD: &str = "app tor open cold (ms)";
+    let mut pairs: Vec<(&str, &str)> = rows
+        .iter()
+        .filter(|row| row.stage == COLD)
+        .map(|row| (row.platform.as_str(), row.route.as_str()))
+        .collect();
+    pairs.sort_unstable();
+    pairs.dedup();
+    let mut found = Vec::new();
+    for (platform, route) in pairs {
+        let cold = samples(rows, platform, route, COLD);
+        let pooled = samples(rows, platform, route, "app tor open hot (ms)")
+            .saturating_add(samples(rows, platform, route, "app tor open warm (ms)"));
+        let total = cold.saturating_add(pooled);
+        if total < MIN_OPENS || cold.saturating_mul(100) < total.saturating_mul(DRY_SHARE_PERCENT) {
+            continue;
+        }
+        let p50 = rows
+            .iter()
+            .filter(|row| row.platform == platform && row.route == route && row.stage == COLD)
+            .max_by_key(|row| row.samples)
+            .map_or(0, |row| row.percentile(50));
+        found.push(Problem {
+            kind: Kind::WarmPoolDry,
+            platform: platform.to_owned(),
+            route: route.to_owned(),
+            title: "Tor warm pool runs dry".to_owned(),
+            detail: format!(
+                "{cold} of {total} connections found no pre-built circuit and built one from \
+                 scratch (median ≤ {p50} ms). Raise WARM_POOL in crates/gasapp-tor/src/lib.rs."
+            ),
+        });
+    }
+    found
+}
+
 /// Система снимает приложение (`app died at …`).
 fn deaths(rows: &[StageSummary]) -> Vec<Problem> {
     rows.iter()
@@ -356,6 +408,24 @@ mod tests {
         assert_eq!(found[0].kind, Kind::SlowCatchUp);
         assert_eq!(found[0].platform, "ios");
         assert!(found[0].detail.contains("10000 ms"), "{}", found[0].detail);
+    }
+
+    /// Пустой запас назван; полный и редкий — нет.
+    #[test]
+    fn a_dry_warm_pool_is_named() {
+        let rows = [
+            row("ios", "tor", "app tor open cold (ms)", 9, 9),
+            row("ios", "tor", "app tor open warm (ms)", 15, 2),
+            row("ios", "tor", "app tor open hot (ms)", 6, 0),
+            row("android", "tor", "app tor open cold (ms)", 2, 9),
+            row("android", "tor", "app tor open warm (ms)", 40, 2),
+            row("ios", "direct", "app tor open cold (ms)", 5, 9),
+        ];
+        let found = find(&rows);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].kind, Kind::WarmPoolDry);
+        assert_eq!(found[0].platform, "ios");
+        assert!(found[0].detail.contains("9 of 30"), "{}", found[0].detail);
     }
 
     /// Медленное подключение Tor названо; быстрое и редкое — нет.

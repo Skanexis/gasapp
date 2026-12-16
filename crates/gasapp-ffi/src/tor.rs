@@ -14,7 +14,8 @@ use std::time::Instant;
 
 use gasapp_tor::moat::MoatError;
 use gasapp_tor::{
-    Allowlist, DirectFront, EmbeddedTor, FrontSettings, TorError, TorSettings, TorStatus,
+    Allowlist, DirectFront, EmbeddedTor, FrontSettings, OpenSource, TorError, TorSettings,
+    TorStatus,
 };
 use gasapp_types::GasAppError;
 
@@ -42,6 +43,25 @@ fn note_ready() {
         "app tor ready (ms)"
     };
     crate::perf::record(stage, at.elapsed());
+}
+
+/// Поток к серверу через Tor открыт: сколько ждали — в замеры, по тому,
+/// откуда цепочка (`app tor open … (ms)`). Доля `cold` против `hot` и
+/// `warm` показывает, хватает ли запаса прогретых цепочек (страница Speed,
+/// карточка Problems).
+fn note_open(source: OpenSource, elapsed: std::time::Duration) {
+    crate::perf::record(open_stage(source), elapsed);
+}
+
+/// Имя этапа открытия потока.
+fn open_stage(source: OpenSource) -> &'static str {
+    match source {
+        OpenSource::Group => "app tor open group (ms)",
+        OpenSource::Hot => "app tor open hot (ms)",
+        OpenSource::Warm => "app tor open warm (ms)",
+        OpenSource::Cold => "app tor open cold (ms)",
+        OpenSource::Shared => "app tor open shared (ms)",
+    }
 }
 
 /// Скоро анонимный запрос — сообщение, квитанция, «печатает»: встроенный
@@ -421,6 +441,7 @@ pub fn start_embedded_tor(settings: FfiTorSettings) -> Result<u16, FfiError> {
         if let Ok(mut started) = STARTED.lock() {
             *started = Some((began, with_bridges));
         }
+        gasapp_tor::observe_opens(note_open);
 
         Ok(port)
     }))
@@ -582,6 +603,34 @@ fn front_of(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Этапы открытия — те, что примет узел: `app …`, без лишних знаков
+    /// (`gasapp-server-api/src/perf.rs`, `stage_name_ok`), и все разные.
+    #[test]
+    fn open_stages_are_distinct_app_stages() {
+        let all = [
+            OpenSource::Group,
+            OpenSource::Hot,
+            OpenSource::Warm,
+            OpenSource::Cold,
+            OpenSource::Shared,
+        ]
+        .map(open_stage);
+        for stage in all {
+            assert!(stage.starts_with("app tor open "), "{stage}");
+            assert!(
+                stage
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '(' | ')')),
+                "{stage}"
+            );
+        }
+        let distinct: std::collections::HashSet<_> = all.iter().collect();
+        assert_eq!(distinct.len(), all.len());
+
+        note_open(OpenSource::Cold, std::time::Duration::from_millis(7));
+        assert!(crate::perf::unsent_has("app tor open cold (ms)"));
+    }
 
     #[test]
     fn tor_readiness_is_recorded_once_per_start() {

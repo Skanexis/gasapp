@@ -68,6 +68,37 @@ pub use socks::{Allowlist, OnionError};
 use bridge::Connector;
 use socks::Target;
 
+/// Откуда цепочка у потока к серверу ([`observe_opens`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenSource {
+    /// Цепочка разговора (`Target::group`), ещё свежая.
+    Group,
+    /// Из запаса — с уже открытым потоком.
+    Hot,
+    /// Из запаса — изоляция с готовой цепочкой встречи.
+    Warm,
+    /// Запас пуст: цепочка строится с нуля (секунды через Tor).
+    Cold,
+    /// Общая цепочка подписанных запросов.
+    Shared,
+}
+
+/// Кому сообщать об открытых потоках ([`observe_opens`]).
+static OPEN_OBSERVER: std::sync::OnceLock<fn(OpenSource, Duration)> = std::sync::OnceLock::new();
+
+/// Сообщать об открытых через Tor потоках к серверу: откуда цепочка и
+/// сколько ждали открытия. Один наблюдатель на процесс — замеры скорости
+/// (`gasapp-ffi`); повторный вызов ничего не меняет.
+///
+/// 🔴 Зачем: размер запаса прогретых цепочек (`WARM_POOL`) подбирался
+/// на глаз — «три не хватало, шести тоже». Как часто запас пуст и
+/// сообщение ждёт постройки с нуля, не было видно нигде. Теперь видно,
+/// и запас поднимается по замерам, а не наугад: каждая лишняя цепочка —
+/// это и батарея, и цепочка встречи, которую строит onion-сервис сервера.
+pub fn observe_opens(observer: fn(OpenSource, Duration)) {
+    let _ = OPEN_OBSERVER.set(observer);
+}
+
 /// Первая пауза между попытками бутстрапа; дальше удваивается.
 const RETRY_FIRST: Duration = Duration::from_secs(5);
 
@@ -1696,6 +1727,7 @@ impl<R: tor_rtcompat::Runtime> Connector for Arti<R> {
         let target = (target.host.clone(), target.port);
         let mut prefs = arti_prefs(&target.0);
         let mut hot = None;
+        let mut source = OpenSource::Shared;
         if self.isolated {
             // Цепочка группы, если она свежая: по ней поток открывается за
             // круг, а не за постройку. Иначе — открытый поток либо
@@ -1704,14 +1736,24 @@ impl<R: tor_rtcompat::Runtime> Connector for Arti<R> {
                 .then(|| self.paths.groups.token(group))
                 .flatten();
             let token = match known {
-                Some(token) => token,
+                Some(token) => {
+                    source = OpenSource::Group;
+                    token
+                }
                 None => match self.paths.warm.take(&target, tls) {
                     Some(Taken::Hot(stream, token)) => {
+                        source = OpenSource::Hot;
                         hot = Some(*stream);
                         token
                     }
-                    Some(Taken::Token(token)) => token,
-                    None => IsolationToken::new(),
+                    Some(Taken::Token(token)) => {
+                        source = OpenSource::Warm;
+                        token
+                    }
+                    None => {
+                        source = OpenSource::Cold;
+                        IsolationToken::new()
+                    }
                 },
             };
             // У открытого потока цепочка уже выбрана — изоляция ему не нужна.
@@ -1732,7 +1774,15 @@ impl<R: tor_rtcompat::Runtime> Connector for Arti<R> {
         let paths = (self.isolated && group != 0).then(|| Arc::clone(&self.paths));
         let forget = paths.map(|paths| (paths, group));
 
-        arti_open(client, target, prefs, hot, tls, front, forget)
+        let started = Instant::now();
+        let open = arti_open(client, target, prefs, hot, tls, front, forget);
+        async move {
+            let opened = open.await;
+            if let (Ok(_), Some(observer)) = (&opened, OPEN_OBSERVER.get()) {
+                observer(source, started.elapsed());
+            }
+            opened
+        }
     }
 
     /// Следить можно только за соединениями, TLS которых ведёт мост: в них
