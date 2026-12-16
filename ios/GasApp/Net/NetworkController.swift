@@ -60,6 +60,12 @@ final class NetworkController: @unchecked Sendable {
     /// Последний перезапуск Tor из-за молчания сервера: не чаще
     /// `Auto.restartGap` — иначе плохая сеть гоняла бы его по кругу.
     private var lastHealRestart = Date.distantPast
+    /// Последний сбой: сбой много позже прошлого — новый счёт
+    /// (`Auto.failureGap`).
+    private var lastFailureAt = Date.distantPast
+    /// Перезапусков из-за молчания подряд без удачного запроса между ними:
+    /// каждый следующий — вдвое позже.
+    private var healStreak = 0
 
     private static let stopped = FfiTorStatus(
         running: false, ready: false, percent: 0, stalled: false, port: 0, isolatedPort: 0,
@@ -368,7 +374,7 @@ final class NetworkController: @unchecked Sendable {
 
     /// Запрос удался.
     func requestSucceeded() {
-        lock.lock(); failuresInRow = 0; failingSince = nil; lock.unlock()
+        lock.lock(); failuresInRow = 0; failingSince = nil; healStreak = 0; lock.unlock()
     }
 
     /// Запрос не прошёл. Через Tor это обычное дело: цепочка до
@@ -386,14 +392,33 @@ final class NetworkController: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         guard case .tor = mode ?? .direct, online else { return }
         let now = Date()
+        // Сбой много позже прошлого — не продолжение того же молчания: между
+        // ними был фон, сон телефона или тишина без запросов. 🔴 Прежде один
+        // сбой до фона и один после возвращения через час давали «сервер
+        // молчит час» — и Tor перезапускался ровно тогда, когда сам
+        // перестраивал цепочки.
+        if now.timeIntervalSince(lastFailureAt) > Auto.failureGap {
+            failuresInRow = 0
+            failingSince = nil
+        }
+        lastFailureAt = now
         failuresInRow += 1
         let since = failingSince ?? now
         failingSince = since
         guard failuresInRow >= 2, cached.ready else { return }
-        let silentLong = now.timeIntervalSince(since) >= Auto.silentRestart
-            && now.timeIntervalSince(lastHealRestart) >= Auto.restartGap
-        guard silentLong || failuresInRow >= Auto.hopelessFailures
-            || !NetworkController.portAlive(cached.port) else { return }
+        if !NetworkController.portAlive(cached.port) {
+            restartForHealLocked(at: now)
+            return
+        }
+        // Перезапуск не помог (сбои идут и после него) — следующий вдвое
+        // позже, до 8 минут: недоступен, бывает, сервер, а не Tor
+        // (обновление, перегрузка), и перезапуск раз в минуту у каждого
+        // только мешал бы ему подняться.
+        let gap = Auto.restartGap * Double(1 << min(healStreak, 3))
+        guard now.timeIntervalSince(lastHealRestart) >= gap,
+              now.timeIntervalSince(since) >= Auto.silentRestart
+                || failuresInRow >= Auto.hopelessFailures else { return }
+        healStreak += 1
         restartForHealLocked(at: now)
     }
 
@@ -650,8 +675,11 @@ final class NetworkController: @unchecked Sendable {
         static let hopelessFailures = 12
         /// Столько ни один запрос не прошёл при «готовом» Tor — перезапуск.
         static let silentRestart: TimeInterval = 20
-        /// Перезапуски из-за молчания сервера — не чаще.
+        /// Перезапуски из-за молчания сервера — не чаще (растёт, пока
+        /// перезапуски не помогают).
         static let restartGap: TimeInterval = 60
+        /// Сбой позже этого после прошлого — новый счёт молчания.
+        static let failureGap: TimeInterval = 90
         /// «Повторить» человека — не чаще (двойное нажатие — один раз).
         static let healGap: TimeInterval = 8
         /// Не чаще одного запроса к Tor Project за это время.

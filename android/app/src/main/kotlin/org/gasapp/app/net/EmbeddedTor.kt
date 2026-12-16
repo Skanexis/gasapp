@@ -441,10 +441,19 @@ object EmbeddedTor {
     @Volatile
     private var lastHeal = 0L
 
+    /** Последний сбой приёма: сбой много позже прошлого — новый счёт. */
+    @Volatile
+    private var lastFailure = 0L
+
+    /** Перезапусков подряд без удачного приёма между ними ([restartGap]). */
+    @Volatile
+    private var healStreak = 0
+
     /** Приём удался — сервер отвечает. */
     fun requestSucceeded() {
         failures = 0
         failingSince = 0L
+        healStreak = 0
     }
 
     /**
@@ -463,18 +472,37 @@ object EmbeddedTor {
         val status = status()
         if (!status.running || !status.ready) return
         val now = System.currentTimeMillis()
+        // Сбой много позже прошлого — не продолжение того же молчания: между
+        // ними был фон, сон телефона или тишина без запросов. 🔴 Прежде
+        // один сбой до фона и один после возвращения через час давали
+        // «сервер молчит час» — и Tor перезапускался ровно тогда, когда сам
+        // перестраивал цепочки.
+        if (now - lastFailure > FAILURE_GAP_MS) {
+            failures = 0
+            failingSince = 0L
+        }
+        lastFailure = now
         failures++
         if (failingSince == 0L) failingSince = now
-        if (failures < 2 || now - failingSince < SILENT_RESTART_MS || now - lastHeal < RESTART_GAP_MS) return
+        if (failures < 2 || now - failingSince < SILENT_RESTART_MS || now - lastHeal < restartGap()) return
         restartForHeal(context, now)
     }
 
+    /**
+     * Пауза до следующего перезапуска: минута, а если перезапуск не помог
+     * (сбои идут и после него) — вдвое дольше, до 8 минут. Недоступен,
+     * бывает, сервер, а не Tor (обновление, перегрузка), и перезапуск раз в
+     * минуту у каждого только мешал бы ему подняться.
+     */
+    private fun restartGap(): Long = RESTART_GAP_MS shl minOf(healStreak, 3)
+
     @Synchronized
     private fun restartForHeal(context: Context, now: Long) {
-        if (now - lastHeal < RESTART_GAP_MS) return
+        if (now - lastHeal < restartGap()) return
         failures = 0
         failingSince = 0L
         lastHeal = now
+        healStreak++
         runCatching { stopEmbeddedTor() }
         ensureStarted(context, lastUserBridges)
     }
@@ -617,8 +645,11 @@ object EmbeddedTor {
     /** Столько ни один приём не прошёл при «готовом» Tor — перезапуск. */
     private const val SILENT_RESTART_MS = 20_000L
 
-    /** Перезапуски из-за молчания сервера — не чаще. */
+    /** Перезапуски из-за молчания сервера — не чаще (растёт, [restartGap]). */
     private const val RESTART_GAP_MS = 60_000L
+
+    /** Сбой позже этого после прошлого — новый счёт молчания. */
+    private const val FAILURE_GAP_MS = 90_000L
 
     /**
      * Свежие мосты от moat, строка на мост.
