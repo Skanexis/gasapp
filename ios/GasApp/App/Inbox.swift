@@ -360,12 +360,18 @@ final class Inbox {
         let network = NetworkController.shared
         // Ядро спрашивается в фоне: см. NetworkController.cached.
         _ = try? await Background.run { network.ensureRoute() }
-        // Tor ещё подключается — так и сказать, а не «Нет связи»: запрос
-        // всё равно не ушёл бы (маршрут закрыт).
+        // Tor ещё подключается — запрос всё равно не ушёл бы (маршрут
+        // закрыт), и ход подключения показывает полоса сама.
+        //
+        // 🔴 Прежде сюда писался текст «Подключение к Tor… N%» как ошибка
+        // приёма. Tor подключился — а «ошибка» ещё лежит, и полоса
+        // показывала «Нет связи с сервером», пока не пройдёт следующий
+        // приём (запись экрана 2026-12-16: «Nessuna connessione» сразу
+        // после «Tor tramite bridge… 85%»). Сбои, бывшие до подключения,
+        // к новому маршруту отношения не имеют — счёт заново.
         if network.isConnectingTor {
-            let percent = network.torStatus.percent
-            setLastError(L10n.t("Подключение к Tor… \(percent)%", "Connecting to Tor… \(percent)%",
-                                "Connessione a Tor… \(percent)%"))
+            failuresInRow = 0
+            setLastError(nil)
             return
         }
         do {

@@ -135,6 +135,11 @@ struct ChatListScreen: View {
             // Состояние подключения — полосой под заголовком (DESIGN.md).
             .safeAreaInset(edge: .top, spacing: 0) { ConnectionStrip() }
             .refreshable {
+                // Потянул вниз при «Нет связи» — это та же просьба, что
+                // «Повторить»: связь заново, а не тот же мёртвый путь.
+                if ConnectionStatus.shared.state == .offline {
+                    NetworkController.shared.healNow()
+                }
                 await inbox.receiveOnce()
                 await reload()
             }

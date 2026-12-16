@@ -141,7 +141,12 @@ struct ConnectionStrip: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Group {
+        // Одно место для всех состояний: смена — растворение одной полосы
+        // в другой на месте. Прежде (`Group`, сдвиг сверху) уходящая и
+        // приходящая полосы на миг стояли обе, одна над другой, и лезли на
+        // заголовок (запись экрана 2026-12-16: «Connesso» поверх
+        // «Nessuna connessione»).
+        ZStack(alignment: .top) {
             switch status.state {
             case .quiet:
                 EmptyView()
@@ -176,7 +181,13 @@ struct ConnectionStrip: View {
             case .offline:
                 strip(tint: GasAppColor.error, background: GasAppColor.errorDim, icon: "wifi.exclamationmark",
                       text: L10n.t("Нет связи с сервером", "No connection to the server", "Nessuna connessione al server")) {
-                    Button { Task { await Inbox.shared.receiveOnce(); status.refresh() } } label: {
+                    // Не только спросить ещё раз тем же путём: Tor заново
+                    // (`NetworkController.healNow`) — полоса сразу покажет ход.
+                    Button {
+                        NetworkController.shared.healNow()
+                        status.refresh()
+                        Task { await Inbox.shared.receiveOnce(); status.refresh() }
+                    } label: {
                         action(L10n.t("Повторить", "Retry", "Riprova"), tint: GasAppColor.error)
                     }
                 }
@@ -224,7 +235,7 @@ struct ConnectionStrip: View {
             }
         }
         .background(background)
-        .transition(.move(edge: .top).combined(with: .opacity))
+        .transition(.opacity)
         .accessibilityElement(children: .combine)
     }
 
