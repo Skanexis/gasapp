@@ -534,6 +534,7 @@ pub(crate) fn path_template(method: &str, path: &str) -> String {
         "report-key",
         "report",
         "perf",
+        "backups",
     ];
     const NAMED: &[&str] = &["username", "handle", "search"];
     let path = path.split('?').next().unwrap_or_default();
@@ -643,6 +644,9 @@ mod tests {
             path_template("GET", "/v1/channels/feed/3f25/posts?limit=20"),
             "GET /v1/channels/feed/*/posts"
         );
+        // Выгрузка автокопии — своим этапом на Speed, а не `PUT /v1/*/*`.
+        assert_eq!(path_template("PUT", "/v1/backups/3"), "PUT /v1/backups/*");
+        assert_eq!(path_template("GET", "/v1/backups"), "GET /v1/backups");
     }
 
     /// Отказ сокета — словом вида и числом в пределах, без текста.

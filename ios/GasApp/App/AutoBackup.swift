@@ -120,9 +120,18 @@ final class AutoBackup {
         guard isDue else { return }
         Task {
             if delay > 0 {
+                let due = Date().addingTimeInterval(TimeInterval(delay))
                 try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
                 // За это время могли запереть, выключить или уже сделать.
                 guard isDue else { return }
+                // ⚡ Проспала — приложение было свёрнуто: iOS замораживает
+                // его вместе с таймером и будит при возврате. Копия
+                // началась бы в миг входа, когда забирается новое; возврат
+                // сам назначает её заново (`AppModel`, `.active`).
+                guard Date().timeIntervalSince(due) < 5 else { return }
+                #if canImport(UIKit)
+                guard UIApplication.shared.applicationState != .background else { return }
+                #endif
             }
             await run(replace: false)
         }

@@ -6,6 +6,7 @@ import android.content.Context
 import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -115,18 +116,40 @@ object AutoBackup {
     /** 🔐 Стирание аккаунта: ни ключа, ни его следов (база стирается сама). */
     fun forget(context: Context) = disable(context, forgetChain = false)
 
-    /** При входе и возвращении на экран: копия, если пришёл срок. */
+    /** Копия ждёт [START_DELAY_MILLIS] (главный поток, [AppScope]). */
+    private var waiting = false
+
+    /**
+     * При входе и возвращении на экран: копия, если пришёл срок, — через
+     * [START_DELAY_MILLIS] и только если приложение всё ещё на экране.
+     *
+     * ⚡ Не в миг входа: тогда приложение забирает новое и поднимает Tor, а
+     * копия добавляла бы к этому Argon2id на 256 МиБ и выгрузку по тому же
+     * каналу телефона — новое появлялось бы позже. 🔴 Прежде копия
+     * начиналась прямо в `onStart` списка чатов; на iOS — через 20 с.
+     */
     fun runIfDue(context: Context) {
         val app = context.applicationContext
-        if (running || !enabled(app)) return
+        if (waiting || !isDue(app)) return
+        waiting = true
+        AppScope.launch {
+            delay(START_DELAY_MILLIS)
+            waiting = false
+            // За это время копию могли выключить или сделать, а человек —
+            // свернуть приложение: следующий вход назначит её снова.
+            if (AutoLock.inForeground && isDue(app)) run(app, replace = false)
+        }
+    }
+
+    /** Включена, не идёт, сутки после удачной и час после неудачной. */
+    private fun isDue(app: Context): Boolean {
+        if (running || !enabled(app)) return false
         val now = System.currentTimeMillis()
         val prefs = prefs(app)
         val saved = prefs.getLong(LAST_SAVED, 0L)
-        if (saved > 0L && now - saved < INTERVAL_MILLIS) return
+        if (saved > 0L && now - saved < INTERVAL_MILLIS) return false
         val tried = prefs.getLong(LAST_TRIED, 0L)
-        if (tried > 0L && now - tried < RETRY_MILLIS) return
-
-        AppScope.launch { run(app, replace = false) }
+        return tried <= 0L || now - tried >= RETRY_MILLIS
     }
 
     /** Копия сейчас. `replace` — заменить копию с другого телефона. */
@@ -218,4 +241,7 @@ object AutoBackup {
     /** Раз в сутки; после неудачи — не чаще раза в час. */
     private const val INTERVAL_MILLIS = 24L * 60 * 60 * 1000
     private const val RETRY_MILLIS = 60L * 60 * 1000
+
+    /** Через сколько после входа начинать копию (как на iOS). */
+    private const val START_DELAY_MILLIS = 20_000L
 }
