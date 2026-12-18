@@ -1160,7 +1160,18 @@ async fn service_roles_get_only_their_rights() {
 
     // Узел.
     assert!(!denied_as(&pool, "gasapp_api", "SELECT count(*) FROM accounts").await);
-    assert!(!denied_as(&pool, "gasapp_api", "SELECT evidence_key FROM admin_state").await);
+    // Ровно тот запрос, что выполняет узел: 🔴 тест проверял свой текст
+    // без условия, а узел — с `WHERE id = 1`, и тот падал без права на `id`.
+    assert!(!denied_as(&pool, "gasapp_api", repo::REPORT_EVIDENCE_KEY_QUERY).await);
+    assert!(
+        denied_as(
+            &pool,
+            "gasapp_api",
+            "SELECT evidence_key FROM admin_state WHERE id = 1"
+        )
+        .await,
+        "столбец id узлу не выдан — запрос с ним отказ"
+    );
     assert!(!denied_as(&pool, "gasapp_api", "SELECT version FROM _sqlx_migrations").await);
     assert!(
         denied_as(

@@ -1724,13 +1724,24 @@ pub async fn record_sealed_sender_report(
 ///
 /// [`RepoError::Database`] — сбой базы.
 pub async fn report_evidence_key(pool: &PgPool) -> Result<Option<Vec<u8>>, RepoError> {
-    let key: Option<Option<Vec<u8>>> =
-        sqlx::query_scalar("SELECT evidence_key FROM admin_state WHERE id = 1")
-            .fetch_optional(pool)
-            .await?;
+    let key: Option<Option<Vec<u8>>> = sqlx::query_scalar(REPORT_EVIDENCE_KEY_QUERY)
+        .fetch_optional(pool)
+        .await?;
 
     Ok(key.flatten())
 }
+
+/// Запрос ключа улик ([`report_evidence_key`]) — этот же текст проверяет
+/// тест прав ролей (`service_roles_get_only_their_rights`).
+///
+/// 🔴 2026-12-18: было `… WHERE id = 1`, и узел отвечал 500 на каждый
+/// запрос ключа (`/v1/sealed/report-key`), то есть жалоба с уликами не
+/// уходила ни у кого. Роли узла `gasapp_api` выдан один столбец
+/// `admin_state` (`deploy/postgres/roles.sql`), а Postgres требует права
+/// на каждый столбец запроса, в условии тоже. Тест проверял запрос без
+/// условия и проходил. Строка в таблице одна (`CHECK (id = 1)`, миграция
+/// 0015) — условие не нужно.
+pub const REPORT_EVIDENCE_KEY_QUERY: &str = "SELECT evidence_key FROM admin_state";
 
 /// Потолок всех запечатанных улик вместе, байты.
 ///
