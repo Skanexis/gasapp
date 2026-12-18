@@ -36,31 +36,63 @@ impl Storage {
     /// в конец переписки — туда, где оно теперь и уйдёт. Только свой
     /// текст: загрузку вложения повторяет платформа.
     ///
-    /// Возвращает, поставлено ли.
+    /// Вместе с ним в очередь встают все не ушедшие тексты той же
+    /// переписки — **в прежнем порядке**, по миллисекунде друг за другом.
+    /// 🔴 Прежде вставало одно нажатое, с временем нажатия: четыре
+    /// застрявших сообщения, повторённые снизу вверх, уходили и стояли
+    /// задом наперёд (запись экрана 2026-12-18), а неповторённые висели.
+    ///
+    /// Возвращает, поставлено ли нажатое.
     ///
     /// # Errors
     ///
     /// [`gasapp_types::GasAppError::Storage`] — запись не удалась.
     pub fn requeue_failed(&self, id: &MessageId, now: Timestamp) -> Result<bool> {
-        let connection = self
+        let mut connection = self
             .connection
             .lock()
             .map_err(|_| gasapp_types::GasAppError::Storage)?;
-        let changed = connection
-            .execute(
-                "UPDATE messages SET status = ?, timestamp = ?, updated_at = ?
-                  WHERE message_id = ? AND status = ? AND sender_id != chat_id
-                    AND NOT EXISTS (SELECT 1 FROM attachments AS a WHERE a.message_id = messages.message_id)",
-                params![
-                    MessageStatus::Pending.as_u8(),
-                    now.as_millis(),
-                    now.as_millis(),
-                    id.as_bytes(),
-                    MessageStatus::Failed.as_u8()
-                ],
-            )
-            .map_err(storage_error)?;
-        Ok(changed > 0)
+        let transaction = connection.transaction().map_err(storage_error)?;
+        let failed: Vec<Vec<u8>> = {
+            let mut statement = transaction
+                .prepare(
+                    "SELECT m.message_id FROM messages AS m
+                      WHERE m.chat_id = (SELECT chat_id FROM messages WHERE message_id = ?)
+                        AND m.status = ? AND m.sender_id != m.chat_id
+                        AND NOT EXISTS (SELECT 1 FROM attachments AS a WHERE a.message_id = m.message_id)
+                      ORDER BY m.timestamp, m.rowid",
+                )
+                .map_err(storage_error)?;
+            let rows = statement
+                .query_map(
+                    params![id.as_bytes(), MessageStatus::Failed.as_u8()],
+                    |row| row.get::<_, Vec<u8>>(0),
+                )
+                .map_err(storage_error)?;
+            rows.collect::<std::result::Result<_, _>>()
+                .map_err(storage_error)?
+        };
+        if !failed.iter().any(|found| found.as_slice() == id.as_bytes()) {
+            return Ok(false);
+        }
+        for (step, message) in (0_i64..).zip(&failed) {
+            let at = now.as_millis().saturating_add(step);
+            transaction
+                .execute(
+                    "UPDATE messages SET status = ?, timestamp = ?, updated_at = ?
+                      WHERE message_id = ? AND status = ?",
+                    params![
+                        MessageStatus::Pending.as_u8(),
+                        at,
+                        at,
+                        message,
+                        MessageStatus::Failed.as_u8()
+                    ],
+                )
+                .map_err(storage_error)?;
+        }
+        transaction.commit().map_err(storage_error)?;
+        Ok(true)
     }
 
     /// Переписка, в которой лежит сообщение.

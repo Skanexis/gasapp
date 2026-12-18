@@ -8302,7 +8302,7 @@ fn queued_message_waits_for_the_network_and_then_goes_out() {
     assert_eq!(queued_texts(&bob).len(), 1);
 }
 
-/// Не ушло за полчаса — «не отправлено». «Повторить» ставит то же
+/// Не ушло за сутки — «не отправлено». «Повторить» ставит то же
 /// сообщение обратно в очередь: у собеседника оно одно, без дубля.
 #[test]
 fn stale_queued_message_fails_and_retry_sends_the_same_message() {
@@ -8311,7 +8311,7 @@ fn stale_queued_message_fails_and_retry_sends_the_same_message() {
     let (alice, bob) = unconfirmed_pair(&server, &dir);
     confirm_pair(&alice, "alice", &bob, "bob");
 
-    let written = Timestamp::from_millis(now().as_millis() - 31 * 60 * 1000);
+    let written = Timestamp::from_millis(now().as_millis() - 25 * 60 * 60 * 1000);
     let id = alice
         .queue_message("bob", "slow", None, written)
         .expect("в очереди")
@@ -8320,7 +8320,7 @@ fn stale_queued_message_fails_and_retry_sends_the_same_message() {
     let report = alice
         .flush_outbox(now(), &mut OsRng, &|| true)
         .expect("проход");
-    assert_eq!(report.sent, 0, "старше получаса — не уходит само");
+    assert_eq!(report.sent, 0, "старше суток — не уходит само");
     assert_eq!(
         queued_texts(&alice),
         vec![("slow".to_owned(), MessageStatus::Failed)]
@@ -8346,6 +8346,81 @@ fn stale_queued_message_fails_and_retry_sends_the_same_message() {
     let bob_device = bob.own_device_id().expect("устройство").expect("есть");
     bob.receive_messages(&bob_device, now()).expect("приём");
     assert_eq!(queued_texts(&bob).len(), 1, "без дубля");
+}
+
+/// Полчаса без связи — ещё не «не отправлено»: текст ждёт в очереди
+/// и уходит сам при первой связи (2026-12-18).
+#[test]
+fn an_hour_old_queued_text_still_goes_out_by_itself() {
+    let server = FakeServer::new();
+    let dir = tempfile::tempdir().expect("временный каталог");
+    let (alice, bob) = unconfirmed_pair(&server, &dir);
+    confirm_pair(&alice, "alice", &bob, "bob");
+
+    let written = Timestamp::from_millis(now().as_millis() - 60 * 60 * 1000);
+    alice
+        .queue_message("bob", "late", None, written)
+        .expect("в очереди")
+        .expect("чат известен");
+    let report = alice
+        .flush_outbox(now(), &mut OsRng, &|| true)
+        .expect("проход");
+    assert_eq!(report.sent, 1, "час в очереди — уходит само");
+}
+
+/// «Повторить» у одного из застрявших поднимает все застрявшие тексты
+/// переписки — в прежнем порядке, а не задом наперёд (2026-12-18).
+#[test]
+fn retry_requeues_every_failed_text_in_its_order() {
+    let server = FakeServer::new();
+    let dir = tempfile::tempdir().expect("временный каталог");
+    let (alice, bob) = unconfirmed_pair(&server, &dir);
+    confirm_pair(&alice, "alice", &bob, "bob");
+
+    let base = now().as_millis() - 25 * 60 * 60 * 1000;
+    let mut ids = Vec::new();
+    for (step, text) in (0_i64..).zip(["one", "two", "three", "four"]) {
+        ids.push(
+            alice
+                .queue_message(
+                    "bob",
+                    text,
+                    None,
+                    Timestamp::from_millis(base + step * 1000),
+                )
+                .expect("в очереди")
+                .expect("чат известен"),
+        );
+    }
+    alice
+        .flush_outbox(now(), &mut OsRng, &|| true)
+        .expect("проход");
+    assert!(queued_texts(&alice)
+        .iter()
+        .all(|(_, status)| *status == MessageStatus::Failed));
+
+    // Нажали на последнее.
+    assert!(alice.retry_message(&ids[3], now()).expect("повтор"));
+    let order: Vec<String> = queued_texts(&alice)
+        .into_iter()
+        .map(|(text, _)| text)
+        .collect();
+    assert_eq!(order, vec!["one", "two", "three", "four"]);
+    assert!(queued_texts(&alice)
+        .iter()
+        .all(|(_, status)| *status == MessageStatus::Pending));
+
+    let report = alice
+        .flush_outbox(now(), &mut OsRng, &|| true)
+        .expect("доставка");
+    assert_eq!(report.sent, 4);
+    let bob_device = bob.own_device_id().expect("устройство").expect("есть");
+    bob.receive_messages(&bob_device, now()).expect("приём");
+    let received: Vec<String> = queued_texts(&bob)
+        .into_iter()
+        .map(|(text, _)| text)
+        .collect();
+    assert_eq!(received, vec!["one", "two", "three", "four"]);
 }
 
 /// Незнакомому имени очередь не пишет: первому сообщению нужен ключ из

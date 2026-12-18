@@ -4393,6 +4393,10 @@ impl<T: Transport> Client<T> {
             .map(|(name, _)| name.to_owned())
             .collect();
 
+        // Свой ключ аккаунта — только если он понадобится (ниже), и один
+        // раз на список.
+        let mut own: Option<Option<PublicKeyBytes>> = None;
+
         rows.into_iter()
             .map(|row| {
                 let key_changed = !row.replaced
@@ -4400,18 +4404,37 @@ impl<T: Transport> Client<T> {
                         .username
                         .as_deref()
                         .is_some_and(|name| ambiguous.contains(name));
+                let identity = PublicKeyBytes::new(
+                    row.identity_key
+                        .as_slice()
+                        .try_into()
+                        .map_err(|_| GasAppError::Malformed)?,
+                );
+
+                // 🔴 Собеседник, который написал первым, записан ключом без
+                // чата (`save_contact_identity`), а чат его выводится из
+                // ключей обоих (`derive_chat_id`, как при приёме). Без чата
+                // экран переписки его не находил: «сверьте код» открывало
+                // пустое окно, а поле ввода оставалось запертым — тупик
+                // (запись экрана 2026-12-18).
+                let chat_id = match row.chat_id {
+                    Some(chat) => Some(chat),
+                    None => own
+                        .get_or_insert_with(|| {
+                            self.load_identity()
+                                .ok()
+                                .and_then(|(keys, _)| self.own_account(&keys).ok())
+                        })
+                        .as_ref()
+                        .map(|own| derive_chat_id(own, &identity)),
+                };
 
                 Ok(Contact {
                     account_id: row.account_id,
-                    identity: PublicKeyBytes::new(
-                        row.identity_key
-                            .as_slice()
-                            .try_into()
-                            .map_err(|_| GasAppError::Malformed)?,
-                    ),
+                    identity,
                     is_bot: row.username.as_deref().is_some_and(bots::is_bot_name),
                     username: row.username,
-                    chat_id: row.chat_id,
+                    chat_id,
                     verified: row.verified,
                     key_changed,
                     replaced: row.replaced,

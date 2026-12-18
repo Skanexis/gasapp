@@ -532,8 +532,26 @@ struct ChatScreen: View {
             }
         }
         .sheet(isPresented: $showSafety, onDismiss: { Task { await refresh() } }) {
+            // 🔴 2026-12-18: лист был пустым серым — у собеседника, который
+            // написал первым, контакт без чата не находился, а `if let`
+            // без ветки «иначе» не рисовал ничего, и закрыть было нечем,
+            // кроме смахивания. Ядро теперь выводит чат такому контакту;
+            // а если контакта всё же нет — объяснение и «Закрыть», не пустота.
             if let contact {
                 NavigationStack { SafetyNumberScreen(contact: contact) }
+            } else {
+                VStack(spacing: 16) {
+                    ProgressView().tint(GasAppColor.accent)
+                    Text(L10n.t("Загружаем ключ собеседника…", "Loading their key…", "Caricamento della sua chiave…"))
+                        .font(GasFont.body)
+                        .foregroundStyle(GasAppColor.textSecondary)
+                        .multilineTextAlignment(.center)
+                    OutlineButton(title: L10n.t("Закрыть", "Close", "Chiudi")) { showSafety = false }
+                }
+                .padding(24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(GasAppColor.bgBase)
+                .task { await refresh() }
             }
         }
         .confirmationDialog(L10n.t("Отклонить запрос?", "Decline request?", "Rifiutare la richiesta?"), isPresented: $confirmDecline,
