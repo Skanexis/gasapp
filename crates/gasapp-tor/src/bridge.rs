@@ -602,7 +602,18 @@ impl<'a, C: Connector> Relay<'a, C> {
         if !self.upstream_open {
             return Some(Relayed::Closed);
         }
-        match timeout(self.after, self.to_upstream.write_all(chunk)).await {
+        // 🔴 2026-12-18: без `flush` запрос не уходил вовсе. Поток Arti
+        // копит записанное, пока не наберёт ячейку или не позовут `flush`
+        // (так и написано в его документации), а TLS моста `flush` дальше
+        // сам не передаёт. Короткий запрос (сообщение, опрос, квитанция)
+        // лежал в буфере, сервер молчал, через `after` мост решал
+        // «зависло» и выбрасывал цепочки — в 1.3.8 не уходило ничего.
+        // `copy_bidirectional` в 1.3.7 сбрасывал буфер сам.
+        let write = async {
+            self.to_upstream.write_all(chunk).await?;
+            self.to_upstream.flush().await
+        };
+        match timeout(self.after, write).await {
             Ok(Ok(())) => {}
             Err(_) if self.watching => return Some(Relayed::Stalled),
             Ok(Err(_)) | Err(_) => return Some(Relayed::Closed),
@@ -678,6 +689,8 @@ impl<'a, C: Connector> Relay<'a, C> {
         self.spare_opening = Some(Box::pin(async move {
             let mut stream = opening.await?;
             stream.write_all(&bytes).await?;
+            // Как и у основного пути: без `flush` копия лежала бы в буфере.
+            stream.flush().await?;
             Ok(stream)
         }));
         true
@@ -1208,6 +1221,111 @@ mod tests {
         assert_eq!(
             connector.spares.load(std::sync::atomic::Ordering::SeqCst),
             1
+        );
+    }
+
+    /// Соединитель, чей поток, как поток Arti, держит записанное в буфере,
+    /// пока не позовут `flush`.
+    struct Buffered {
+        primary: u16,
+        spare: u16,
+        hedging: Option<Hedging>,
+    }
+
+    impl Connector for Buffered {
+        type Stream = tokio::io::BufWriter<TcpStream>;
+
+        fn connect(
+            &self,
+            _target: &Target,
+        ) -> impl Future<Output = io::Result<Self::Stream>> + Send {
+            let port = self.primary;
+            async move {
+                Ok(tokio::io::BufWriter::new(
+                    TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await?,
+                ))
+            }
+        }
+
+        fn stall_after(&self, _target: &Target) -> Option<Duration> {
+            Some(Duration::from_secs(5))
+        }
+
+        fn hedging(&self, _target: &Target) -> Option<&Hedging> {
+            self.hedging.as_ref()
+        }
+
+        fn connect_spare(
+            &self,
+            _target: &Target,
+        ) -> impl Future<Output = io::Result<Self::Stream>> + Send {
+            let port = self.spare;
+            async move {
+                Ok(tokio::io::BufWriter::new(
+                    TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await?,
+                ))
+            }
+        }
+    }
+
+    async fn buffered_bridge(connector: Buffered) -> u16 {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .expect("мост");
+        let port = listener.local_addr().expect("адрес").port();
+        tokio::spawn(serve(
+            listener,
+            Arc::new(connector),
+            Arc::new(Allowlist::new([("gasapp.example.org", 443)])),
+            None,
+        ));
+        port
+    }
+
+    /// 🔴 Короткий запрос уходит потоком, который копит записанное до
+    /// `flush` (поток Arti): 2026-12-18 в 1.3.8 он лежал в буфере, сервер
+    /// молчал, и мост через 10 с рвал соединение — не уходило ничего.
+    #[tokio::test]
+    async fn a_short_request_is_flushed_to_a_buffering_path() {
+        let port = buffered_bridge(Buffered {
+            primary: answering().await,
+            spare: silent().await,
+            hedging: None,
+        })
+        .await;
+        let (mut socket, _) = request(port, "gasapp.example.org").await;
+        socket
+            .write_all(b"GET /v1/kt/heads HTTP/1.1\r\nHost: g7.api.gasapp.invalid\r\n\r\n")
+            .await
+            .expect("запрос");
+        assert_eq!(
+            answer(&mut socket, Duration::from_secs(2)).await.as_deref(),
+            Some(ANSWER),
+            "запрос остался в буфере потока"
+        );
+    }
+
+    /// Копия запроса запасным путём — тоже не в буфере.
+    #[tokio::test]
+    async fn a_copy_is_flushed_to_a_buffering_spare() {
+        let port = buffered_bridge(Buffered {
+            primary: silent().await,
+            spare: answering().await,
+            hedging: Some(Hedging::new(
+                Duration::from_millis(100),
+                Duration::from_millis(100),
+            )),
+        })
+        .await;
+        let (mut socket, _) = request(port, "gasapp.example.org").await;
+        socket
+            .write_all(b"GET /v1/discovery/username/bob HTTP/1.1\r\nHost: x\r\n\r\n")
+            .await
+            .expect("запрос");
+        assert_eq!(
+            answer(&mut socket, Duration::from_secs(3)).await.as_deref(),
+            Some(ANSWER),
+            "копия осталась в буфере запасного потока"
         );
     }
 
