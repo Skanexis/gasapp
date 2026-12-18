@@ -40,6 +40,7 @@ mod front;
 mod hedge;
 mod meek;
 pub mod moat;
+mod shared;
 mod sites;
 pub mod socks;
 pub mod webtunnel;
@@ -81,6 +82,8 @@ pub enum OpenSource {
     Cold,
     /// Общая цепочка подписанных запросов.
     Shared,
+    /// Общая цепочка — с потоком, открытым заранее (`shared.rs`).
+    SharedHot,
 }
 
 /// Кому сообщать об открытых потоках ([`observe_opens`]).
@@ -458,6 +461,18 @@ impl EmbeddedTor {
 
         let paths = Paths::new(Arc::clone(&warm));
 
+        // ⚡ Общая цепочка подписанных запросов — с потоком, открытым
+        // заранее (`shared.rs`): приём после входа в приложение не ждёт
+        // постройки цепочки встречи, потока и TLS.
+        if let Some(target) = destinations.onion_targets().into_iter().next() {
+            runtime.spawn(keep_shared(
+                Arc::clone(&client),
+                Arc::clone(&paths),
+                target,
+                front.clone(),
+            ));
+        }
+
         runtime.spawn(bridge::serve(
             listener,
             Arti::new(&client, false, front.clone(), &paths),
@@ -524,6 +539,9 @@ impl EmbeddedTor {
     /// скачка шла по мёртвой цепочке до таймаута платформы (45 с), а всё
     /// набранное за это время уходило пачкой.
     ///
+    /// Общая цепочка подписанных запросов — новая, и поток ею открывается
+    /// сразу (`shared.rs`): приём после скачка не ждёт постройки.
+    ///
     /// Не ждёт: зовётся из потока платформы.
     pub fn network_changed(&self) {
         self.paths.reset();
@@ -532,9 +550,11 @@ impl EmbeddedTor {
 
     /// Приложение на экране (`true`) или свёрнуто. 🔋 Свёрнутому — малый
     /// запас прогретых цепочек (`WARM_BACKGROUND`) и ни одного открытого
-    /// потока; вернули — запас добирается сразу. Не ждёт.
+    /// потока; вернули — запас добирается сразу, а поток общей цепочки
+    /// открывается тут же (`shared.rs`). Не ждёт.
     pub fn set_foreground(&self, foreground: bool) {
         self.warm.set_background(!foreground);
+        self.paths.shared.set_background(!foreground);
         if !foreground {
             self.site_warm.cool();
         }
@@ -978,8 +998,9 @@ impl Spares {
 struct Paths {
     /// Цепочки разговоров (анонимный порт).
     groups: Groups,
-    /// Общая цепочка порта без изоляции.
-    shared: Epoch,
+    /// Общая цепочка порта без изоляции — сменная, с потоком, открытым
+    /// заранее (`shared.rs`).
+    shared: shared::Shared<Upstream>,
     /// Запас прогретых (анонимный порт).
     warm: Arc<WarmPool>,
     /// Срок молчания до «зависло» (`bridge::StallClock`).
@@ -992,7 +1013,7 @@ impl Paths {
     fn new(warm: Arc<WarmPool>) -> Arc<Self> {
         Arc::new(Self {
             groups: Groups::default(),
-            shared: Epoch::default(),
+            shared: shared::Shared::default(),
             warm,
             stalls: bridge::StallClock::new(TOR_STALL_AFTER),
             hedging: hedge::Hedging::new(TOR_HEDGE_FLOOR, TOR_HEDGE_CEILING),
@@ -1004,34 +1025,6 @@ impl Paths {
         self.groups.clear();
         self.shared.rotate();
         self.warm.reset();
-    }
-}
-
-/// Общая цепочка подписанных запросов (порт без изоляции): одна на всех,
-/// как прежде, — но её можно сменить: сеть сменилась либо поток по ней
-/// завис, и следующий запрос идёт новой цепочкой, а не мёртвой.
-#[derive(Default)]
-struct Epoch(Mutex<Option<IsolationToken>>);
-
-impl Epoch {
-    fn token(&self) -> IsolationToken {
-        match self.0.lock() {
-            Ok(mut token) => *token.get_or_insert_with(IsolationToken::new),
-            Err(_) => IsolationToken::new(),
-        }
-    }
-
-    fn rotate(&self) {
-        if let Ok(mut token) = self.0.lock() {
-            *token = None;
-        }
-    }
-
-    /// Дальше — эта цепочка (запасной путь ответил первым).
-    fn adopt(&self, token: IsolationToken) {
-        if let Ok(mut current) = self.0.lock() {
-            *current = Some(token);
-        }
     }
 }
 
@@ -1532,6 +1525,99 @@ async fn keep_hot<R: tor_rtcompat::Runtime>(
     }
 }
 
+/// Держит общей цепочкой подписанных запросов один поток, открытый
+/// заранее, пока приложение на экране (`shared.rs`). Не открылся — пауза
+/// растёт (без сети задача не стучится каждую секунду), а смена цепочки и
+/// возврат на экран будят сразу.
+async fn keep_shared<R: tor_rtcompat::Runtime>(
+    client: Arc<TorClient<R>>,
+    paths: Arc<Paths>,
+    target: (String, u16),
+    front: Option<front::TlsFront>,
+) {
+    while client.bootstrap().await.is_err() {
+        tokio::time::sleep(RETRY_FIRST).await;
+    }
+
+    let chain = &paths.shared;
+    let mut pause = RETRY_FIRST;
+    loop {
+        match chain.step(Instant::now()) {
+            shared::Step::Idle => chain.woken().await,
+            shared::Step::Wait(after) => {
+                tokio::select! {
+                    () = chain.woken() => {}
+                    () = tokio::time::sleep(after) => {}
+                }
+            }
+            shared::Step::Open(token, epoch) => {
+                let open = open_hot(&client, &target, token, front.as_ref());
+                tokio::pin!(open);
+                // Цепочка сменилась или приложение свернули, пока поток
+                // открывался, — открытие бросается, и следующий шаг открывает
+                // поток новой цепочкой сразу (`Shared::wanted`).
+                let opened = loop {
+                    tokio::select! {
+                        opened = &mut open => break Some(opened),
+                        () = chain.woken() => {
+                            if !chain.wanted(epoch) {
+                                break None;
+                            }
+                        }
+                    }
+                };
+                match opened {
+                    None => {}
+                    Some(Some(stream)) => {
+                        let tls = stream.is_tls();
+                        // Плюс случайные до 2 секунд, как у запаса: открытия
+                        // не идут ровным пульсом.
+                        let ttl = HOT_MAX_AGE.saturating_add(jitter_millis(0, 2_000));
+                        chain.opened(epoch, stream, target.clone(), tls, ttl);
+                        pause = RETRY_FIRST;
+                    }
+                    Some(None) => {
+                        // Не страшно: запрос откроет поток сам.
+                        tokio::select! {
+                            () = chain.woken() => {}
+                            () = tokio::time::sleep(pause) => {}
+                        }
+                        pause = pause.saturating_mul(2).min(RETRY_MAX);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Поток изоляцией `token`, открытый заранее, — с TLS моста, если он
+/// есть; `None` — не открылся за [`HOT_CONNECT_TIMEOUT`] (на каждый шаг).
+async fn open_hot<R: tor_rtcompat::Runtime>(
+    client: &TorClient<R>,
+    target: &(String, u16),
+    token: IsolationToken,
+    front: Option<&front::TlsFront>,
+) -> Option<Upstream> {
+    let mut prefs = StreamPrefs::new();
+    prefs.set_isolation(token);
+    prefs.connect_to_onion_services(BoolOrAuto::Explicit(true));
+    let stream = tokio::time::timeout(
+        HOT_CONNECT_TIMEOUT,
+        client.connect_with_prefs(target.clone(), &prefs),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    match front {
+        // 🔐 Без возобновления сессий (`front.rs`), как у запаса.
+        Some(front) => tokio::time::timeout(HOT_CONNECT_TIMEOUT, front_handshake(front, stream))
+            .await
+            .ok()?
+            .ok(),
+        None => Some(Upstream::Plain(Box::new(stream))),
+    }
+}
+
 /// TLS моста: адрес-фронт ([`FRONT_HOST`]) ведёт к назначению сервера, и
 /// TLS до него ведёт мост (`front.rs`).
 fn with_front(
@@ -1767,9 +1853,14 @@ impl<R: tor_rtcompat::Runtime> Connector for Arti<R> {
                 self.paths.groups.remember(group, token);
             }
         } else {
-            // Общая цепочка — сменная (`Epoch`): после скачка сети или
-            // зависшего потока подписанные запросы идут новой.
+            // Общая цепочка — сменная (`shared.rs`): после скачка сети или
+            // зависшего потока подписанные запросы идут новой. Поток, открытый
+            // ею заранее, — первым: запросу остаётся сам запрос.
             prefs.set_isolation(self.paths.shared.token());
+            if let Some(stream) = self.paths.shared.take_hot(&target, tls, Instant::now()) {
+                source = OpenSource::SharedHot;
+                hot = Some(stream);
+            }
         }
 
         let paths = (self.isolated && group != 0).then(|| Arc::clone(&self.paths));

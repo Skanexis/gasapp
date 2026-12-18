@@ -9,6 +9,7 @@
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -61,6 +62,7 @@ fn open_stage(source: OpenSource) -> &'static str {
         OpenSource::Warm => "app tor open warm (ms)",
         OpenSource::Cold => "app tor open cold (ms)",
         OpenSource::Shared => "app tor open shared (ms)",
+        OpenSource::SharedHot => "app tor open shared hot (ms)",
     }
 }
 
@@ -84,12 +86,24 @@ pub(crate) fn prepare_send() {
     }
 }
 
+/// На экране ли приложение — по последней подсказке платформы
+/// ([`tor_app_foreground`]); до первой — на экране, как прежде.
+///
+/// Tor, запущенный позже подсказки (в фоне — пуш, перезапуск после
+/// молчания сервера), получает её при запуске: прежде он держал полный
+/// запас и открытые потоки свёрнутым, пока приложение не вернут и не
+/// свернут снова. Подсказка, пришедшая, пока Tor запускался (замок занят),
+/// тоже не теряется.
+static FOREGROUND: AtomicBool = AtomicBool::new(true);
+
 /// Приложение на экране (`true`) или свёрнуто. 🔋 Свёрнутому встроенный
 /// Tor держит малый запас прогретых цепочек и не держит открытых потоков;
 /// вернули — запас добирается сразу ([`EmbeddedTor::set_foreground`]).
-/// Не ждёт: замок занят — подсказка пропускается.
+/// Не ждёт: замок занят — подсказку получит Tor в конце запуска
+/// ([`FOREGROUND`]).
 #[uniffi::export]
 pub fn tor_app_foreground(foreground: bool) {
+    FOREGROUND.store(foreground, Ordering::SeqCst);
     if let Ok(running) = TOR.try_lock() {
         if let Some(tor) = running.as_ref() {
             tor.set_foreground(foreground);
@@ -436,6 +450,9 @@ pub fn start_embedded_tor(settings: FfiTorSettings) -> Result<u16, FfiError> {
             TorError::Runtime => FfiError::Core(GasAppError::Network),
         })?;
 
+        // Свёрнуто ли приложение — по последней подсказке, а не «на экране»
+        // по умолчанию (`FOREGROUND`).
+        tor.set_foreground(FOREGROUND.load(Ordering::SeqCst));
         let port = tor.port();
         *slot = Some(tor);
         if let Ok(mut started) = STARTED.lock() {
@@ -614,6 +631,7 @@ mod tests {
             OpenSource::Warm,
             OpenSource::Cold,
             OpenSource::Shared,
+            OpenSource::SharedHot,
         ]
         .map(open_stage);
         for stage in all {

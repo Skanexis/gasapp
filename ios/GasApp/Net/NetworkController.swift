@@ -44,6 +44,13 @@ final class NetworkController: @unchecked Sendable {
     /// Когда Tor последний раз был готов: короткая потеря готовности
     /// после долгой работы — не блокировка, Tor восстанавливается сам.
     private var lastReadyAt = Date.distantPast
+    /// Когда этот процесс последний раз запустил Tor заново: по нему «ещё
+    /// подключается» отличается от «мёртв» (`Restart.ifDead`).
+    private var torStartedAt = Date.distantPast
+    /// Столько после запуска Tor подключается законно: возврат на экран и
+    /// разблокировка его не перезапускают. Дольше и всё не готов —
+    /// перезапуск, как прежде; застрявший раньше ловит сторож мостов.
+    private static let connectingGrace: TimeInterval = 120
     /// Когда последний раз спрашивали мосты у Tor Project.
     private var lastFreshAttempt = Date.distantPast
     /// Идёт запрос свежих мостов — экранам: «Ищем рабочий мост».
@@ -189,9 +196,11 @@ final class NetworkController: @unchecked Sendable {
     enum Restart {
         /// Не трогать работающий: только запустить, если не запущен.
         case no
-        /// Перезапустить, лишь если порт моста не отвечает (`portAlive`).
+        /// Перезапустить, лишь если Tor мёртв: порт моста не отвечает
+        /// (`portAlive`) либо Tor давно запущен и всё не готов.
         /// ⚡ После фона порт обычно жив — тогда Tor не строит цепочки
-        /// заново, и связь есть сразу, а не через секунды.
+        /// заново, и связь есть сразу, а не через секунды. Запущенный
+        /// недавно и ещё подключающийся — тоже не трогать (`connectingGrace`).
         case ifDead
         /// Перезапустить в любом случае: порт отвечает, а запросы — нет.
         case force
@@ -332,7 +341,9 @@ final class NetworkController: @unchecked Sendable {
         }
     }
 
-    /// Приложение снова на экране после `seconds` в фоне.
+    /// Приложение снова на экране после `seconds` в фоне — и на экране PIN
+    /// тоже (`AppModel.scenePhaseChanged`): пока человек вводит PIN, мост
+    /// уже поднимается, если не пережил фон, и разблокировка его не ждёт.
     func didReturnToForeground(afterSeconds seconds: TimeInterval) {
         lock.lock()
         // Напрямую — мост прямого подключения: слушающий сокет iOS могла
@@ -343,7 +354,19 @@ final class NetworkController: @unchecked Sendable {
             return
         }
         defer { lock.unlock() }
-        guard case .tor = mode ?? .direct, seconds >= 3 else { return }
+        let viaTor: Bool
+        switch mode {
+        case .tor?:
+            viaTor = true
+        case nil:
+            // До первой разблокировки режим из базы ещё не прочитан: Tor —
+            // если в прошлый раз выбран он, как прогрев при открытии
+            // (`prewarmIfChosen`).
+            viaTor = SecureStore.int(Self.prewarmKey) == 1
+        default:
+            viaTor = false
+        }
+        guard viaTor, seconds >= 3 else { return }
         // Маршрут не закрываем заранее: если порт жив, он и остаётся
         // открытым, и первый запрос уходит без ожидания.
         startTorLocked(restart: .ifDead)
@@ -544,15 +567,30 @@ final class NetworkController: @unchecked Sendable {
         waiter = Task.detached(priority: .userInitiated) { [weak self] in
             // С теми же мостами ядро не перезапускает Tor, а отдаёт
             // работающий; заново — только когда он и правда мёртв.
+            var fresh = true
             switch restart {
             case .no:
-                break
+                // Уже работает — ядро отдаст его же: это не новый запуск.
+                fresh = !embeddedTorStatus().running
             case .ifDead:
                 let status = embeddedTorStatus()
-                if status.running, status.ready, NetworkController.portAlive(status.port) {
-                    // Жив — только открыть маршрут (если закрыт) и прогреть.
-                    _ = await self?.awaitTor(timeout: 5) { _ in }
-                    return
+                if status.running, NetworkController.portAlive(status.port) {
+                    if status.ready {
+                        // Жив — только открыть маршрут (если закрыт) и прогреть.
+                        _ = await self?.awaitTor(timeout: 5) { _ in }
+                        return
+                    }
+                    // ⚡ Ещё подключается после недавнего запуска: прогрев на
+                    // экране PIN (`prewarmIfChosen`, `didReturnToForeground`).
+                    // 🔴 Прежде такой Tor останавливали и запускали заново:
+                    // за секунды ввода PIN он не успевал стать готовым, и
+                    // разблокировка выбрасывала прогрев почти всегда — первый
+                    // приём ждал подключения с нуля.
+                    if self?.startedRecently() == true {
+                        self?.closeTorRoute()
+                        _ = await self?.awaitTor(timeout: 365 * 24 * 3600) { _ in }
+                        return
+                    }
                 }
                 // Мёртв — закрыть маршрут, пока поднимается новый: иначе
                 // запросы шли бы в пустой порт.
@@ -561,6 +599,7 @@ final class NetworkController: @unchecked Sendable {
             case .force:
                 stopEmbeddedTor()
             }
+            if fresh { self?.noteTorStarted() }
             _ = try? startEmbeddedTor(settings: settings)
             _ = self?.refresh()
             // Без предела по времени: с мостами подключение бывает долгим,
@@ -573,6 +612,24 @@ final class NetworkController: @unchecked Sendable {
         waiter?.cancel()
         waiter = Task.detached(priority: .userInitiated) { [weak self] in
             _ = await self?.awaitTor(timeout: 365 * 24 * 3600) { _ in }
+        }
+    }
+
+    /// Tor запущен заново — отсюда отсчёт `connectingGrace`.
+    private func noteTorStarted() {
+        lock.withLock { torStartedAt = Date() }
+    }
+
+    /// Tor запущен недавно — ещё законно подключается.
+    private func startedRecently() -> Bool {
+        lock.withLock { Date().timeIntervalSince(torStartedAt) < Self.connectingGrace }
+    }
+
+    /// Tor не готов: запросы ждут его (`awaitRoute`), а не уходят в мост,
+    /// который их не довезёт. Маршрут другого режима не трогается.
+    private func closeTorRoute() {
+        lock.withLock {
+            if isTorRoute { NetworkRoute.current = .closed }
         }
     }
 

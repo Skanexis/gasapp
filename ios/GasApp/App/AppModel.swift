@@ -269,11 +269,15 @@ final class AppModel {
             if phase == .locked {
                 NetworkController.prewarmDirectIfChosen()
             }
-            if let since = backgroundSince, phase == .unlocked {
-                // Порт моста Tor не переживает фон — поднять заново и сразу
-                // забрать очередь (NetworkController, «Почему Tor
-                // перезапускается после фона»).
+            if let since = backgroundSince {
+                // Порт моста Tor не переживает фон — поднять заново сразу, и
+                // на экране PIN тоже (NetworkController, «Почему Tor
+                // перезапускается после фона»). ⚡ Прежде — только после
+                // разблокировки: человек вводил PIN, а Tor стоял, и первый
+                // приём после входа ждал его подключения с нуля.
                 NetworkController.shared.didReturnToForeground(afterSeconds: Date().timeIntervalSince(since))
+            }
+            if backgroundSince != nil, phase == .unlocked {
                 // Сокет уведомлений в фоне умирает — открыть заново сразу.
                 NotificationSocket.shared.reconnectNow()
                 // Отсюда — замер «сколько ждали новое при входе».
