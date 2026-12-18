@@ -176,7 +176,7 @@ ${extra}
 EOF
 }
 monitor monitor-vps1.env "lb" "nginx gasapp-server tor@default postfix" \
-    "22 25 80 443 8443 8444 51820/udp 68/udp" "/etc/gasapp/tls/node.pem" \
+    "22 25 80 443 8443 8444 8446 51820/udp 68/udp" "/etc/gasapp/tls/node.pem" \
 "GASAPP_DOMAIN=${domain}
 GASAPP_PINS_FILE=/etc/gasapp/pins.txt
 GASAPP_PIN_EXPIRATION=${pin_expiration}
@@ -224,7 +224,8 @@ GASAPP_PINS_FILE=/etc/gasapp/pins.txt"
     echo "HiddenServiceSingleHopMode 1"
     echo "HiddenServiceNonAnonymousMode 1"
     echo "HiddenServiceDir /var/lib/tor/gasapp-fast/"
-    echo "HiddenServicePort 443 ${lb}:8444"
+    echo "HiddenServicePort 443 ${lb}:8446"
+    echo "HiddenServiceExportCircuitID haproxy"
     echo
     echo "== Проверка здоровья узлов с VPS-1:"
     for ip in "${nodes[@]}"; do

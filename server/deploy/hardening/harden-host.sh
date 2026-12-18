@@ -293,6 +293,8 @@ if has_role lb; then
     run ufw allow 443/tcp
     if [[ -n "$onion" ]]; then
         run ufw allow from "$onion" to any port 8444 proto tcp
+        # Вход с номером цепочки Tor (gasapp.conf, update-onion-circuits.sh).
+        run ufw allow from "$onion" to any port 8446 proto tcp
     fi
 fi
 if has_role db; then
