@@ -126,16 +126,31 @@ const WARM_POOL: usize = 12;
 /// 🔋 Полный запас перестраивается каждые [`WARM_MAX_AGE`] — двенадцать
 /// цепочек встречи за восемь минут, пока телефон лежит в кармане. В фоне
 /// держатся три: первое сообщение после возврата уходит без постройки,
-/// а остальной запас добирается по три сразу, пока человек читает.
+/// а остальной запас добирается по четыре постройки сразу, пока человек
+/// читает.
 const WARM_BACKGROUND: usize = 3;
 
-/// Меньше стольких прогретых — запас на исходе: пополнять без пауз
-/// и по две постройки сразу.
+/// Меньше стольких прогретых — запас на исходе: короткие паузы между
+/// постройками и по две в пути сразу.
 const WARM_LOW: usize = 6;
 
-/// Меньше стольких — по три постройки сразу: одна постройка — 5–15 секунд,
-/// и по одной-две пустой запас не догонял переписку.
+/// Меньше стольких — [`WARM_PARALLEL`] построек в пути сразу: одна
+/// постройка — 5–15 секунд, и по одной-две пустой запас не догонял
+/// переписку.
 const WARM_CRITICAL: usize = 3;
+
+/// Сколько построек держать в пути, пока запас почти пуст (после смены
+/// сети и долгого фона он пуст весь). Каждая готовая цепочка идёт в запас
+/// сразу, не дожидаясь соседних: прежде постройки шли пачкой по три,
+/// и все три ждали самую медленную. У Arti своё состояние onion-сервиса на
+/// каждую изоляцию — дескриптор качается заново, — поэтому разброс велик:
+/// одна готова за пять секунд, другая за пятнадцать.
+const WARM_PARALLEL: usize = 4;
+
+/// Предел одной постройки запаса: дольше — её место в очереди построек
+/// занимает новая. Arti держит свои сроки на каждый шаг, но цепочка,
+/// которая строится минуту, запросу всё равно не годится.
+const WARM_BUILD_TIMEOUT: Duration = Duration::from_mins(1);
 
 /// Сколько прогретая изоляция годна: Arti держит цепочку встречи десять
 /// минут после последнего использования (`tor-hsclient`,
@@ -174,8 +189,8 @@ const HOT_FOR: Duration = Duration::from_mins(3);
 /// Как часто проверять открытые потоки, пока пул «горячий».
 const HOT_CHECK: Duration = Duration::from_secs(1);
 
-/// Во сколько раз медленнее медианы цепочка считается медленной и не
-/// берётся в запас ([`WarmPool::offer`]).
+/// Во сколько раз медленнее медианы цепочка считается медленной и уходит
+/// из запаса ([`WarmPool::measured`]).
 const SLOW_FACTOR: u32 = 2;
 
 /// Сколько замеренных цепочек нужно, чтобы судить о медиане.
@@ -531,8 +546,9 @@ impl EmbeddedTor {
     /// адрес той же сотовой сети) либо запрос через Tor завис: цепочки,
     /// построенные заранее, и открытые на них потоки шли через прежнюю и
     /// мертвы, а пул считал их готовыми — первые запросы после смены висели
-    /// до таймаута. Пул сбрасывается и сразу строится заново (запас пуст —
-    /// по две постройки сразу).
+    /// до таймаута. Пул сбрасывается и сразу строится заново: первая
+    /// постройка — без паузы, в пути до [`WARM_PARALLEL`], постройки
+    /// прежней сети в запас не попадают.
     ///
     /// ⚡ Цепочки разговоров (группы, минута на чат) — тоже: прежде они
     /// переживали смену сети, и отправка в открытый чат сразу после
@@ -1164,8 +1180,8 @@ async fn front_handshake(front: &front::TlsFront, stream: DataStream) -> io::Res
 /// знакомства, цепочка встречи — заново, 5–15 секунд через Tor. Отправка
 /// сообщения — два таких соединения (discovery и конверт): 20–30 секунд.
 ///
-/// Пул строит эти цепочки заранее, в фоне, по одной и с паузами: изоляция
-/// соединяется с сервисом (соединение сразу закрывается), а потом
+/// Пул строит эти цепочки заранее, в фоне, с паузами ([`Refill`]):
+/// изоляция соединяется с сервисом (соединение сразу закрывается), а потом
 /// отдаётся ровно одному настоящему соединению. 🔐 Как и прежде, одна
 /// изоляция — одно соединение: сервер не свяжет соседние анонимные
 /// запросы общей цепочкой. Случайные паузы между постройками — чтобы
@@ -1173,7 +1189,11 @@ async fn front_handshake(front: &front::TlsFront, stream: DataStream) -> io::Res
 #[derive(Default)]
 struct WarmPool {
     ready: std::sync::Mutex<VecDeque<Warm>>,
-    /// Изоляцию забрали — пора строить замену.
+    /// Номер сброса ([`WarmPool::reset`]): постройка, начатая до смены
+    /// сети, в запас не попадает ([`WarmPool::add`]). Меняется под замком
+    /// `ready`.
+    epoch: std::sync::atomic::AtomicU64,
+    /// Изоляцию забрали (или медленную убрали) — пора строить замену.
     taken: tokio::sync::Notify,
     /// До какого времени держать потоки открытыми ([`WarmPool::arm`]).
     armed_until: std::sync::Mutex<Option<Instant>>,
@@ -1296,54 +1316,92 @@ impl WarmPool {
         })
     }
 
-    /// Принять построенную цепочку, если она не медленная: круг больше
-    /// [`SLOW_FACTOR`] медиан запаса — отказ, построится другая. Пока
-    /// замеров мало, берётся любая: на медленной сети (мосты) медленны все.
+    /// Номер последнего сброса ([`WarmPool::reset`]).
+    fn epoch(&self) -> u64 {
+        self.epoch.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Построенная цепочка — в запас сразу, ещё без замера круга (его
+    /// принесёт [`WarmPool::measured`]): запрос возьмёт её, лишь когда
+    /// замеренных нет, а это и есть пустой запас после смены сети, когда
+    /// годится любая готовая. Начата до сброса (`epoch` не тот) — `None`:
+    /// она шла по прежней сети.
+    fn add(&self, epoch: u64, target: (String, u16), token: IsolationToken) -> Option<u64> {
+        let mut ready = self.ready.lock().ok()?;
+        if self.epoch() != epoch {
+            return None;
+        }
+        let id = self
+            .next_id
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        ready.push_back(Warm {
+            id,
+            target,
+            token,
+            at: Instant::now(),
+            heating: false,
+            hot: None,
+            rtt: None,
+        });
+        Some(id)
+    }
+
+    #[cfg(test)]
+    fn put(&self, target: (String, u16), token: IsolationToken) {
+        let _ = self.add(self.epoch(), target, token);
+    }
+
+    /// Замер круга новой цепочки ([`probe_warm`]). Медленная — круг больше
+    /// [`SLOW_FACTOR`] медиан запаса — уходит из запаса (`false`), и
+    /// строится другая. Пока замеров мало, остаётся любая: на медленной
+    /// сети (мосты) медленны все. Без замера (поток не открылся) —
+    /// остаётся, но запросы берут её последней. Записи уже нет (её забрало
+    /// соединение) или её успел замерить открытый поток
+    /// ([`WarmPool::heated`]) — ничего.
     ///
     /// 🔐 Отбор лишь отбрасывает худшие из построенных Arti цепочек, как
     /// его же отсечка по времени постройки; выбор узлов не меняется.
-    fn offer(&self, target: (String, u16), token: IsolationToken, rtt: Option<Duration>) -> bool {
-        if let (Some(rtt), Ok(ready)) = (rtt, self.ready.lock()) {
+    fn measured(&self, id: u64, rtt: Option<Duration>) -> bool {
+        let Some(rtt) = rtt else {
+            return true;
+        };
+        let slow = {
+            let Ok(mut ready) = self.ready.lock() else {
+                return true;
+            };
+            let Some(position) = ready
+                .iter()
+                .position(|warm| warm.id == id && warm.rtt.is_none())
+            else {
+                return true;
+            };
+            let Some(target) = ready.get(position).map(|warm| warm.target.clone()) else {
+                return true;
+            };
             let mut measured: Vec<Duration> = ready
                 .iter()
                 .filter(|warm| warm.target == target)
                 .filter_map(|warm| warm.rtt)
                 .collect();
-            if measured.len() >= SLOW_MIN_SAMPLES {
+            let slow = measured.len() >= SLOW_MIN_SAMPLES && {
                 measured.sort_unstable();
-                let median = measured
+                measured
                     .len()
                     .checked_div(2)
-                    .and_then(|middle| measured.get(middle).copied());
-                if median.is_some_and(|median| rtt > median.saturating_mul(SLOW_FACTOR)) {
-                    return false;
-                }
+                    .and_then(|middle| measured.get(middle).copied())
+                    .is_some_and(|median| rtt > median.saturating_mul(SLOW_FACTOR))
+            };
+            if slow {
+                ready.remove(position);
+            } else if let Some(warm) = ready.get_mut(position) {
+                warm.rtt = Some(rtt);
             }
+            slow
+        };
+        if slow {
+            self.taken.notify_one();
         }
-        self.put_measured(target, token, rtt);
-        true
-    }
-
-    #[cfg(test)]
-    fn put(&self, target: (String, u16), token: IsolationToken) {
-        self.put_measured(target, token, None);
-    }
-
-    fn put_measured(&self, target: (String, u16), token: IsolationToken, rtt: Option<Duration>) {
-        let id = self
-            .next_id
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if let Ok(mut ready) = self.ready.lock() {
-            ready.push_back(Warm {
-                id,
-                target,
-                token,
-                at: Instant::now(),
-                heating: false,
-                hot: None,
-                rtt,
-            });
-        }
+        !slow
     }
 
     /// Держать потоки открытыми до `until` (продлевает, не укорачивает).
@@ -1393,10 +1451,13 @@ impl WarmPool {
         }
     }
 
-    /// Сеть сменилась: всё готовое — на выброс, постройка — сразу.
+    /// Сеть сменилась: всё готовое — на выброс, постройки в пути — тоже
+    /// (они шли по прежней сети, [`WarmPool::add`]), новая — сразу.
     fn reset(&self) {
         if let Ok(mut ready) = self.ready.lock() {
             ready.clear();
+            self.epoch
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         self.taken.notify_one();
         self.hot_wake.notify_one();
@@ -1664,7 +1725,8 @@ fn spawn_warm_pool<R: tor_rtcompat::Runtime>(
     warm
 }
 
-/// Держит пул полным: по одной изоляции, со случайной паузой между ними.
+/// Держит пул полным ([`Refill`]): постройки идут в пути по нескольку,
+/// каждая готовая — в запас сразу, замер её круга — следом.
 async fn keep_warm<R: tor_rtcompat::Runtime>(
     client: Arc<TorClient<R>>,
     pool: Arc<WarmPool>,
@@ -1674,85 +1736,259 @@ async fn keep_warm<R: tor_rtcompat::Runtime>(
         tokio::time::sleep(RETRY_FIRST).await;
     }
 
-    let mut first = true;
+    let mut plan = Refill::new(targets.len(), pool.epoch());
+    let mut building = futures::stream::FuturesUnordered::new();
+    let mut probing = futures::stream::FuturesUnordered::new();
     loop {
-        for target in &targets {
-            while pool.fresh(target) < pool.target_size() {
-                if !first {
-                    // Запас на исходе (идёт переписка) — пополнять быстрее.
-                    tokio::time::sleep(warm_jitter(pool.fresh(target) < WARM_LOW)).await;
+        let mut wake_at = None;
+        loop {
+            let epoch = pool.epoch();
+            let fresh: Vec<usize> = targets.iter().map(|target| pool.fresh(target)).collect();
+            let size = pool.target_size();
+            match plan.step(Instant::now(), epoch, &fresh, size, &mut warm_jitter) {
+                RefillStep::Build(index) => {
+                    if let Some(target) = targets.get(index) {
+                        building.push(build_warm(&client, index, target.clone(), epoch));
+                    }
                 }
-                first = false;
-
-                // Запас на исходе — две постройки сразу, почти пуст — три.
-                let fresh = pool.fresh(target);
-                let parallel = if fresh < WARM_CRITICAL {
-                    3
-                } else if fresh < WARM_LOW {
-                    2
-                } else {
-                    1
-                };
-                let builds =
-                    futures::future::join_all((0..parallel).map(|_| warm_one(&client, target)))
-                        .await;
-                let mut built = 0_usize;
-                for (token, rtt) in builds.into_iter().flatten() {
-                    // Отвергнутая медленная тоже построена: строится
-                    // следующая без паузы на сбой.
-                    pool.offer(target.clone(), token, rtt);
-                    built = built.saturating_add(1);
-                }
-                if built == 0 {
-                    tokio::time::sleep(RETRY_FIRST).await;
+                RefillStep::Until(at) => {
+                    wake_at = Some(at);
                     break;
                 }
+                RefillStep::Idle => break,
             }
         }
-
+        let pause = wake_at.map_or(WARM_CHECK, |at| {
+            at.saturating_duration_since(Instant::now()).min(WARM_CHECK)
+        });
         tokio::select! {
+            Some((index, epoch, token)) = building.next() => {
+                plan.finished(Instant::now(), epoch, index, token.is_some());
+                if let (Some(token), Some(target)) = (token, targets.get(index)) {
+                    if let Some(id) = pool.add(epoch, target.clone(), token) {
+                        probing.push(probe_warm(&client, target.clone(), token, id));
+                    }
+                }
+            }
+            Some((id, rtt)) = probing.next() => {
+                // Медленная ушла из запаса — пул сам позовёт замену (`taken`).
+                pool.measured(id, rtt);
+            }
             () = pool.taken.notified() => {}
-            () = tokio::time::sleep(WARM_CHECK) => {}
+            () = tokio::time::sleep(pause) => {}
         }
     }
 }
 
-/// Одна прогретая изоляция: цепочка встречи с сервисом построена и
-/// остаётся у Arti, соединение закрыто. Второй пустой поток по готовой
-/// цепочке — замер её круга ([`WarmPool::offer`]): в Tor круг разных
-/// цепочек различается в разы, и запросы берут быстрые.
-async fn warm_one<R: tor_rtcompat::Runtime>(
-    client: &Arc<TorClient<R>>,
-    target: &(String, u16),
-) -> Option<(IsolationToken, Option<Duration>)> {
-    let token = IsolationToken::new();
+/// Шаг расписания пополнения запаса ([`Refill::step`]).
+#[derive(Debug, PartialEq, Eq)]
+enum RefillStep {
+    /// Начать постройку к назначению с этим номером.
+    Build(usize),
+    /// До этого времени — ничего: случайная пауза перед постройкой либо
+    /// передышка после сбоев. Раньше разбудит пул (взяли, сбросили).
+    Until(Instant),
+    /// Запас полон либо все нужные постройки уже в пути.
+    Idle,
+}
+
+/// Расписание построек запаса ([`keep_warm`]) — отдельно от Tor и часов,
+/// чтобы его проверяли тесты.
+///
+/// * В пути — до [`warm_parallel`] построек на назначение, вместе со
+///   свежими не больше запаса.
+/// * Перед каждой постройкой — случайная пауза с момента, как запасу стало
+///   не хватать ([`warm_jitter`]). 🔐 Замена взятой изоляции не строится
+///   в ту же секунду: время новой цепочки не выдаёт, после какого запроса
+///   она появилась. Без паузы — только первая постройка после запуска и
+///   после смены сети, пока запас пуст весь: время смены сети ни с одним
+///   запросом не связано.
+/// * Сбои подряд — передышка растёт: 5, 10, 20, 40 с, дальше минута;
+///   смена сети начинает заново.
+struct Refill {
+    /// Построек в пути по назначениям — начатых после последнего сброса.
+    flying: Vec<usize>,
+    /// Не раньше этого — следующая постройка.
+    due: Option<Instant>,
+    /// Не раньше этого — после сбоев.
+    calm_until: Option<Instant>,
+    /// Сбоев построек подряд.
+    failures: u32,
+    /// Сброс пула, при котором начаты постройки из `flying`.
+    epoch: u64,
+    /// Следующая постройка — без паузы.
+    at_once: bool,
+}
+
+impl Refill {
+    fn new(targets: usize, epoch: u64) -> Self {
+        Self {
+            flying: vec![0; targets],
+            due: None,
+            calm_until: None,
+            failures: 0,
+            epoch,
+            at_once: true,
+        }
+    }
+
+    /// Что делать сейчас. `fresh` — свежих изоляций по назначениям, `size`
+    /// — сколько держать, `jitter(depleted)` — случайная пауза.
+    fn step(
+        &mut self,
+        now: Instant,
+        epoch: u64,
+        fresh: &[usize],
+        size: usize,
+        jitter: &mut impl FnMut(bool) -> Duration,
+    ) -> RefillStep {
+        if epoch != self.epoch {
+            // Сеть сменилась: постройки в пути идут по прежней и в запас не
+            // попадут (`WarmPool::add`), её сбои — не в счёт.
+            *self = Self::new(self.flying.len(), epoch);
+        }
+        let wanted =
+            fresh
+                .iter()
+                .zip(&self.flying)
+                .enumerate()
+                .find_map(|(index, (&fresh, &flying))| {
+                    (fresh.saturating_add(flying) < size && flying < warm_parallel(fresh))
+                        .then_some((index, fresh))
+                });
+        let Some((index, fresh)) = wanted else {
+            // Запас полон (или всё нужное в пути): дальше — только замены.
+            self.due = None;
+            self.at_once = false;
+            return RefillStep::Idle;
+        };
+        if let Some(calm) = self.calm_until.filter(|calm| now < *calm) {
+            return RefillStep::Until(calm);
+        }
+        let at_once = self.at_once && fresh == 0;
+        let due = *self.due.get_or_insert_with(|| {
+            if at_once {
+                now
+            } else {
+                now.checked_add(jitter(fresh < WARM_LOW)).unwrap_or(now)
+            }
+        });
+        if now < due {
+            return RefillStep::Until(due);
+        }
+        self.due = None;
+        self.at_once = false;
+        if let Some(flying) = self.flying.get_mut(index) {
+            *flying = flying.saturating_add(1);
+        }
+        RefillStep::Build(index)
+    }
+
+    /// Постройка к назначению `index`, начатая при сбросе `epoch`,
+    /// закончилась: `built` — цепочка готова.
+    fn finished(&mut self, now: Instant, epoch: u64, index: usize, built: bool) {
+        if epoch != self.epoch {
+            return;
+        }
+        if let Some(flying) = self.flying.get_mut(index) {
+            *flying = flying.saturating_sub(1);
+        }
+        if built {
+            self.failures = 0;
+            self.calm_until = None;
+        } else {
+            self.failures = self.failures.saturating_add(1);
+            self.calm_until = now.checked_add(warm_backoff(self.failures));
+        }
+    }
+}
+
+/// Сколько построек держать в пути при `fresh` свежих: запас почти пуст —
+/// [`WARM_PARALLEL`], на исходе — две, иначе одна.
+const fn warm_parallel(fresh: usize) -> usize {
+    if fresh < WARM_CRITICAL {
+        WARM_PARALLEL
+    } else if fresh < WARM_LOW {
+        2
+    } else {
+        1
+    }
+}
+
+/// Передышка после `failures` сбоев построек подряд: 5, 10, 20, 40 с,
+/// дальше минута — без сети пул не стучится в Tor каждую секунду.
+fn warm_backoff(failures: u32) -> Duration {
+    let doublings = failures.saturating_sub(1).min(4);
+    RETRY_FIRST
+        .saturating_mul(2_u32.saturating_pow(doublings))
+        .min(RETRY_MAX)
+}
+
+/// Настройки потока для изоляции запаса.
+fn warm_prefs(token: IsolationToken) -> StreamPrefs {
     let mut prefs = StreamPrefs::new();
     prefs.set_isolation(token);
     prefs.connect_to_onion_services(BoolOrAuto::Explicit(true));
-    match client.connect_with_prefs(target.clone(), &prefs).await {
+    prefs
+}
+
+/// Одна прогретая изоляция: цепочка встречи с сервисом построена и
+/// остаётся у Arti, соединение закрыто. Возвращает номер назначения
+/// и сброс, при котором постройка начата ([`Refill::finished`],
+/// [`WarmPool::add`]).
+async fn build_warm<R: tor_rtcompat::Runtime>(
+    client: &Arc<TorClient<R>>,
+    index: usize,
+    target: (String, u16),
+    epoch: u64,
+) -> (usize, u64, Option<IsolationToken>) {
+    let token = IsolationToken::new();
+    let built = tokio::time::timeout(
+        WARM_BUILD_TIMEOUT,
+        client.connect_with_prefs(target, &warm_prefs(token)),
+    )
+    .await;
+    let token = match built {
         // Соединение не нужно — нужна цепочка, она остаётся у Arti.
-        Ok(stream) => {
+        Ok(Ok(stream)) => {
             drop(stream);
-            // 🔐 Замер — пустой поток без единого байта, как и первый.
-            let started = Instant::now();
-            let rtt = tokio::time::timeout(
-                HOT_CONNECT_TIMEOUT,
-                client.connect_with_prefs(target.clone(), &prefs),
-            )
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .map(|probe| {
-                drop(probe);
-                started.elapsed()
-            });
-            Some((token, rtt))
+            Some(token)
         }
-        Err(error) => {
+        Ok(Err(error)) => {
             tracing::debug!(kind = ?error.kind(), "tor: warm isolation failed");
             None
         }
-    }
+        Err(_) => {
+            tracing::debug!("tor: warm isolation timed out");
+            None
+        }
+    };
+    (index, epoch, token)
+}
+
+/// Замер круга готовой цепочки — второй пустой поток по ней
+/// ([`WarmPool::measured`]): в Tor круг разных цепочек различается в разы,
+/// и запросы берут быстрые. 🔐 Замер — пустой поток без единого байта, как
+/// и первый.
+async fn probe_warm<R: tor_rtcompat::Runtime>(
+    client: &Arc<TorClient<R>>,
+    target: (String, u16),
+    token: IsolationToken,
+    id: u64,
+) -> (u64, Option<Duration>) {
+    let started = Instant::now();
+    let rtt = tokio::time::timeout(
+        HOT_CONNECT_TIMEOUT,
+        client.connect_with_prefs(target, &warm_prefs(token)),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .map(|probe| {
+        drop(probe);
+        started.elapsed()
+    });
+    (id, rtt)
 }
 
 /// Случайная пауза между постройками: 2–12 секунд, а когда запас на
@@ -2167,31 +2403,217 @@ mod tests {
         assert_eq!(pool.to_heat(&target()).len(), 1);
     }
 
-    /// Медленная цепочка (больше двух медиан) в запас не берётся, пока
-    /// замеров мало — берётся любая; запрос берёт самую быструю.
+    /// Цепочка в запас — сразу и без замера; медленная (больше двух
+    /// медиан) уходит, как только замерена; пока замеров мало — остаётся
+    /// любая; запрос берёт самую быструю.
     #[test]
     fn slow_circuits_are_dropped_and_fast_ones_taken_first() {
         let pool = WarmPool::default();
         let ms = Duration::from_millis;
-        assert!(
-            pool.offer(target(), IsolationToken::new(), Some(ms(5_000))),
-            "замеров мало"
-        );
-        assert!(pool.offer(target(), IsolationToken::new(), Some(ms(400))));
-        let fast = IsolationToken::new();
-        assert!(pool.offer(target(), fast, Some(ms(300))));
+        let add = |rtt: Option<Duration>| {
+            let token = IsolationToken::new();
+            let id = pool
+                .add(pool.epoch(), target(), token)
+                .expect("тот же сброс");
+            assert_eq!(
+                pool.ready.lock().expect("замок").back().map(|warm| warm.id),
+                Some(id),
+                "в запасе ещё до замера"
+            );
+            (token, pool.measured(id, rtt))
+        };
+        assert!(add(Some(ms(5_000))).1, "замеров мало");
+        assert!(add(Some(ms(400))).1);
+        let (fast, kept) = add(Some(ms(300)));
+        assert!(kept);
         // Медиана из 300, 400, 5000 — 400: 900 — медленно, 700 — нет.
-        assert!(!pool.offer(target(), IsolationToken::new(), Some(ms(900))));
-        assert!(pool.offer(target(), IsolationToken::new(), Some(ms(700))));
-        assert!(
-            pool.offer(target(), IsolationToken::new(), None),
-            "без замера — берётся"
-        );
+        assert!(!add(Some(ms(900))).1);
+        assert!(add(Some(ms(700))).1);
+        assert!(add(None).1, "без замера — остаётся");
+        assert_eq!(pool.fresh(&target()), 5, "медленная ушла из запаса");
 
         let Some(Taken::Token(token)) = pool.take(&target(), false) else {
             panic!("ожидалась изоляция");
         };
         assert_eq!(token, fast, "первой — самая быстрая");
+    }
+
+    /// Замер пришёл, когда изоляцию уже забрали, — ничего не меняет. Поток
+    /// для запаса не открылся — замера он не дал, и решает пробный.
+    #[test]
+    fn a_late_measurement_changes_nothing() {
+        let pool = WarmPool::default();
+        let id = pool
+            .add(pool.epoch(), target(), IsolationToken::new())
+            .expect("тот же сброс");
+        assert!(pool.take(&target(), false).is_some());
+        assert!(pool.measured(id, Some(Duration::from_mins(1))));
+        assert_eq!(pool.fresh(&target()), 0);
+
+        for rtt in [300, 400, 500] {
+            let id = pool
+                .add(pool.epoch(), target(), IsolationToken::new())
+                .expect("тот же сброс");
+            assert!(pool.measured(id, Some(Duration::from_millis(rtt))));
+        }
+        let id = pool
+            .add(pool.epoch(), target(), IsolationToken::new())
+            .expect("тот же сброс");
+        let heating = pool.to_heat(&target());
+        let (heated, _) = heating
+            .iter()
+            .copied()
+            .find(|(heated, _)| *heated == id)
+            .expect("открывается и незамеренная");
+        pool.heated(heated, None, Duration::from_millis(350));
+        // Поток не открылся — замера нет, и пробный замер решает сам.
+        assert!(!pool.measured(id, Some(Duration::from_secs(5))));
+        assert_eq!(pool.fresh(&target()), 3);
+    }
+
+    /// 🔐 Постройка, начатая до смены сети, в запас не попадает: она шла
+    /// по прежней сети.
+    #[test]
+    fn a_build_from_before_a_network_change_is_dropped() {
+        let pool = WarmPool::default();
+        let before = pool.epoch();
+        pool.reset();
+        assert_ne!(pool.epoch(), before);
+        assert_eq!(pool.add(before, target(), IsolationToken::new()), None);
+        assert_eq!(pool.fresh(&target()), 0);
+        assert!(pool
+            .add(pool.epoch(), target(), IsolationToken::new())
+            .is_some());
+        assert_eq!(pool.fresh(&target()), 1);
+    }
+
+    /// Пауза расписания — всегда своя, чтобы тесты видели, какая.
+    fn pauses() -> impl FnMut(bool) -> Duration {
+        |depleted| {
+            if depleted {
+                Duration::from_millis(500)
+            } else {
+                Duration::from_secs(5)
+            }
+        }
+    }
+
+    /// После запуска и смены сети первая постройка — сразу, следующие —
+    /// с короткой паузой, и в пути их не больше `WARM_PARALLEL`; готовая
+    /// освобождает место.
+    #[test]
+    fn refill_starts_at_once_and_keeps_several_builds_in_flight() {
+        let mut jitter = pauses();
+        let mut plan = Refill::new(1, 0);
+        let start = Instant::now();
+        assert_eq!(
+            plan.step(start, 0, &[0], WARM_POOL, &mut jitter),
+            RefillStep::Build(0)
+        );
+        let mut now = start;
+        for _ in 1..WARM_PARALLEL {
+            let next = now + Duration::from_millis(500);
+            assert_eq!(
+                plan.step(now, 0, &[0], WARM_POOL, &mut jitter),
+                RefillStep::Until(next)
+            );
+            now = next;
+            assert_eq!(
+                plan.step(now, 0, &[0], WARM_POOL, &mut jitter),
+                RefillStep::Build(0)
+            );
+        }
+        assert_eq!(
+            plan.step(now, 0, &[0], WARM_POOL, &mut jitter),
+            RefillStep::Idle,
+            "в пути уже WARM_PARALLEL"
+        );
+
+        // Одна готова: место свободно — следующая после паузы.
+        plan.finished(now, 0, 0, true);
+        assert_eq!(
+            plan.step(now, 0, &[1], WARM_POOL, &mut jitter),
+            RefillStep::Until(now + Duration::from_millis(500))
+        );
+    }
+
+    /// Взятую изоляцию заменяет постройка после случайной паузы, а не в ту
+    /// же секунду; полный запас ничего не строит.
+    #[test]
+    fn a_taken_isolation_is_replaced_after_a_pause() {
+        let mut jitter = pauses();
+        let mut plan = Refill::new(1, 0);
+        let now = Instant::now();
+        assert_eq!(
+            plan.step(now, 0, &[WARM_POOL], WARM_POOL, &mut jitter),
+            RefillStep::Idle
+        );
+        let later = now + Duration::from_secs(5);
+        assert_eq!(
+            plan.step(now, 0, &[WARM_POOL - 1], WARM_POOL, &mut jitter),
+            RefillStep::Until(later)
+        );
+        assert_eq!(
+            plan.step(later, 0, &[WARM_POOL - 1], WARM_POOL, &mut jitter),
+            RefillStep::Build(0)
+        );
+        assert_eq!(
+            plan.step(later, 0, &[WARM_POOL - 1], WARM_POOL, &mut jitter),
+            RefillStep::Idle,
+            "одной в пути хватает"
+        );
+        // Свёрнутому — малый запас: трёх хватает.
+        let mut plan = Refill::new(1, 0);
+        assert_eq!(
+            plan.step(now, 0, &[WARM_BACKGROUND], WARM_BACKGROUND, &mut jitter),
+            RefillStep::Idle
+        );
+    }
+
+    /// Сбои подряд — передышка растёт до минуты; удача и смена сети её
+    /// снимают, а постройки прежней сети не держат места новой.
+    #[test]
+    fn failures_back_off_and_a_network_change_starts_over() {
+        let mut jitter = pauses();
+        let mut plan = Refill::new(1, 0);
+        let now = Instant::now();
+        for _ in 0..WARM_PARALLEL {
+            assert!(matches!(
+                plan.step(now, 0, &[0], WARM_POOL, &mut |_| Duration::ZERO),
+                RefillStep::Build(0)
+            ));
+        }
+        for (failures, pause) in [(1, 5), (2, 10), (3, 20), (4, 40)] {
+            plan.finished(now, 0, 0, false);
+            assert_eq!(plan.failures, failures);
+            assert_eq!(
+                plan.step(now, 0, &[0], WARM_POOL, &mut jitter),
+                RefillStep::Until(now + Duration::from_secs(pause))
+            );
+        }
+        assert_eq!(warm_backoff(5), RETRY_MAX);
+        assert_eq!(warm_backoff(50), RETRY_MAX);
+
+        // Сеть сменилась: сразу, и постройки прежней сети не в счёт.
+        assert!(matches!(
+            plan.step(now, 0, &[0], WARM_POOL, &mut |_| Duration::ZERO),
+            RefillStep::Until(_)
+        ));
+        plan.finished(now, 0, 0, false);
+        assert_eq!(
+            plan.step(now, 1, &[0], WARM_POOL, &mut jitter),
+            RefillStep::Build(0)
+        );
+        plan.finished(now, 0, 0, true);
+        assert_eq!(
+            plan.flying,
+            vec![1],
+            "прежняя сеть не освобождает места новой"
+        );
+        plan.finished(now, 1, 0, false);
+        plan.finished(now, 1, 0, true);
+        assert_eq!(plan.failures, 0, "удача снимает передышку");
+        assert_eq!(plan.calm_until, None);
     }
 
     /// Группа держит одну цепочку минуту, а потом берёт новую: чат идёт
