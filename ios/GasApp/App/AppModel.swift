@@ -167,6 +167,7 @@ final class AppModel {
         // только сейчас, при открытой базе.
         Push.shared.sync()
         Push.shared.send()
+        Push.shared.clearDelivered()
         // Автоматическая копия на сервер — раз в сутки, при входе, когда
         // первые экраны уже прочитаны.
         AutoBackup.shared.reload()
@@ -284,6 +285,8 @@ final class AppModel {
                 NetworkController.shared.didReturnToForeground(afterSeconds: Date().timeIntervalSince(since))
             }
             if backgroundSince != nil, phase == .unlocked {
+                // Вернулся без PIN — пришедшее и так на экране.
+                Push.shared.clearDelivered()
                 // Сокет уведомлений в фоне умирает — открыть заново сразу.
                 NotificationSocket.shared.reconnectNow()
                 // Отсюда — замер «сколько ждали новое при входе».

@@ -156,7 +156,7 @@ SAFETY TOOLS (user-generated content):
 
 NOTES:
 - Messages are end-to-end encrypted; the server cannot read them.
-- Notifications: the Google Play build is woken through Firebase Cloud Messaging and shows "New messages" without the text or sender; the server sends at most one signal per device per minute. On a phone without Google Play services the app checks for new messages about every 15 minutes instead, and with Tor on that check does not run.
+- Notifications: the Google Play build is woken through Firebase Cloud Messaging and shows "New messages" without the text or sender; the server sends a signal for every new message (messages within the same second share one). On a phone without Google Play services the app checks for new messages about every 15 minutes instead, and with Tor on that check does not run.
 - Account deletion: Settings > Privacy > Delete account (immediate).
 - Tor is optional: Settings > Privacy > Network > Tor (built in).
   It hides the IP address from the server.

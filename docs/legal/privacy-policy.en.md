@@ -486,7 +486,8 @@ it, and new messages then arrive only while the app is open.
 
 **What our server stores and sends.** The provider (Apple or Google) and
 the token, linked to your device, so it knows where to send the signal
-(`push_tokens`). It sends at most one signal per device per minute, does
+(`push_tokens`). It sends a signal for every new message (messages that
+arrive within the same second share one signal), does
 not record when it sent them, and drops a token as soon as Apple or
 Google report it invalid. Tokens are not included in server backups.
 

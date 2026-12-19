@@ -24,8 +24,19 @@
 //! отправителя, ни чата, ни счётчика. Провайдер видит лишь, что
 //! устройству что-то пришло, и когда.
 //!
-//! Чаще раза в [`MIN_INTERVAL`] одно устройство не будится: серия
-//! сообщений — одно уведомление, и провайдер не видит её ритма.
+//! # Каждое сообщение — своё уведомление, сразу
+//!
+//! Решение владельца 2026-12-19: пуш приходит на каждое сообщение и
+//! сразу. Прежде устройство будилось не чаще раза в минуту, ради того
+//! чтобы провайдер не видел ритма переписки, — и в живом разговоре второе
+//! сообщение не будило телефон вовсе: собеседник видел его, только когда
+//! сам открывал приложение, через минуты. Теперь провайдер видит время
+//! каждого сообщения (не содержимое — нагрузка прежняя и постоянная).
+//!
+//! Склеивается только пришедшее за [`COALESCE`]: первый конверт будит
+//! сразу, пришедшие следом в ту же секунду — одним пушем в её конце
+//! ([`Pacer`]). Так ни одно сообщение не остаётся без уведомления, и
+//! серия конвертов за миг не трезвонит десятью сигналами.
 //!
 //! # Что не пишется в журнал
 //!
@@ -54,8 +65,8 @@ use uuid::Uuid;
 /// Канал, в который узлы пишут о новых конвертах (`hub::NOTIFY_CHANNEL`).
 pub const CHANNEL: &str = "gasapp_envelope";
 
-/// Не чаще одного пуша на устройство за это время.
-pub const MIN_INTERVAL: Duration = Duration::from_mins(1);
+/// Пришедшее одному устройству за это время — одним пушем ([`Pacer`]).
+pub const COALESCE: Duration = Duration::from_secs(1);
 
 /// Одновременных отправок не больше.
 const MAX_IN_FLIGHT: usize = 16;
@@ -326,9 +337,49 @@ impl Apns {
         })
     }
 
+    /// Пуш о новом сообщении. Без `apns-collapse-id`: прежде каждый
+    /// следующий заменял предыдущий, и на экране блокировки было одно
+    /// «Новое сообщение», сколько бы их ни пришло. Теперь — по одному на
+    /// сообщение, в общей группе (`thread-id`); приложение убирает их,
+    /// когда человек вошёл (`ios/GasApp/App/Push.swift`).
     async fn send(&self, token: &str, sandbox: bool) -> Result<Outcome, SendError> {
-        self.send_payload(token, sandbox, &Self::payload(), "gasapp")
+        self.send_payload(token, sandbox, &Self::payload(), Self::MESSAGE_COLLAPSE)
             .await
+    }
+
+    /// Метка замены пуша о сообщении: нет — каждый показывается сам.
+    pub const MESSAGE_COLLAPSE: Option<&'static str> = None;
+    /// Метка замены объявления: новое объявление заменяет прежнее.
+    pub const ANNOUNCEMENT_COLLAPSE: Option<&'static str> = Some("gasapp-update");
+
+    /// Запрос к APNs — без сети, чтобы заголовки проверялись тестом.
+    ///
+    /// # Errors
+    ///
+    /// [`SendError::Transport`] — заголовок не собрался.
+    pub fn request(
+        &self,
+        host: &str,
+        token: &str,
+        bearer: &str,
+        payload: &serde_json::Value,
+        collapse: Option<&str>,
+    ) -> Result<Request<Full<Bytes>>, SendError> {
+        let mut request = Request::post(format!("https://{host}/3/device/{token}"))
+            .header("authorization", format!("bearer {bearer}"))
+            .header("apns-topic", &self.topic)
+            .header("apns-push-type", "alert")
+            .header("apns-priority", "10");
+        if let Some(collapse) = collapse {
+            request = request.header("apns-collapse-id", collapse);
+        }
+        request
+            .header(
+                "apns-expiration",
+                unix_now().saturating_add(TTL_SECS).to_string(),
+            )
+            .body(Full::new(Bytes::from(payload.to_string())))
+            .map_err(|_| SendError::Transport)
     }
 
     async fn send_payload(
@@ -336,25 +387,20 @@ impl Apns {
         token: &str,
         sandbox: bool,
         payload: &serde_json::Value,
-        collapse: &str,
+        collapse: Option<&str>,
     ) -> Result<Outcome, SendError> {
         let host = if sandbox {
             &self.sandbox
         } else {
             &self.production
         };
-        let request = Request::post(format!("https://{}/3/device/{token}", host.host))
-            .header("authorization", format!("bearer {}", self.bearer().await?))
-            .header("apns-topic", &self.topic)
-            .header("apns-push-type", "alert")
-            .header("apns-priority", "10")
-            .header("apns-collapse-id", collapse)
-            .header(
-                "apns-expiration",
-                unix_now().saturating_add(TTL_SECS).to_string(),
-            )
-            .body(Full::new(Bytes::from(payload.to_string())))
-            .map_err(|_| SendError::Transport)?;
+        let request = self.request(
+            host.host,
+            token,
+            &self.bearer().await?,
+            payload,
+            collapse,
+        )?;
 
         let (status, body) = host.send(request).await?;
         let reason = serde_json::from_slice::<serde_json::Value>(&body)
@@ -563,6 +609,80 @@ impl Fcm {
     }
 }
 
+// --- Темп ----------------------------------------------------------------------------
+
+/// Что делать с конвертом, пришедшим устройству.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Plan {
+    /// Пуш сейчас: прошлый был дольше [`COALESCE`] назад.
+    Now,
+    /// Пуш в этот миг — конец паузы после прошлого, один на паузу.
+    At(Instant),
+    /// Пуш в конце паузы уже назначен и покроет и этот конверт.
+    Covered,
+}
+
+/// Темп пушей по устройствам: первый конверт — сразу, пришедшие за
+/// [`COALESCE`] после него — одним пушем в конце паузы. Ни один конверт
+/// не остаётся без пуша, и ни один пуш не опаздывает больше чем на паузу.
+///
+/// Память — не журнал: отметка живёт, пока она нужна для решения, и
+/// уходит при чистке.
+#[derive(Debug, Default)]
+pub struct Pacer {
+    devices: HashMap<Uuid, Pace>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Pace {
+    /// Когда ушёл последний пуш.
+    sent: Instant,
+    /// Назначен пуш в конце паузы.
+    queued: bool,
+}
+
+/// Столько устройств помнится, прежде чем отметки чистятся.
+const PACER_CAPACITY: usize = 100_000;
+
+impl Pacer {
+    /// Решение для конверта устройству `device`, пришедшего в `now`.
+    pub fn plan(&mut self, device: Uuid, now: Instant) -> Plan {
+        if let Some(pace) = self.devices.get_mut(&device) {
+            if pace.queued {
+                return Plan::Covered;
+            }
+            if now.saturating_duration_since(pace.sent) < COALESCE {
+                pace.queued = true;
+                return Plan::At(pace.sent.checked_add(COALESCE).unwrap_or(now));
+            }
+        }
+        self.devices.insert(
+            device,
+            Pace {
+                sent: now,
+                queued: false,
+            },
+        );
+        if self.devices.len() > PACER_CAPACITY {
+            self.devices.retain(|_, pace| {
+                pace.queued || now.saturating_duration_since(pace.sent) < COALESCE
+            });
+        }
+        Plan::Now
+    }
+
+    /// Назначенный пуш уходит: отсюда отсчитывается следующая пауза.
+    pub fn fired(&mut self, device: Uuid, now: Instant) {
+        self.devices.insert(
+            device,
+            Pace {
+                sent: now,
+                queued: false,
+            },
+        );
+    }
+}
+
 // --- Цикл --------------------------------------------------------------------------
 
 /// Отправщик: провайдеры, какие настроены.
@@ -615,7 +735,7 @@ impl Pusher {
                         &token.token,
                         false,
                         &Apns::announcement(title, body),
-                        "gasapp-update",
+                        Apns::ANNOUNCEMENT_COLLAPSE,
                     )
                     .await
                 }
@@ -624,7 +744,7 @@ impl Pusher {
                         &token.token,
                         true,
                         &Apns::announcement(title, body),
-                        "gasapp-update",
+                        Apns::ANNOUNCEMENT_COLLAPSE,
                     )
                     .await
                 }
@@ -655,7 +775,7 @@ impl Pusher {
     pub async fn run(self, pool: PgPool) {
         let this = Arc::new(self);
         let limiter = Arc::new(Semaphore::new(MAX_IN_FLIGHT));
-        let mut last: HashMap<Uuid, Instant> = HashMap::new();
+        let pacer = Arc::new(std::sync::Mutex::new(Pacer::default()));
 
         loop {
             let mut listener = match sqlx::postgres::PgListener::connect_with(&pool).await {
@@ -678,28 +798,44 @@ impl Pusher {
                     continue;
                 };
 
-                let now = Instant::now();
-                if last
-                    .get(&device_id)
-                    .is_some_and(|at| now.duration_since(*at) < MIN_INTERVAL)
-                {
-                    continue;
+                // Отравленный замок (паника в чужом потоке) не должен
+                // оставить людей без уведомлений: тогда — пуш сразу.
+                let plan = pacer
+                    .lock()
+                    .map_or(Plan::Now, |mut pacer| pacer.plan(device_id, Instant::now()));
+                match plan {
+                    Plan::Covered => {}
+                    Plan::Now => {
+                        let Ok(permit) = Arc::clone(&limiter).acquire_owned().await else {
+                            continue;
+                        };
+                        let this = Arc::clone(&this);
+                        let pool = pool.clone();
+                        tokio::spawn(async move {
+                            this.wake(&pool, device_id).await;
+                            drop(permit);
+                        });
+                    }
+                    Plan::At(at) => {
+                        let this = Arc::clone(&this);
+                        let pool = pool.clone();
+                        let limiter = Arc::clone(&limiter);
+                        let pacer = Arc::clone(&pacer);
+                        tokio::spawn(async move {
+                            tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await;
+                            // Отметка — до отправки: пришедшее после неё
+                            // ляжет уже в следующий пуш, а не потеряется.
+                            if let Ok(mut pacer) = pacer.lock() {
+                                pacer.fired(device_id, Instant::now());
+                            }
+                            let Ok(permit) = limiter.acquire_owned().await else {
+                                return;
+                            };
+                            this.wake(&pool, device_id).await;
+                            drop(permit);
+                        });
+                    }
                 }
-                last.insert(device_id, now);
-                // Память — не журнал: старые отметки уходят.
-                if last.len() > 100_000 {
-                    last.retain(|_, at| now.duration_since(*at) < MIN_INTERVAL);
-                }
-
-                let Ok(permit) = Arc::clone(&limiter).acquire_owned().await else {
-                    continue;
-                };
-                let this = Arc::clone(&this);
-                let pool = pool.clone();
-                tokio::spawn(async move {
-                    this.wake(&pool, device_id).await;
-                    drop(permit);
-                });
             }
 
             tracing::warn!("слушатель канала оборвался, переподключение");
@@ -787,6 +923,59 @@ mod tests {
         );
         assert_eq!(fcm["message"]["android"]["collapse_key"], "gasapp-update");
         assert!(fcm["message"].get("data").is_none());
+    }
+
+    /// Каждое сообщение будит телефон: первое — сразу, пришедшие в ту же
+    /// секунду — одним пушем в её конце, после паузы — снова сразу.
+    #[test]
+    fn every_envelope_is_covered_by_a_push_at_most_a_pause_late() {
+        let mut pacer = Pacer::default();
+        let phone = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        let start = Instant::now();
+        let at = |millis: u64| start.checked_add(Duration::from_millis(millis)).unwrap();
+
+        assert_eq!(pacer.plan(phone, at(0)), Plan::Now);
+        // Второе в ту же секунду — в конце паузы, а не потеряно.
+        assert_eq!(pacer.plan(phone, at(200)), Plan::At(at(1000)));
+        // Третье — уже покрыто назначенным.
+        assert_eq!(pacer.plan(phone, at(600)), Plan::Covered);
+        // Другое устройство своё время не делит.
+        assert_eq!(pacer.plan(other, at(600)), Plan::Now);
+
+        // Назначенный ушёл — новая пауза от него.
+        pacer.fired(phone, at(1000));
+        assert_eq!(pacer.plan(phone, at(1500)), Plan::At(at(2000)));
+        pacer.fired(phone, at(2000));
+
+        // После паузы — сразу.
+        assert_eq!(pacer.plan(phone, at(3100)), Plan::Now);
+        assert_eq!(pacer.plan(other, at(3100)), Plan::Now);
+    }
+
+    /// Пуш о сообщении не заменяет прежний: на экране блокировки — по
+    /// одному на сообщение. Объявление — по-прежнему одно.
+    #[test]
+    fn message_pushes_do_not_collapse_but_announcements_do() {
+        let apns = Apns::new(&test_p8(), "ABC123DEFG", "TEAM123456", "org.gasapp.messenger").unwrap();
+
+        let message = apns
+            .request("api.push.apple.com", "tok", "jwt", &Apns::payload(), Apns::MESSAGE_COLLAPSE)
+            .unwrap();
+        assert!(message.headers().get("apns-collapse-id").is_none());
+        assert_eq!(message.headers()["apns-priority"], "10");
+        assert_eq!(message.headers()["apns-push-type"], "alert");
+
+        let announcement = apns
+            .request(
+                "api.push.apple.com",
+                "tok",
+                "jwt",
+                &Apns::announcement("t", "b"),
+                Apns::ANNOUNCEMENT_COLLAPSE,
+            )
+            .unwrap();
+        assert_eq!(announcement.headers()["apns-collapse-id"], "gasapp-update");
     }
 
     #[test]
