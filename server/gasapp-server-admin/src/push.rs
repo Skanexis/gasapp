@@ -293,11 +293,18 @@ impl Apns {
     }
 
     /// 🔐 Нагрузка — постоянная: ключ строки, звук, группа.
+    ///
+    /// ⚡ `content-available` — разрешение iOS разбудить свёрнутое
+    /// приложение: пока человек видит уведомление, оно строит цепочку Tor
+    /// к серверу (`ios/GasApp/App/PushWake.swift`), и после нажатия
+    /// сообщения приходят без новой встречи с onion-сервисом. Данных во
+    /// флаге нет; сборки без фонового режима его не замечают.
     #[must_use]
     pub fn payload() -> serde_json::Value {
         serde_json::json!({
             "aps": {
                 "alert": { "loc-key": APNS_LOC_KEY },
+                "content-available": 1,
                 "sound": "default",
                 "thread-id": "gasapp"
             }
@@ -749,7 +756,7 @@ mod tests {
     fn payloads_are_constant_and_empty_of_content() {
         assert_eq!(
             Apns::payload().to_string(),
-            r#"{"aps":{"alert":{"loc-key":"PUSH_NEW_MESSAGE"},"sound":"default","thread-id":"gasapp"}}"#
+            r#"{"aps":{"alert":{"loc-key":"PUSH_NEW_MESSAGE"},"content-available":1,"sound":"default","thread-id":"gasapp"}}"#
         );
         let message = Fcm::message("tok");
         assert_eq!(message["message"]["token"], "tok");

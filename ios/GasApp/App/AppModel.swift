@@ -257,8 +257,14 @@ final class AppModel {
             // и NAT оператора забывают за минуты. Прежде первые отправки
             // после входа брали мёртвые и ждали по 4–7 с (замеры «Скорости»
             // 2026-12-05) — теперь запас сбрасывается и строится сразу.
+            // Общую цепочку минуту назад построил пуш (`PushWake`) — она
+            // остаётся: приём после нажатия на уведомление идёт по ней.
             if let since = backgroundSince, Date().timeIntervalSince(since) > Self.staleNetworkAfter {
-                torNetworkChanged()
+                if PushWake.shared.sharedChainFresh {
+                    torNetworkChangedKeepShared()
+                } else {
+                    torNetworkChanged()
+                }
             }
             if let since = backgroundSince, Date().timeIntervalSince(since) > autoLockAfter, phase == .unlocked {
                 lock()
@@ -287,6 +293,7 @@ final class AppModel {
                 AutoBackup.shared.runIfDue(afterSeconds: 20)
             }
             backgroundSince = nil
+            PushWake.shared.awaySince = nil
         case .inactive:
             setCover(true)
         case .background:
@@ -303,6 +310,7 @@ final class AppModel {
             // Накопленные замеры скорости — в мониторинг, пока сеть ещё есть.
             PerfReports.shared.sendNow()
             backgroundSince = backgroundSince ?? Date()
+            PushWake.shared.awaySince = backgroundSince
             // 🔐 Хранилище файлов закрывается сразу при уходе в фон, не
             // дожидаясь таймаута (`onBackground`, как на Android).
             // Не из главного потока: вызов ждёт замок ядра, а его может

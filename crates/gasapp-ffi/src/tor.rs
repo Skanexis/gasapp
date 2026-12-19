@@ -130,6 +130,52 @@ pub fn tor_network_changed() {
     }
 }
 
+/// Сеть сменилась, но общую цепочку подписанных запросов минуту назад
+/// построил пуш ([`tor_push_wake`]): сбросить всё, кроме неё
+/// ([`EmbeddedTor::network_changed_keep_shared`]). Не ждёт.
+#[uniffi::export]
+pub fn tor_network_changed_keep_shared() {
+    if let Ok(running) = TOR.try_lock() {
+        if let Some(tor) = running.as_ref() {
+            tor.network_changed_keep_shared();
+        }
+    }
+    if let Ok(running) = DIRECT.try_lock() {
+        if let Some(direct) = running.as_ref() {
+            direct.network_changed();
+        }
+    }
+}
+
+/// Пуш разбудил свёрнутое приложение (iOS): построить общую цепочку
+/// подписанных запросов сейчас, пока человек видит уведомление
+/// ([`EmbeddedTor::push_wake`]); `stale` — прежние цепочки мертвы. 🔐 Запас
+/// анонимных изоляций по пушу не строится. Встроенный Tor не запущен —
+/// ничего. Не ждёт.
+#[uniffi::export]
+pub fn tor_push_wake(stale: bool) {
+    if let Ok(running) = TOR.try_lock() {
+        if let Some(tor) = running.as_ref() {
+            tor.push_wake(stale);
+        }
+    }
+}
+
+/// Порты моста встроенного Tor — заново на тех же номерах, Tor остаётся
+/// ([`EmbeddedTor::reopen_ports`]): iOS забирает слушающие сокеты
+/// приостановленного приложения. `false` — Tor не запущен либо порты не
+/// открылись: тогда платформа перезапускает Tor целиком.
+#[uniffi::export]
+pub fn reopen_tor_ports() -> bool {
+    catch_unwind(|| {
+        TOR.lock()
+            .ok()
+            .and_then(|running| running.as_ref().map(EmbeddedTor::reopen_ports))
+            .unwrap_or(false)
+    })
+    .unwrap_or(false)
+}
+
 /// Скоро откроют мини-приложение: на экране переписка с его кнопкой.
 /// Встроенный Tor прогревает onion-сайты из сборки (магазин GAS) той
 /// изоляцией, которой пойдут страницы, и пару минут держит к ним поток

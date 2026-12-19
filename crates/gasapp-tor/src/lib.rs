@@ -330,6 +330,10 @@ pub struct EmbeddedTor {
     warm: Arc<WarmPool>,
     /// Пути, которые смена сети и зависший поток выбрасывают ([`Paths`]).
     paths: Arc<Paths>,
+    /// Входы моста ([`EmbeddedTor::reopen_ports`]).
+    ports: Ports,
+    /// Мосты `WebTunnel`: у их клиента свой порт, адрес которого знает Arti.
+    tunnel: bool,
     /// TLS до сервера ведёт мост ([`EmbeddedTor::tls_front`]).
     front: bool,
     /// Открытый вход для сайтов мини-приложений.
@@ -341,6 +345,62 @@ pub struct EmbeddedTor {
     site_warm: Arc<sites::Sites<DataStream>>,
     /// `Option` — чтобы [`Drop`] мог остановить рантайм с таймаутом.
     runtime: Option<Runtime>,
+}
+
+/// Входы моста — и всё, чтобы открыть их заново на тех же номерах
+/// ([`EmbeddedTor::reopen_ports`]).
+struct Ports {
+    shared: Arc<Arti<tor_rtcompat::PreferredRuntime>>,
+    isolated: Arc<Arti<tor_rtcompat::PreferredRuntime>>,
+    destinations: Arc<Allowlist>,
+    credentials: Arc<socks::Credentials>,
+    /// Задачи, которые слушают порты.
+    tasks: std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>,
+}
+
+impl Ports {
+    /// Слушать оба порта: без изоляции и анонимный.
+    fn serve(
+        &self,
+        runtime: &Runtime,
+        shared: TcpListener,
+        isolated: TcpListener,
+    ) -> [tokio::task::JoinHandle<()>; 2] {
+        [
+            runtime.spawn(bridge::serve(
+                shared,
+                Arc::clone(&self.shared),
+                Arc::clone(&self.destinations),
+                Some(Arc::clone(&self.credentials)),
+            )),
+            runtime.spawn(bridge::serve(
+                isolated,
+                Arc::clone(&self.isolated),
+                Arc::clone(&self.destinations),
+                Some(Arc::clone(&self.credentials)),
+            )),
+        ]
+    }
+}
+
+/// Снять прежние входы и занять те же номера. Задача, которая слушает
+/// мёртвый сокет, держит его вечно (`bridge::serve` переживает сбои
+/// `accept`), поэтому сначала она снимается — и только когда снята, номер
+/// свободен. Открытые соединения — свои задачи, их это не трогает.
+async fn rebind(
+    old: Vec<tokio::task::JoinHandle<()>>,
+    port: u16,
+    isolated_port: u16,
+) -> Option<(TcpListener, TcpListener)> {
+    for task in old {
+        task.abort();
+        let _ = task.await;
+    }
+    let shared = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await.ok()?;
+    let isolated = TcpListener::bind((Ipv4Addr::LOCALHOST, isolated_port))
+        .await
+        .ok()?;
+    Some((shared, isolated))
 }
 
 /// Открытый вход для сайтов мини-приложений.
@@ -436,6 +496,7 @@ impl EmbeddedTor {
                 .map_err(|_| TorError::Config)
         })?;
 
+        let tunnel_used = tunnel.is_some();
         if let Some(tunnel) = tunnel {
             runtime.spawn(webtunnel::serve(tunnel, Arc::new(tunnel_targets)));
         }
@@ -488,18 +549,17 @@ impl EmbeddedTor {
             ));
         }
 
-        runtime.spawn(bridge::serve(
-            listener,
-            Arti::new(&client, false, front.clone(), &paths),
-            Arc::clone(&destinations),
-            Some(Arc::clone(&credentials)),
-        ));
-        runtime.spawn(bridge::serve(
-            isolated_listener,
-            Arti::new(&client, true, front.clone(), &paths),
+        let ports = Ports {
+            shared: Arti::new(&client, false, front.clone(), &paths),
+            isolated: Arti::new(&client, true, front.clone(), &paths),
             destinations,
-            Some(credentials),
-        ));
+            credentials,
+            tasks: std::sync::Mutex::new(Vec::new()),
+        };
+        let serving = ports.serve(&runtime, listener, isolated_listener);
+        if let Ok(mut tasks) = ports.tasks.lock() {
+            tasks.extend(serving);
+        }
 
         Ok(Self {
             port,
@@ -510,6 +570,8 @@ impl EmbeddedTor {
             client,
             warm,
             paths,
+            ports,
+            tunnel: tunnel_used,
             front: front.is_some(),
             web: std::sync::Mutex::new(None),
             site_warm: Arc::new(sites::Sites::new(
@@ -562,6 +624,62 @@ impl EmbeddedTor {
     pub fn network_changed(&self) {
         self.paths.reset();
         self.site_warm.reset();
+    }
+
+    /// То же, что [`EmbeddedTor::network_changed`], но общая цепочка
+    /// подписанных запросов остаётся: её минуту назад построил пуш
+    /// ([`EmbeddedTor::push_wake`]), и приём после нажатия на уведомление
+    /// идёт по ней, без новой встречи с onion-сервисом. Не ждёт.
+    pub fn network_changed_keep_shared(&self) {
+        self.paths.reset_keep_shared();
+        self.site_warm.reset();
+    }
+
+    /// Пуш о новом сообщении разбудил свёрнутое приложение (iOS): общая
+    /// цепочка подписанных запросов строится сейчас и держит поток к
+    /// сервису открытым, пока человек видит уведомление и нажимает на
+    /// него, — приём очереди после входа идёт по готовой цепочке. `stale`
+    /// — прежние цепочки мертвы (долгий фон): общая берётся новая.
+    ///
+    /// 🔐 Только общая цепочка: ею и так ходят подписанные запросы этого
+    /// устройства (приём очереди), сервер знает, чьи они. Запас анонимных
+    /// изоляций по пушу не строится: цепочки, появившиеся через секунду
+    /// после пуша этому устройству, сервер связал бы с ним, а по ним потом
+    /// уходили бы запечатанные конверты. Не ждёт.
+    pub fn push_wake(&self, stale: bool) {
+        if stale {
+            self.paths.shared.rotate();
+        }
+        self.paths.shared.set_background(false);
+    }
+
+    /// Порты моста заново, на тех же номерах, — Tor и его цепочки остаются.
+    ///
+    /// ⚡ iOS забирает слушающие сокеты приостановленного приложения: после
+    /// фона порт моста мёртв, хотя Tor в памяти жив (каталог, охранные
+    /// узлы, цепочки встречи). Прежде за мёртвый порт перезапускался весь
+    /// Tor — и каждый вход после фона ждал загрузки каталога и всех
+    /// цепочек с нуля. Теперь — только порты.
+    ///
+    /// `false` — не вышло (номер занят, мосты `WebTunnel` со своим портом,
+    /// который знает Arti): тогда Tor перезапускается целиком, как прежде.
+    pub fn reopen_ports(&self) -> bool {
+        if self.tunnel {
+            return false;
+        }
+        let Some(runtime) = self.runtime.as_ref() else {
+            return false;
+        };
+        let Ok(mut tasks) = self.ports.tasks.lock() else {
+            return false;
+        };
+        let old = std::mem::take(&mut *tasks);
+        let Some((shared, isolated)) = runtime.block_on(rebind(old, self.port, self.isolated_port))
+        else {
+            return false;
+        };
+        tasks.extend(self.ports.serve(runtime, shared, isolated));
+        true
     }
 
     /// Приложение на экране (`true`) или свёрнуто. 🔋 Свёрнутому — малый
@@ -1038,8 +1156,14 @@ impl Paths {
 
     /// Всё — на выброс; запас строится заново сразу.
     fn reset(&self) {
-        self.groups.clear();
+        self.reset_keep_shared();
         self.shared.rotate();
+    }
+
+    /// Всё, кроме общей цепочки: её только что построил пуш
+    /// ([`EmbeddedTor::push_wake`]).
+    fn reset_keep_shared(&self) {
+        self.groups.clear();
         self.warm.reset();
     }
 }
@@ -2654,6 +2778,65 @@ mod tests {
 
         groups.clear();
         assert_eq!(groups.len(), 0, "сеть сменилась — всё заново");
+    }
+
+    /// Цепочку, построенную пушем, вход не выбрасывает: запас и цепочки
+    /// разговоров — заново, общая — та же; полный сброс меняет и её.
+    #[test]
+    fn a_reset_can_keep_the_shared_chain() {
+        let paths = Paths::new(Arc::new(WarmPool::default()));
+        let shared = paths.shared.token();
+        paths.groups.remember(7, IsolationToken::new());
+        paths.warm.put(target(), IsolationToken::new());
+
+        paths.reset_keep_shared();
+        assert_eq!(paths.shared.token(), shared, "общая цепочка та же");
+        assert_eq!(paths.groups.len(), 0);
+        assert_eq!(paths.warm.fresh(&target()), 0);
+
+        paths.reset();
+        assert_ne!(paths.shared.token(), shared, "полный сброс — новая");
+    }
+
+    /// ⚡ Порты моста открываются заново на тех же номерах: задача,
+    /// державшая прежний сокет, снята, и новый вход принимает соединения.
+    #[test]
+    fn ports_are_reopened_on_the_same_numbers() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("рантайм");
+        runtime.block_on(async {
+            let first = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+                .await
+                .expect("порт");
+            let second = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+                .await
+                .expect("порт");
+            let port = first.local_addr().expect("адрес").port();
+            let isolated = second.local_addr().expect("адрес").port();
+            let hold = |listener: TcpListener| {
+                tokio::spawn(async move {
+                    loop {
+                        let _ = listener.accept().await;
+                    }
+                })
+            };
+            let old = vec![hold(first), hold(second)];
+
+            let (shared, isolated_listener) =
+                rebind(old, port, isolated).await.expect("те же номера");
+            assert_eq!(shared.local_addr().expect("адрес").port(), port);
+            assert_eq!(
+                isolated_listener.local_addr().expect("адрес").port(),
+                isolated
+            );
+            let (accepted, connected) = tokio::join!(
+                shared.accept(),
+                tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+            );
+            assert!(accepted.is_ok() && connected.is_ok(), "вход принимает");
+        });
     }
 
     /// 🔐 Мост без назначений не запускается: он никого бы не пустил,

@@ -157,6 +157,15 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         // Без пушей приложение работает: сообщения придут при открытии.
     }
 
+    /// Пуш с `content-available` разбудил приложение: Tor готовит цепочку,
+    /// пока человек видит уведомление (`PushWake`). iOS зовёт в главном
+    /// потоке и ждёт ответа не дольше ~30 с.
+    func application(_ application: UIApplication,
+                     didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+                     fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
+        MainActor.assumeIsolated { PushWake.shared.woke(completionHandler) }
+    }
+
     /// 🔐 Сторонние клавиатуры — не в GasApp: с «полным доступом» они
     /// вправе отправлять набранное в сеть, то есть читать переписку до
     /// шифрования. Внутри приложения — только системная.

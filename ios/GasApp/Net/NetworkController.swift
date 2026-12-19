@@ -372,6 +372,42 @@ final class NetworkController: @unchecked Sendable {
         startTorLocked(restart: .ifDead)
     }
 
+    /// Пуш разбудил свёрнутое приложение (`PushWake`): поднять Tor, если
+    /// выбран он. `true` — Tor работает (или поднимается), можно строить
+    /// цепочку. ⚠️ Звать не с главного потока: спрашивает ядро.
+    ///
+    /// Телефон заперт (`protectedData == false`) — файлы приложения закрыты
+    /// (`NSFileProtectionComplete`), и запустить Tor с диска нельзя: годится
+    /// только Tor, живой в памяти, — ему открываются порты.
+    func wakeForPush(protectedData: Bool) -> Bool {
+        lock.lock()
+        let viaTor: Bool
+        switch mode {
+        case .tor?:
+            viaTor = true
+        case nil:
+            viaTor = SecureStore.int(Self.prewarmKey) == 1
+        default:
+            viaTor = false
+        }
+        guard viaTor else {
+            lock.unlock()
+            return false
+        }
+        if protectedData {
+            defer { lock.unlock() }
+            startTorLocked(restart: .ifDead)
+            return true
+        }
+        lock.unlock()
+        let status = embeddedTorStatus()
+        guard status.running else { return false }
+        if !Self.portAlive(status.port) {
+            _ = reopenTorPorts()
+        }
+        return true
+    }
+
     /// Перед каждым приёмом: открыть маршрут, если Tor готов, а ожидание
     /// уже закончилось, и поднять Tor, если он упал.
     /// ⚠️ Звать не с главного потока: спрашивает ядро (см. `cached`).
@@ -574,7 +610,16 @@ final class NetworkController: @unchecked Sendable {
                 fresh = !embeddedTorStatus().running
             case .ifDead:
                 let status = embeddedTorStatus()
-                if status.running, NetworkController.portAlive(status.port) {
+                // ⚡ Порт моста не пережил фон (iOS забирает слушающие
+                // сокеты приостановленного приложения), а сам Tor в памяти
+                // жив: каталог, охранные узлы, цепочки. Прежде за мёртвый
+                // порт Tor перезапускался целиком, и каждый вход после фона
+                // ждал загрузки каталога и всех цепочек с нуля. Теперь —
+                // только порты, на тех же номерах (`reopenTorPorts`).
+                let alive = status.running
+                    && (NetworkController.portAlive(status.port)
+                        || (reopenTorPorts() && NetworkController.portAlive(status.port)))
+                if alive {
                     if status.ready {
                         // Жив — только открыть маршрут (если закрыт) и прогреть.
                         _ = await self?.awaitTor(timeout: 5) { _ in }
