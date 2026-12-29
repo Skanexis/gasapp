@@ -133,6 +133,8 @@ pub struct AppState {
     /// место — мегабайт; блоб целиком занимает `FULL_DOWNLOAD_PERMITS`,
     /// часть по `Range` — свои мегабайты.
     pub download_slots: Arc<tokio::sync::Semaphore>,
+    /// Места для ждущих вопросов «дошло ли» ([`crate::reached`]).
+    pub status_waits: Arc<tokio::sync::Semaphore>,
 
     /// Отправитель писем с кодом подтверждения (см. [`crate::email`]).
     ///
@@ -295,6 +297,9 @@ impl AppState {
             health: Arc::new(crate::health::HealthState::new()),
             upload_slots: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_UPLOADS)),
             download_slots: Arc::new(tokio::sync::Semaphore::new(DOWNLOAD_BUDGET)),
+            status_waits: Arc::new(tokio::sync::Semaphore::new(
+                crate::reached::MAX_STATUS_WAITS,
+            )),
             mailer: Arc::new(crate::email::LogMailer),
             email_key: crate::email::key_from_env().unwrap_or([0u8; 32]),
             fixed_email_code: None,

@@ -62,6 +62,16 @@ const LOOKS: [Duration; 5] = [
     Duration::from_secs(2),
 ];
 
+/// Сколько вопросов узел держит одновременно.
+///
+/// 🔐 Вопрос анонимный, а предел [`STATUS_PER_MINUTE`] считается по номеру
+/// конверта, который можно и выдумать: без общего предела тысячи
+/// выдуманных вопросов по 25 секунд каждый спрашивали бы базу раз в две
+/// секунды. Мест нет — ответ сразу, по тому, что известно сейчас: отправитель
+/// переспросит с растущими паузами, а вторая галочка в худшем случае придёт
+/// квитанцией.
+pub const MAX_STATUS_WAITS: usize = 512;
+
 /// Параметры вопроса.
 #[derive(Debug, Default, Deserialize)]
 pub struct StatusQuery {
@@ -120,7 +130,12 @@ pub(crate) async fn status(
         return Err(ApiError::TooManyRequests);
     }
 
-    let wait = MAX_FETCH_WAIT.min(Duration::from_secs(query.wait));
+    let place = state.status_waits.try_acquire();
+    let wait = if place.is_ok() {
+        MAX_FETCH_WAIT.min(Duration::from_secs(query.wait))
+    } else {
+        Duration::ZERO
+    };
     let began = std::time::Instant::now();
     let mut looks = LOOKS.iter().copied();
     let mut pause = Duration::from_secs(2);

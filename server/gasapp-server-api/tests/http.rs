@@ -1006,6 +1006,26 @@ async fn a_waiting_status_answers_when_the_phone_takes_the_envelope() {
         began.elapsed()
     );
 
+    // 🔐 Все места ожидания заняты — ответ сразу, а не ещё одно ожидание:
+    // вопрос анонимный, и номер конверта для него можно выдумать.
+    {
+        let _taken = state
+            .status_waits
+            .try_acquire_many(u32::try_from(gasapp_server_api::reached::MAX_STATUS_WAITS).unwrap())
+            .expect("места свободны — прежний вопрос своё вернул");
+        let began = std::time::Instant::now();
+        let (status, answer) = call(
+            &state,
+            "POST",
+            "/v1/sealed/status?wait=20",
+            Some(serde_json::json!({ "ids": [Uuid::new_v4()] })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(answer["reached"], serde_json::json!([]));
+        assert!(began.elapsed() < std::time::Duration::from_secs(3));
+    }
+
     // Пустой вопрос и слишком длинный — отказ.
     let (status, _) = call(
         &state,
