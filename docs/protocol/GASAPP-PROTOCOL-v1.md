@@ -1113,6 +1113,28 @@ colluding with the server, can learn that their file travelled further.
 Padmé padding of attachments hides identical files by length only when they are
 uploaded separately; a forward is not a separate upload.
 
+**Attachment previews.** A descriptor may carry a preview: the location and
+the key of a second blob, a JPEG, PNG or WebP picture of at most 16 384 bytes
+with sides of at most 512 pixels. Clients attach one to videos, so that the
+frame is visible before the video is downloaded. The preview has its own key:
+holding it opens nothing else. It is scrubbed like any image and padded with
+zeros to exactly 16 384 bytes before encryption, so its length says nothing
+about the frame. A receiver fetches it without a tap, and therefore requests
+no more than 16 400 bytes: a descriptor pointing at a large blob yields a
+truncated ciphertext, which fails authentication.
+
+*Cost.* A blob of exactly that length tells the server that someone uploaded
+a preview, that is, that a video was sent; not who sent it or to whom.
+
+**Location.** A location has no content kind of its own: older clients reject
+unknown kinds, and the message would be lost. It is ordinary text of two or
+three lines — `📍 ` and a name (or the coordinates), optionally an address,
+and `https://www.openstreetmap.org/?mlat=LAT&mlon=LON#map=16/LAT/LON` with
+five decimal places — as a text message or as the body of an attachment
+message whose image is a map picture made by the sender. A client that
+recognises exactly this form shows a card. The receiving client contacts no
+map service until the user chooses one.
+
 **Metadata scrubbing.** Before upload the core removes metadata from JPEG,
 PNG, WebP, GIF, MP4/MOV, MP3 and, partially, PDF: `/Info` values and XMP
 stored uncompressed are blanked in place, but values in compressed object

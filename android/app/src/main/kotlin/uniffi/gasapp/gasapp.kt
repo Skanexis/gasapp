@@ -1279,6 +1279,10 @@ internal open class UniffiVTableCallbackInterfaceHttpTransport(
 
 
 
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -1294,7 +1298,9 @@ internal open class UniffiVTableCallbackInterfaceHttpTransport(
 // when the library is loaded.
 internal interface IntegrityCheckingUniffiLib : Library {
     // Integrity check functions only
-    fun uniffi_gasapp_checksum_func_can_send_to_contact(
+    fun uniffi_gasapp_checksum_func_attachment_preview_limit(
+): Short
+fun uniffi_gasapp_checksum_func_can_send_to_contact(
 ): Short
 fun uniffi_gasapp_checksum_func_canonical_channel_handle(
 ): Short
@@ -1553,6 +1559,8 @@ fun uniffi_gasapp_checksum_method_messenger_export_data(
 fun uniffi_gasapp_checksum_method_messenger_fail_stale_sends(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_fetch_attachment(
+): Short
+fun uniffi_gasapp_checksum_method_messenger_fetch_attachment_preview(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_fetch_channel_media(
 ): Short
@@ -2013,6 +2021,8 @@ fun uniffi_gasapp_fn_method_messenger_fail_stale_sends(`ptr`: Pointer,`nowMillis
 ): Int
 fun uniffi_gasapp_fn_method_messenger_fetch_attachment(`ptr`: Pointer,`deviceId`: RustBuffer.ByValue,`descriptor`: RustBuffer.ByValue,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_gasapp_fn_method_messenger_fetch_attachment_preview(`ptr`: Pointer,`descriptor`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_gasapp_fn_method_messenger_fetch_channel_media(`ptr`: Pointer,`channelId`: RustBuffer.ByValue,`descriptor`: RustBuffer.ByValue,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_gasapp_fn_method_messenger_fetch_server_backup(`ptr`: Pointer,`recoveryKey`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2273,6 +2283,8 @@ fun uniffi_gasapp_fn_method_messenger_web_app_launch(`ptr`: Pointer,`messageIdTe
 ): RustBuffer.ByValue
 fun uniffi_gasapp_fn_init_callback_vtable_connectionlistener(`vtable`: UniffiVTableCallbackInterfaceConnectionListener,
 ): Unit
+fun uniffi_gasapp_fn_func_attachment_preview_limit(uniffi_out_err: UniffiRustCallStatus, 
+): Int
 fun uniffi_gasapp_fn_func_can_send_to_contact(`identityChanged`: Byte,`wasVerified`: Byte,uniffi_out_err: UniffiRustCallStatus, 
 ): Byte
 fun uniffi_gasapp_fn_func_canonical_channel_handle(`text`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2525,6 +2537,9 @@ private fun uniffiCheckContractApiVersion(lib: IntegrityCheckingUniffiLib) {
 }
 @Suppress("UNUSED_PARAMETER")
 private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
+    if (lib.uniffi_gasapp_checksum_func_attachment_preview_limit() != 11884.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_gasapp_checksum_func_can_send_to_contact() != 39976.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2913,6 +2928,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_method_messenger_fetch_attachment() != 27974.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_gasapp_checksum_method_messenger_fetch_attachment_preview() != 25143.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_method_messenger_fetch_channel_media() != 21685.toShort()) {
@@ -4922,6 +4940,18 @@ public interface MessengerInterface {
      * не удалось либо блоб подменён.
      */
     fun `fetchAttachment`(`deviceId`: kotlin.String, `descriptor`: kotlin.ByteArray, `nowMillis`: kotlin.Long): kotlin.ByteArray
+    
+    /**
+     * Скачивает превью вложения — картинку до 16 КБ; `None` — её нет.
+     *
+     * Вне замка ядра, как [`Self::fetch_attachment`].
+     *
+     * # Errors
+     *
+     * [`FfiError::Core`] — описание не разбирается, скачивание не удалось
+     * либо блоб подменён.
+     */
+    fun `fetchAttachmentPreview`(`descriptor`: kotlin.ByteArray): kotlin.ByteArray?
     
     /**
      * Скачивает и расшифровывает медиа канала по описанию из записи
@@ -8062,6 +8092,29 @@ open class Messenger: Disposable, AutoCloseable, MessengerInterface
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.INSTANCE.uniffi_gasapp_fn_method_messenger_fetch_attachment(
         it, FfiConverterString.lower(`deviceId`),FfiConverterByteArray.lower(`descriptor`),FfiConverterLong.lower(`nowMillis`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Скачивает превью вложения — картинку до 16 КБ; `None` — её нет.
+     *
+     * Вне замка ядра, как [`Self::fetch_attachment`].
+     *
+     * # Errors
+     *
+     * [`FfiError::Core`] — описание не разбирается, скачивание не удалось
+     * либо блоб подменён.
+     */
+    @Throws(FfiException::class)override fun `fetchAttachmentPreview`(`descriptor`: kotlin.ByteArray): kotlin.ByteArray? {
+            return FfiConverterOptionalByteArray.lift(
+    callWithPointer {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_method_messenger_fetch_attachment_preview(
+        it, FfiConverterByteArray.lower(`descriptor`),_status)
 }
     }
     )
@@ -11247,7 +11300,12 @@ data class FfiAttachmentFile (
     /**
      * Огибающая громкости — для голосовых.
      */
-    var `waveform`: kotlin.ByteArray?
+    var `waveform`: kotlin.ByteArray?, 
+    /**
+     * Картинка превью видео: JPEG до 16 КБ ([`attachment_preview_limit`]).
+     * Получатель видит кадр сразу, а видео качает по нажатию.
+     */
+    var `preview`: kotlin.ByteArray? = null
 ) {
     
     companion object
@@ -11265,6 +11323,7 @@ public object FfiConverterTypeFfiAttachmentFile: FfiConverterRustBuffer<FfiAttac
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalUInt.read(buf),
             FfiConverterOptionalByteArray.read(buf),
+            FfiConverterOptionalByteArray.read(buf),
         )
     }
 
@@ -11274,7 +11333,8 @@ public object FfiConverterTypeFfiAttachmentFile: FfiConverterRustBuffer<FfiAttac
             FfiConverterOptionalString.allocationSize(value.`name`) +
             FfiConverterOptionalString.allocationSize(value.`description`) +
             FfiConverterOptionalUInt.allocationSize(value.`durationMillis`) +
-            FfiConverterOptionalByteArray.allocationSize(value.`waveform`)
+            FfiConverterOptionalByteArray.allocationSize(value.`waveform`) +
+            FfiConverterOptionalByteArray.allocationSize(value.`preview`)
     )
 
     override fun write(value: FfiAttachmentFile, buf: ByteBuffer) {
@@ -11284,6 +11344,7 @@ public object FfiConverterTypeFfiAttachmentFile: FfiConverterRustBuffer<FfiAttac
             FfiConverterOptionalString.write(value.`description`, buf)
             FfiConverterOptionalUInt.write(value.`durationMillis`, buf)
             FfiConverterOptionalByteArray.write(value.`waveform`, buf)
+            FfiConverterOptionalByteArray.write(value.`preview`, buf)
     }
 }
 
@@ -11320,7 +11381,16 @@ data class FfiAttachmentInfo (
     /**
      * Огибающая громкости голосового (до 256 точек, 0–255).
      */
-    var `waveform`: kotlin.ByteArray?
+    var `waveform`: kotlin.ByteArray?, 
+    /**
+     * Есть ли превью ([`Messenger::fetch_attachment_preview`]).
+     */
+    var `hasPreview`: kotlin.Boolean, 
+    /**
+     * Адрес шифроблоба на сервере: по нему транспорт платформы узнаёт
+     * запросы этого вложения и показывает ход скачивания.
+     */
+    var `location`: kotlin.String
 ) {
     
     companion object
@@ -11338,6 +11408,8 @@ public object FfiConverterTypeFfiAttachmentInfo: FfiConverterRustBuffer<FfiAttac
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalUInt.read(buf),
             FfiConverterOptionalByteArray.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterString.read(buf),
         )
     }
 
@@ -11347,7 +11419,9 @@ public object FfiConverterTypeFfiAttachmentInfo: FfiConverterRustBuffer<FfiAttac
             FfiConverterULong.allocationSize(value.`size`) +
             FfiConverterOptionalString.allocationSize(value.`description`) +
             FfiConverterOptionalUInt.allocationSize(value.`durationMillis`) +
-            FfiConverterOptionalByteArray.allocationSize(value.`waveform`)
+            FfiConverterOptionalByteArray.allocationSize(value.`waveform`) +
+            FfiConverterBoolean.allocationSize(value.`hasPreview`) +
+            FfiConverterString.allocationSize(value.`location`)
     )
 
     override fun write(value: FfiAttachmentInfo, buf: ByteBuffer) {
@@ -11357,6 +11431,8 @@ public object FfiConverterTypeFfiAttachmentInfo: FfiConverterRustBuffer<FfiAttac
             FfiConverterOptionalString.write(value.`description`, buf)
             FfiConverterOptionalUInt.write(value.`durationMillis`, buf)
             FfiConverterOptionalByteArray.write(value.`waveform`, buf)
+            FfiConverterBoolean.write(value.`hasPreview`, buf)
+            FfiConverterString.write(value.`location`, buf)
     }
 }
 
@@ -16950,6 +17026,18 @@ public object FfiConverterSequenceSequenceTypeFfiMessageButton: FfiConverterRust
         }
     }
 }
+        /**
+         * Сколько байт может занимать картинка превью ([`FfiAttachmentFile::preview`]).
+         */ fun `attachmentPreviewLimit`(): kotlin.UInt {
+            return FfiConverterUInt.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_func_attachment_preview_limit(
+        _status)
+}
+    )
+    }
+    
+
         /**
          * Можно ли отправлять сообщение контакту.
          *

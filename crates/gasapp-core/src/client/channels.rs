@@ -1588,6 +1588,7 @@ impl<T: Transport> Client<T> {
                         description: None,
                         duration_millis: None,
                         waveform: None,
+                        preview: None,
                     },
                     now,
                     rng,

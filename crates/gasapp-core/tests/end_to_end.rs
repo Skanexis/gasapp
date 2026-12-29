@@ -4539,6 +4539,7 @@ fn an_attachment_is_deleted_for_everyone_too() {
                 description: None,
                 duration_millis: None,
                 waveform: None,
+                preview: None,
             },
             "подпиши",
             now(),
@@ -4856,6 +4857,7 @@ fn attachment_round_trips_through_the_server() {
                 description: None,
                 duration_millis: None,
                 waveform: None,
+                preview: None,
             },
             "вот документ",
             now(),
@@ -4882,6 +4884,7 @@ fn attachment_round_trips_through_the_server() {
                 description: None,
                 duration_millis: None,
                 waveform: None,
+                preview: None,
             },
             now(),
             &mut OsRng,
@@ -4939,6 +4942,7 @@ fn server_never_sees_attachment_contents() {
                 description: None,
                 duration_millis: None,
                 waveform: None,
+                preview: None,
             },
             "",
             now(),
@@ -5000,6 +5004,7 @@ fn tampered_attachment_is_rejected() {
                 description: None,
                 duration_millis: None,
                 waveform: None,
+                preview: None,
             },
             now(),
             &mut OsRng,
@@ -5056,6 +5061,7 @@ fn recipient_downloads_attachment_from_received_message() {
                 description: None,
                 duration_millis: None,
                 waveform: None,
+                preview: None,
             },
             "смотри",
             now(),
@@ -5129,6 +5135,7 @@ fn sender_keeps_its_own_attachment() {
                 description: None,
                 duration_millis: None,
                 waveform: None,
+                preview: None,
             },
             "подпиши",
             now(),
@@ -5233,6 +5240,7 @@ fn a_forwarded_attachment_opens_without_a_new_upload() {
                 description: None,
                 duration_millis: None,
                 waveform: None,
+                preview: None,
             },
             "вот план",
             now(),
@@ -5281,6 +5289,106 @@ fn a_forwarded_attachment_opens_without_a_new_upload() {
             .expect("файл"),
         original
     );
+}
+
+/// Превью видео приходит отдельным блобом: кадр виден без скачивания
+/// самого видео, метаданных в нём нет, а его длина ничего не говорит.
+#[test]
+fn a_video_preview_arrives_without_the_video() {
+    use gasapp_core::client::AttachmentFile;
+    use gasapp_media::attachment::TAG_LEN;
+    use gasapp_media::descriptor::AttachmentKind;
+    use gasapp_media::preview::MAX_PREVIEW_BYTES;
+
+    let server = FakeServer::new();
+    let dir = tempfile::tempdir().expect("каталог");
+    let (alice, bob, alice_device, bob_device) = alice_and_bob(&server, &dir);
+    // Кадр с координатами: и из превью они обязаны исчезнуть.
+    let frame = photo_with_location();
+    let video = vec![0x11u8; 5000];
+
+    alice
+        .send_attachment(
+            "bob",
+            &alice_device,
+            &AttachmentFile {
+                kind: AttachmentKind::Video,
+                bytes: video.clone(),
+                name: None,
+                description: None,
+                duration_millis: Some(4200),
+                waveform: None,
+                preview: Some(frame.clone()),
+            },
+            "",
+            now(),
+            &mut OsRng,
+        )
+        .expect("отправлено");
+
+    let stored = server.stored_attachments();
+    assert_eq!(stored.len(), 2, "видео и превью — два блоба");
+    assert!(
+        stored
+            .iter()
+            .any(|blob| blob.len() == MAX_PREVIEW_BYTES + TAG_LEN),
+        "длина превью видна серверу и обязана быть одной у всех"
+    );
+
+    bob.receive_messages(&bob_device, now()).expect("приём");
+    let chat = bob.chats().expect("чаты")[0];
+    let message = bob.messages(&chat, 10).expect("переписка").remove(0);
+    let descriptor = bob
+        .attachments_of(&message.message_id)
+        .expect("описания")
+        .remove(0);
+    let preview = bob
+        .fetch_attachment_preview(&descriptor)
+        .expect("превью скачано")
+        .expect("превью приложено");
+
+    assert_eq!(preview[..2], [0xFF, 0xD8], "это картинка");
+    assert!(
+        !preview.windows(4).any(|window| window == b"Exif"),
+        "в превью остались метаданные кадра"
+    );
+    assert_eq!(
+        bob.fetch_attachment(&bob_device, &descriptor, now())
+            .expect("видео"),
+        video
+    );
+}
+
+/// 🔐 Адрес чужого большого файла на месте превью не скачивается целиком:
+/// превью приходит само, без нажатия, и платил бы за него получатель.
+#[test]
+fn a_huge_file_posing_as_a_preview_is_refused() {
+    use gasapp_media::descriptor::PreviewRef;
+
+    let server = FakeServer::new();
+    let dir = tempfile::tempdir().expect("каталог");
+    let (alice, bob, alice_device, _) = alice_and_bob(&server, &dir);
+
+    let mut descriptor = alice
+        .upload_attachment(
+            &alice_device,
+            &document("big.bin", vec![0x22u8; 300_000]),
+            now(),
+            &mut OsRng,
+        )
+        .expect("файл загружен");
+    assert!(
+        bob.fetch_attachment_preview(&descriptor)
+            .expect("описание верное")
+            .is_none(),
+        "превью нет — и ошибки нет"
+    );
+
+    descriptor.preview = Some(PreviewRef {
+        location: descriptor.location.clone(),
+        key: descriptor.key,
+    });
+    assert!(bob.fetch_attachment_preview(&descriptor).is_err());
 }
 
 /// Переписка, удалённая у себя, пропадает из списка, но сессия остаётся:
@@ -5351,6 +5459,7 @@ fn a_voice_message_arrives_with_its_waveform() {
                 description: None,
                 duration_millis: Some(3_500),
                 waveform: Some(waveform.clone()),
+                preview: None,
             },
             "",
             now(),
@@ -5606,6 +5715,7 @@ fn the_server_never_learns_who_sent_what() {
                 description: None,
                 duration_millis: None,
                 waveform: None,
+                preview: None,
             },
             "",
             now(),
@@ -5639,6 +5749,7 @@ fn the_server_never_learns_who_sent_what() {
                 description: None,
                 duration_millis: None,
                 waveform: None,
+                preview: None,
             },
             now(),
             &mut OsRng,
@@ -6873,6 +6984,7 @@ fn a_photo_arrives_without_its_metadata() {
                 description: None,
                 duration_millis: None,
                 waveform: None,
+                preview: None,
             },
             now(),
             &mut OsRng,
@@ -6922,6 +7034,7 @@ fn the_server_sees_only_a_padded_size() {
                     description: None,
                     duration_millis: None,
                     waveform: None,
+                    preview: None,
                 },
                 now(),
                 &mut OsRng,
@@ -8905,6 +9018,7 @@ fn document(name: &str, bytes: Vec<u8>) -> AttachmentFile {
         description: None,
         duration_millis: None,
         waveform: None,
+        preview: None,
     }
 }
 
@@ -12548,6 +12662,7 @@ fn deletes_attachments_and_reactions_retry_after_a_stale_discovery() {
                 description: None,
                 duration_millis: None,
                 waveform: None,
+                preview: None,
             },
             "фото",
             later(6),

@@ -190,15 +190,23 @@ impl Transport for ForeignTransport {
                 .map(|request| self.execute(request))
                 .collect();
         }
+        // Последний — в вызвавшем потоке: ему всё равно ждать остальных, а
+        // платформа узнаёт по потоку, чья это загрузка, и показывает её ход
+        // (iOS: `TransferSink`).
         let run = || {
+            let Some((last, others)) = requests.split_last() else {
+                return Vec::new();
+            };
             std::thread::scope(|scope| {
-                let running: Vec<_> = requests
+                let running: Vec<_> = others
                     .iter()
                     .map(|request| scope.spawn(move || self.execute_now(request)))
                     .collect();
+                let own = self.execute_now(last);
                 running
                     .into_iter()
                     .map(|handle| handle.join().unwrap_or(Err(GasAppError::Network)))
+                    .chain(std::iter::once(own))
                     .collect()
             })
         };
@@ -3008,6 +3016,16 @@ pub struct FfiAttachmentFile {
     pub duration_millis: Option<u32>,
     /// Огибающая громкости — для голосовых.
     pub waveform: Option<Vec<u8>>,
+    /// Картинка превью видео: JPEG до 16 КБ ([`attachment_preview_limit`]).
+    /// Получатель видит кадр сразу, а видео качает по нажатию.
+    #[uniffi(default = None)]
+    pub preview: Option<Vec<u8>>,
+}
+
+/// Сколько байт может занимать картинка превью ([`FfiAttachmentFile::preview`]).
+#[uniffi::export]
+pub fn attachment_preview_limit() -> u32 {
+    u32::try_from(gasapp_media::preview::MAX_PREVIEW_BYTES).unwrap_or(u32::MAX)
 }
 
 impl From<FfiAttachmentFile> for gasapp_core::client::AttachmentFile {
@@ -3019,6 +3037,7 @@ impl From<FfiAttachmentFile> for gasapp_core::client::AttachmentFile {
             description: file.description,
             duration_millis: file.duration_millis,
             waveform: file.waveform,
+            preview: file.preview,
         }
     }
 }
@@ -3042,6 +3061,11 @@ pub struct FfiAttachmentInfo {
     pub duration_millis: Option<u32>,
     /// Огибающая громкости голосового (до 256 точек, 0–255).
     pub waveform: Option<Vec<u8>>,
+    /// Есть ли превью ([`Messenger::fetch_attachment_preview`]).
+    pub has_preview: bool,
+    /// Адрес шифроблоба на сервере: по нему транспорт платформы узнаёт
+    /// запросы этого вложения и показывает ход скачивания.
+    pub location: String,
 }
 
 /// Разбирает описание вложения для показа.
@@ -3068,6 +3092,8 @@ pub fn parse_attachment_descriptor(descriptor: Vec<u8>) -> Result<FfiAttachmentI
         description: parsed.description,
         duration_millis: parsed.duration_millis,
         waveform: parsed.waveform,
+        has_preview: parsed.preview.is_some(),
+        location: parsed.location,
     })
 }
 
@@ -3199,6 +3225,26 @@ impl Messenger {
                 &descriptor,
                 Timestamp::from_millis(now_millis),
             )
+        })
+    }
+
+    /// Скачивает превью вложения — картинку до 16 КБ; `None` — её нет.
+    ///
+    /// Вне замка ядра, как [`Self::fetch_attachment`].
+    ///
+    /// # Errors
+    ///
+    /// [`FfiError::Core`] — описание не разбирается, скачивание не удалось
+    /// либо блоб подменён.
+    pub fn fetch_attachment_preview(
+        &self,
+        descriptor: Vec<u8>,
+    ) -> Result<Option<Vec<u8>>, FfiError> {
+        guard(|| {
+            let descriptor =
+                gasapp_media::descriptor::AttachmentDescriptor::from_bytes(&descriptor)?;
+
+            self.client.fetch_attachment_preview(&descriptor)
         })
     }
 }

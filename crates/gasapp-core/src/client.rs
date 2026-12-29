@@ -33,7 +33,8 @@ use std::sync::Mutex;
 
 use gasapp_backup::RecoveryKey;
 use gasapp_media::attachment::{self, AttachmentKey};
-use gasapp_media::descriptor::{AttachmentDescriptor, AttachmentKind};
+use gasapp_media::descriptor::{AttachmentDescriptor, AttachmentKind, PreviewRef};
+use gasapp_media::preview::{open_preview, seal_preview, SealedPreview, MAX_PREVIEW_BYTES};
 use gasapp_media::scrub;
 use gasapp_net::api::{
     BundleResponse, DiscoveryResponse, EmailCodeRequest, EnvelopeResponse, PublishKeysRequest,
@@ -257,6 +258,12 @@ pub struct AttachmentFile {
     pub duration_millis: Option<u32>,
     /// Огибающая громкости — для голосовых.
     pub waveform: Option<Vec<u8>>,
+    /// Готовая картинка превью — до 16 КБ (`gasapp_media::preview`).
+    ///
+    /// Для видео: кадр виден в переписке сразу, а само оно качается по
+    /// нажатию. Уменьшает и сжимает платформа — ядро картинок не
+    /// разбирает.
+    pub preview: Option<Vec<u8>>,
 }
 
 /// Что исчезло вместе с аккаунтом.
@@ -3723,13 +3730,31 @@ impl<T: Transport> Client<T> {
         // интерфейса FFI.
         let _ = (device_id, now);
 
-        let nonce = gasapp_net::pow::solve(
-            &gasapp_net::pow::upload_challenge(&payload),
-            gasapp_net::pow::upload_difficulty(payload.len()),
-        )
-        .ok_or(GasAppError::Crypto)?;
+        // Превью — отдельным блобом со своим ключом (`gasapp_media::preview`),
+        // вместе с файлом: лишнего круга через Tor оно не стоит. Файл —
+        // последним: он идёт в вызвавшем потоке, и платформа считает по
+        // этому потоку, сколько уже ушло (`ForeignTransport::execute_all`).
+        let sealed_preview = match &file.preview {
+            Some(image) => Some(seal_preview_image(image, rng)?),
+            None => None,
+        };
+        let mut uploads = Vec::with_capacity(2);
+        if let Some(preview) = &sealed_preview {
+            uploads.push(worked_upload(preview.ciphertext.clone())?);
+        }
+        uploads.push(worked_upload(payload)?);
 
-        let location = self.api.upload_attachment(payload, nonce)?;
+        let mut answers = self.api.upload_attachments(uploads);
+        let location = answers.pop().ok_or(GasAppError::Network)??;
+        // Превью не дошло — файл всё равно уходит: без кадра видео видно
+        // как прежде, а терять из-за картинки само видео нельзя.
+        let preview = match (sealed_preview, answers.pop()) {
+            (Some(sealed), Some(Ok(location))) => Some(PreviewRef {
+                location,
+                key: *sealed.key.expose(),
+            }),
+            _ => None,
+        };
 
         let descriptor = AttachmentDescriptor {
             kind: file.kind,
@@ -3743,7 +3768,7 @@ impl<T: Transport> Client<T> {
             description: file.description.clone(),
             duration_millis: file.duration_millis,
             waveform: file.waveform.clone(),
-            preview: None,
+            preview,
         };
 
         descriptor.validate()?;
@@ -3788,6 +3813,33 @@ impl<T: Transport> Client<T> {
         )?;
 
         open_file(descriptor, &payload)
+    }
+
+    /// Скачивает превью вложения; `None` — отправитель его не приложил.
+    ///
+    /// 🔐 Превью качается само, без нажатия, — поэтому не больше своего
+    /// предела: описание с адресом стомегабайтного файла на месте превью
+    /// иначе тратило бы трафик одним появлением сообщения на экране.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Network`] — скачивание не удалось;
+    /// [`GasAppError::Crypto`] — блоб подменён либо больше предела.
+    pub fn fetch_attachment_preview(
+        &self,
+        descriptor: &AttachmentDescriptor,
+    ) -> Result<Option<Vec<u8>>> {
+        descriptor.validate()?;
+        let Some(preview) = &descriptor.preview else {
+            return Ok(None);
+        };
+
+        let limit = MAX_PREVIEW_BYTES.saturating_add(attachment::TAG_LEN);
+        let sealed = self
+            .api
+            .download_attachment_limited(&preview.location, limit)?;
+
+        open_preview(&AttachmentKey::from_bytes(preview.key), &sealed).map(Some)
     }
 
     /// Читает булеву настройку приложения.
@@ -5801,6 +5853,42 @@ pub(crate) fn seal_file<R: RngCore + CryptoRng>(
         size,
         is_media: scrubbed.format.is_media(),
     })
+}
+
+/// Шифрует картинку превью: без метаданных и всегда одной длины.
+///
+/// 🔐 Дополняется нулями до предела: длина превью была бы отпечатком
+/// кадра, а у всех одинаковая не говорит серверу ничего. Нули после конца
+/// картинки декодеры не читают.
+///
+/// # Errors
+///
+/// [`GasAppError::Malformed`] — не картинка либо больше предела;
+/// [`GasAppError::Crypto`] — сбой шифрования.
+fn seal_preview_image<R: RngCore + CryptoRng>(image: &[u8], rng: &mut R) -> Result<SealedPreview> {
+    let scrubbed = scrub::scrub(image)?;
+    if !matches!(
+        scrubbed.format,
+        scrub::Format::Jpeg | scrub::Format::Png | scrub::Format::WebP
+    ) || scrubbed.bytes.len() > MAX_PREVIEW_BYTES
+    {
+        return Err(GasAppError::Malformed);
+    }
+
+    let mut padded = scrubbed.bytes;
+    padded.resize(MAX_PREVIEW_BYTES, 0);
+    seal_preview(&padded, rng)
+}
+
+/// Блоб с решённой за него работой — готов к анонимной загрузке.
+fn worked_upload(payload: Vec<u8>) -> Result<(Vec<u8>, u64)> {
+    let nonce = gasapp_net::pow::solve(
+        &gasapp_net::pow::upload_challenge(&payload),
+        gasapp_net::pow::upload_difficulty(payload.len()),
+    )
+    .ok_or(GasAppError::Crypto)?;
+
+    Ok((payload, nonce))
 }
 
 /// Расшифровывает шифроблоб по описанию вложения.

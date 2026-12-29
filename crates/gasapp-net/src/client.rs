@@ -2339,6 +2339,34 @@ impl<T: Transport> ApiClient<T> {
         parse(&response)
     }
 
+    /// Загружает несколько зашифрованных вложений разом: блоб и решение
+    /// его proof-of-work. Ответ на каждый — на его месте.
+    ///
+    /// 🔐 Анонимно и каждый своей цепочкой, как [`Self::upload_attachment`].
+    pub fn upload_attachments(&self, uploads: Vec<(Vec<u8>, u64)>) -> Vec<Result<String>> {
+        let requests = uploads
+            .into_iter()
+            .map(|(payload, pow_nonce)| HttpRequest {
+                method: Method::Post,
+                path: "/v1/attachments/blob".to_owned(),
+                body: None,
+                binary_body: Some(payload),
+                headers: vec![(UPLOAD_POW_HEADER.to_owned(), pow_nonce.to_string())],
+                anonymous: true,
+                group: 0,
+            })
+            .collect();
+
+        self.dispatch_all(requests)
+            .into_iter()
+            .map(|response| {
+                let response = response?;
+                check_status(&response)?;
+                parse(&response)
+            })
+            .collect()
+    }
+
     /// Звенья резервной копии в ячейке на сервере, по порядку; ячейки
     /// нет — пустой список.
     ///
@@ -2457,6 +2485,41 @@ impl<T: Transport> ApiClient<T> {
             None,
         )?;
 
+        Ok(response.binary_body)
+    }
+
+    /// Скачивает не больше `limit` байт вложения — для превью, длину
+    /// которого называет собеседник, а не мы. Блоб длиннее приходит
+    /// обрезанным, и расшифровка его отвергает.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Network`] — вложения нет или оно истекло;
+    /// [`GasAppError::Malformed`] — сервер отдал больше, чем просили.
+    pub fn download_attachment_limited(
+        &self,
+        attachment_id: &str,
+        limit: usize,
+    ) -> Result<Vec<u8>> {
+        let attachment_id = canonical_attachment_id(attachment_id)?;
+        let response = self.dispatch(HttpRequest {
+            method: Method::Get,
+            path: format!("/v1/attachments/blob/{attachment_id}"),
+            body: None,
+            binary_body: None,
+            headers: vec![(
+                "range".to_owned(),
+                format!("bytes=0-{}", limit.saturating_sub(1)),
+            )],
+            anonymous: true,
+            group: 0,
+        })?;
+
+        check_status(&response)?;
+
+        if response.binary_body.len() > limit {
+            return Err(GasAppError::Malformed);
+        }
         Ok(response.binary_body)
     }
 
