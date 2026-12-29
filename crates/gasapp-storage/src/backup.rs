@@ -415,7 +415,7 @@ impl Storage {
         // их вставила; страницы, вытесненные в журнал до фиксации,
         // могли унести текст с собой. Точка обнуляет журнал.
         if !data.tombstones.is_empty() {
-            crate::checkpoint_truncate(&connection)?;
+            self.checkpoint_truncate(&connection)?;
         }
 
         Ok(applied)
@@ -793,7 +793,7 @@ impl Storage {
 
         // 🔐 Описание файла — имя и ключ шифроблоба — не должно
         // пережить удаление в основном файле базы (см. `checkpoint_truncate`).
-        crate::checkpoint_truncate(&connection)?;
+        self.checkpoint_truncate(&connection)?;
 
         Ok(Some(existing.location))
     }

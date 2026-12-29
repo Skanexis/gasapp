@@ -100,26 +100,30 @@ impl<T: Transport> Client<T> {
         };
 
         let message_id = MessageId::generate();
-        // Переписку начинаем мы — отметка до записи (как в
-        // `send_message_with`): запись заводит состояние чата.
-        if self.storage.chat_request_state(&chat_id)?.is_none()
-            && self.storage.load_session(&chat_id)?.is_none()
-        {
-            self.storage
-                .set_chat_request_state(&chat_id, ChatRequest::Outgoing)?;
-        }
-        self.store_message(
-            &chat_id,
-            message_id,
-            text,
-            now,
-            true,
-            MessageStatus::Pending,
-        )?;
-        if let Some(target) = &reply_to {
-            self.storage.set_reply(&message_id, target)?;
-        }
-        self.storage.touch_chat(&chat_id, Some(&message_id), now)?;
+        // ⚡ Одной фиксацией: сообщение, ответ и место в списке — это
+        // нажатие «отправить», и каждый лишний сброс на диск человек ждёт.
+        self.storage.batch(|| {
+            // Переписку начинаем мы — отметка до записи (как в
+            // `send_message_with`): запись заводит состояние чата.
+            if self.storage.chat_request_state(&chat_id)?.is_none()
+                && self.storage.load_session(&chat_id)?.is_none()
+            {
+                self.storage
+                    .set_chat_request_state(&chat_id, ChatRequest::Outgoing)?;
+            }
+            self.store_message(
+                &chat_id,
+                message_id,
+                text,
+                now,
+                true,
+                MessageStatus::Pending,
+            )?;
+            if let Some(target) = &reply_to {
+                self.storage.set_reply(&message_id, target)?;
+            }
+            self.storage.touch_chat(&chat_id, Some(&message_id), now)
+        })?;
         Ok(Some(message_id))
     }
 
@@ -363,21 +367,20 @@ impl<T: Transport> Client<T> {
                     .collect(),
             };
 
+        let mut refused = Vec::new();
         for (message, outcome) in series.iter().zip(outcomes) {
             match outcome {
                 Some(Ok(())) => {
                     report.sent = report.sent.saturating_add(1);
                 }
-                // Сеть — снова в очередь, сколько бы раз подряд (как выше).
+                // Сеть — остаётся в очереди, сколько бы раз подряд (как
+                // выше): «отправляется», как и было.
                 Some(Err(GasAppError::Network)) => {
-                    self.storage
-                        .set_message_status(&message.id, MessageStatus::Pending, now)?;
                     report.offline = true;
                     report.remaining = report.remaining.saturating_add(1);
                 }
                 Some(Err(_)) => {
-                    self.storage
-                        .set_message_status(&message.id, MessageStatus::Failed, now)?;
+                    refused.push(message.id);
                     report.failed = report.failed.saturating_add(1);
                 }
                 // Не отправлялось: серия остановилась раньше — ждёт
@@ -386,6 +389,14 @@ impl<T: Transport> Client<T> {
                     report.remaining = report.remaining.saturating_add(1);
                 }
             }
+        }
+        if !refused.is_empty() {
+            self.storage.batch(|| {
+                refused.iter().try_for_each(|id| {
+                    self.storage
+                        .set_message_status(id, MessageStatus::Failed, now)
+                })
+            })?;
         }
         Ok(report)
     }
@@ -508,21 +519,35 @@ impl<T: Transport> Client<T> {
             &plaintexts,
             now,
             rng,
-        )?;
+        );
 
-        for ((message, content), result) in series.iter().zip(contents).zip(&results) {
-            if let Some(Ok(numbers)) = result {
-                self.storage
-                    .set_message_status(&message.id, MessageStatus::Sent, now)?;
-                self.note_envelopes(&chat_id, &message.id, numbers, now);
-                // Копии своим устройствам, фото, сверка журнала — следом
-                // (`run_post_send`), одной серией на собеседника.
-                self.post_send
-                    .lock()
-                    .map_err(|_| GasAppError::Storage)?
-                    .push((peer_identity, peer_username.to_owned(), content));
-            }
+        // ⚡ Итог серии — одной фиксацией, а не двумя на каждое сообщение.
+        if results.iter().any(|result| matches!(result, Some(Ok(_)))) {
+            self.storage.batch(|| {
+                for (message, result) in series.iter().zip(&results) {
+                    if let Some(Ok(numbers)) = result {
+                        self.storage
+                            .set_message_status(&message.id, MessageStatus::Sent, now)?;
+                        self.note_envelopes(&chat_id, &message.id, numbers, now);
+                    }
+                }
+                Ok(())
+            })?;
         }
+        // Копии своим устройствам, фото, сверка журнала — следом
+        // (`run_post_send`), одной серией на собеседника.
+        self.post_send
+            .lock()
+            .map_err(|_| GasAppError::Storage)?
+            .extend(
+                contents
+                    .into_iter()
+                    .zip(&results)
+                    .filter_map(|(content, result)| {
+                        matches!(result, Some(Ok(_)))
+                            .then(|| (peer_identity, peer_username.to_owned(), content))
+                    }),
+            );
         Ok(results
             .into_iter()
             .map(|result| result.map(|sent| sent.map(|_| ())))
@@ -546,7 +571,7 @@ impl<T: Transport> Client<T> {
     }
 
     /// Отдано ли сообщение серии, которая сейчас в пути.
-    fn message_in_flight(&self, id: &MessageId) -> bool {
+    pub(super) fn message_in_flight(&self, id: &MessageId) -> bool {
         self.outbox_inflight
             .lock()
             .is_ok_and(|in_flight| in_flight.contains(id))

@@ -464,46 +464,34 @@ impl<T: Transport> Client<T> {
         now: Timestamp,
         rng: &mut R,
     ) -> Result<SealedSendRequest> {
-        let peer = peer_account(account);
-        let peer_device = target.device_id.as_str();
+        self.sealing_for(identity, account, now)?
+            .seal(target, envelope, rng)
+    }
 
+    /// Чем запечатываются конверты аккаунту `account` — читается один раз
+    /// на серию, а не на каждый её конверт.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Storage`] — чтение не удалось; прочие — как у запроса
+    /// сертификата, если прежний кончается.
+    pub(super) fn sealing_for(
+        &self,
+        identity: &IdentityKeyPair,
+        account: &PublicKeyBytes,
+        now: Timestamp,
+    ) -> Result<Sealing> {
         // Своим устройствам — свой ключ доступа: он общий для аккаунта.
         let access_key = if *account == self.own_account(identity)? {
             self.storage.own_access_key()?.map(|own| own.key)
         } else {
-            self.storage.contact_access_key(&peer)?
+            self.storage.contact_access_key(&peer_account(account))?
         };
-
         let (certificate, _) = self.ensure_certificate(identity, now, false)?;
-        // 🔐 Гибрид X25519 + ML-KEM-1024: имя отправителя не раскроет
-        // и тот, кто записал трафик сейчас и получит квантовый компьютер потом.
-        let sealed =
-            sealed_sender::seal(&target.identity, &target.kem, &certificate, envelope, rng)?;
 
-        // 🔐 Без ключа доступа — тоже запечатано, но с proof-of-work
-        // (см. описание модуля). Отправки за подписью здесь нет:
-        // она раскрыла бы серверу отправителя первого сообщения.
-        let pow_nonce = match access_key {
-            Some(_) => None,
-            None => Some(
-                pow::solve(
-                    &pow::first_contact_challenge(peer_device, &sealed),
-                    pow::FIRST_CONTACT_DIFFICULTY,
-                )
-                .ok_or(GasAppError::Crypto)?,
-            ),
-        };
-
-        Ok(SealedSendRequest {
-            destination_device_id: peer_device.to_owned(),
-            sealed: hex(&sealed),
-            // Отпечаток discovery — только с ключом доступа: незнакомцу
-            // (proof-of-work) узел его не сверяет.
-            discovery: access_key.as_ref().and(target.digest.clone()),
-            access_key: access_key.map(|key| hex(&key)),
-            pow_nonce,
-            // Служебное помечает отправка (`seal_to_devices`).
-            quiet: false,
+        Ok(Sealing {
+            access_key,
+            certificate,
         })
     }
 
@@ -763,6 +751,63 @@ impl<T: Transport> Client<T> {
         }
 
         Ok((contents.certificate, contents.envelope))
+    }
+}
+
+/// Чем запечатываются конверты одному аккаунту ([`Client::sealing_for`]).
+pub(super) struct Sealing {
+    access_key: Option<[u8; ACCESS_KEY_LEN]>,
+    certificate: SenderCertificate,
+}
+
+impl Sealing {
+    /// Запечатывает конверт устройству `target`.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Crypto`] — запечатать или решить proof-of-work не вышло.
+    pub(super) fn seal<R: RngCore + CryptoRng>(
+        &self,
+        target: &super::devices::Target,
+        envelope: &[u8],
+        rng: &mut R,
+    ) -> Result<SealedSendRequest> {
+        let peer_device = target.device_id.as_str();
+        // 🔐 Гибрид X25519 + ML-KEM-1024: имя отправителя не раскроет
+        // и тот, кто записал трафик сейчас и получит квантовый компьютер потом.
+        let sealed = sealed_sender::seal(
+            &target.identity,
+            &target.kem,
+            &self.certificate,
+            envelope,
+            rng,
+        )?;
+
+        // 🔐 Без ключа доступа — тоже запечатано, но с proof-of-work
+        // (см. описание модуля). Отправки за подписью здесь нет:
+        // она раскрыла бы серверу отправителя первого сообщения.
+        let pow_nonce = match self.access_key {
+            Some(_) => None,
+            None => Some(
+                pow::solve(
+                    &pow::first_contact_challenge(peer_device, &sealed),
+                    pow::FIRST_CONTACT_DIFFICULTY,
+                )
+                .ok_or(GasAppError::Crypto)?,
+            ),
+        };
+
+        Ok(SealedSendRequest {
+            destination_device_id: peer_device.to_owned(),
+            sealed: hex(&sealed),
+            // Отпечаток discovery — только с ключом доступа: незнакомцу
+            // (proof-of-work) узел его не сверяет.
+            discovery: self.access_key.as_ref().and(target.digest.clone()),
+            access_key: self.access_key.map(|key| hex(&key)),
+            pow_nonce,
+            // Служебное помечает отправка (`seal_to_devices`).
+            quiet: false,
+        })
     }
 }
 

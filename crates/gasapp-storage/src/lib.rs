@@ -43,6 +43,7 @@ pub mod sealed;
 pub use backup::{BackupChainState, BackupExport, ChatBackupRow, VaultFileRow};
 pub use sealed::{OwnAccessKey, StoredCertificate};
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, RwLock};
 
 use gasapp_protocol::keys::SessionState;
@@ -136,31 +137,7 @@ const SQLITE_PRAGMAS: &[&str] = &[
 ///
 /// ⚠️ Физических ячеек флеш-памяти это не касается: перезапись
 /// страницы файла их не затирает. Закрывается чтение из самого файла.
-/// 🔐 Контрольная точка после записи, заменившей секрет, — по возможности.
-///
-/// Состояние храповика и секреты предключей переписываются на каждом
-/// сообщении, и прежняя версия страницы оставалась кадром журнала WAL до
-/// автоматической точки. Тот, у кого есть ключ базы и снимок файлов,
-/// обрезал журнал по более ранней фиксации — и `SQLite` сам отдавал
-/// прежнее состояние, то есть уже израсходованные ключи цепочки
-/// (находка W-1 аудита, спецификация §10.1: ключ уничтожается сразу).
-///
-/// Почему «по возможности», а не ошибка, как при удалении: запись уже
-/// состоялась, и отказ здесь выглядел бы для вызывающего как несохранённое
-/// состояние — сообщение, уже расшифрованное и израсходовавшее ключ,
-/// посчиталось бы необработанным. Занятый читатель (второе соединение
-/// с базой) бывает лишь мгновение, `busy_timeout` ждёт его; если и так
-/// не вышло — точка повторится при следующей такой записи.
-pub(crate) fn checkpoint_after_secret_write(connection: &Connection) {
-    let _ = checkpoint_truncate(connection);
-}
-
-pub(crate) fn checkpoint_truncate(connection: &Connection) -> Result<()> {
-    // Внутри пачки (`Storage::batch`) точка невозможна — её делает сама
-    // пачка после фиксации.
-    if !connection.is_autocommit() {
-        return Ok(());
-    }
+fn truncate_journal(connection: &Connection) -> Result<()> {
     let busy: i64 = connection
         .query_row("PRAGMA wal_checkpoint(TRUNCATE);", [], |row| row.get(0))
         .map_err(storage_error)?;
@@ -170,6 +147,38 @@ pub(crate) fn checkpoint_truncate(connection: &Connection) -> Result<()> {
     }
 
     Ok(())
+}
+
+impl Storage {
+    /// 🔐 Контрольная точка после записи, заменившей секрет, — по возможности.
+    ///
+    /// Состояние храповика и секреты предключей переписываются на каждом
+    /// сообщении, и прежняя версия страницы оставалась кадром журнала WAL до
+    /// автоматической точки. Тот, у кого есть ключ базы и снимок файлов,
+    /// обрезал журнал по более ранней фиксации — и `SQLite` сам отдавал
+    /// прежнее состояние, то есть уже израсходованные ключи цепочки
+    /// (находка W-1 аудита, спецификация §10.1: ключ уничтожается сразу).
+    ///
+    /// Почему «по возможности», а не ошибка, как при удалении: запись уже
+    /// состоялась, и отказ здесь выглядел бы для вызывающего как несохранённое
+    /// состояние — сообщение, уже расшифрованное и израсходовавшее ключ,
+    /// посчиталось бы необработанным. Занятый читатель (второе соединение
+    /// с базой) бывает лишь мгновение, `busy_timeout` ждёт его; если и так
+    /// не вышло — точка повторится при следующей такой записи.
+    pub(crate) fn checkpoint_after_secret_write(&self, connection: &Connection) {
+        let _ = self.checkpoint_truncate(connection);
+    }
+
+    /// Контрольная точка ([`truncate_journal`]); внутри пачки
+    /// ([`Storage::batch`]) она невозможна — пачка запоминает, что точка
+    /// нужна, и ставит её сама после фиксации.
+    pub(crate) fn checkpoint_truncate(&self, connection: &Connection) -> Result<()> {
+        if !connection.is_autocommit() {
+            self.checkpoint_due.store(true, Ordering::Release);
+            return Ok(());
+        }
+        truncate_journal(connection)
+    }
 }
 
 /// Триггеры, запрещающие изменение и удаление записей журнала безопасности.
@@ -429,6 +438,9 @@ pub struct Storage {
     /// путь создания `Storage`, поэтому значение всегда `true`, но поле
     /// остаётся точкой расширения для будущего закрытия/переоткрытия базы.
     initialized: RwLock<bool>,
+    /// 🔐 В открытой пачке писался секрет или удалялась переписка: после
+    /// фиксации пачка обязана обнулить журнал ([`Storage::batch`]).
+    checkpoint_due: AtomicBool,
 }
 
 impl Storage {
@@ -510,6 +522,7 @@ impl Storage {
         Ok(Storage {
             connection: Mutex::new(connection),
             initialized: RwLock::new(true),
+            checkpoint_due: AtomicBool::new(false),
         })
     }
 
@@ -1689,6 +1702,18 @@ impl Storage {
                 "
             CREATE INDEX IF NOT EXISTS profile_photos_versions
                 ON profile_photos (chat_id, version) WHERE length(image) > 0;
+
+            -- ⚡ Чистка старых отметок и номеров идёт на каждый конверт:
+            -- без индексов по времени она перебирала их все (за две недели
+            -- активной переписки — десятки тысяч).
+            CREATE INDEX IF NOT EXISTS processed_envelopes_by_time
+                ON processed_envelopes (processed_at);
+            CREATE INDEX IF NOT EXISTS sent_envelopes_by_time
+                ON sent_envelopes (sent_at);
+
+            -- Ответы на удаляемое сообщение.
+            CREATE INDEX IF NOT EXISTS message_replies_by_target
+                ON message_replies (reply_to);
             ",
             )
             .map_err(storage_error)
@@ -2015,7 +2040,7 @@ impl Storage {
         // Израсходованный одноразовый предключ и сменённый подписанный
         // живут в этой же записи — прежняя версия не должна пережить её
         // в журнале.
-        checkpoint_after_secret_write(&conn);
+        self.checkpoint_after_secret_write(&conn);
 
         Ok(())
     }
@@ -2142,16 +2167,23 @@ impl Storage {
         now: Timestamp,
     ) -> Result<()> {
         let conn = self.connection.lock().map_err(|_| GasAppError::Storage)?;
-        let state_bytes = state.serialized().expose_secret().clone();
-        conn.execute(
+        // 🔐 Состояние — прямо из защищённой памяти: прежде здесь была его
+        // копия, которая уходила в кучу незатёртой.
+        conn.prepare_cached(
             "
             INSERT OR REPLACE INTO sessions (chat_id, state, updated_at)
             VALUES (?, ?, ?)
             ",
-            params![chat_id.as_bytes(), state_bytes, now.as_millis()],
         )
+        .and_then(|mut statement| {
+            statement.execute(params![
+                chat_id.as_bytes(),
+                state.serialized().expose_secret(),
+                now.as_millis()
+            ])
+        })
         .map_err(storage_error)?;
-        checkpoint_after_secret_write(&conn);
+        self.checkpoint_after_secret_write(&conn);
 
         Ok(())
     }
@@ -2452,7 +2484,7 @@ impl Storage {
         let connection = self.connection.lock().map_err(|_| GasAppError::Storage)?;
 
         let inserted = connection
-            .execute(
+            .prepare_cached(
                 "
             INSERT INTO messages
                 (message_id, chat_id, sender_id, timestamp, content, status,
@@ -2460,19 +2492,20 @@ impl Storage {
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (message_id) DO NOTHING
             ",
-                params![
-                    message.id.as_bytes(),
-                    message.chat_id.as_bytes(),
-                    message.sender_id.as_bytes(),
-                    message.timestamp.as_millis(),
-                    message.content.as_bytes(),
-                    i64::from(message.status.as_u8()),
-                    i64::from(message.message_type),
-                    message.timestamp.as_millis(),
-                    message.expires_at.map(|expiry| expiry.as_millis()),
-                    message.timestamp.as_millis(),
-                ],
             )
+            .map_err(storage_error)?
+            .execute(params![
+                message.id.as_bytes(),
+                message.chat_id.as_bytes(),
+                message.sender_id.as_bytes(),
+                message.timestamp.as_millis(),
+                message.content.as_bytes(),
+                i64::from(message.status.as_u8()),
+                i64::from(message.message_type),
+                message.timestamp.as_millis(),
+                message.expires_at.map(|expiry| expiry.as_millis()),
+                message.timestamp.as_millis(),
+            ])
             .map_err(storage_error)?;
 
         Ok(inserted == 1)
@@ -2647,10 +2680,14 @@ impl Storage {
         let connection = self.connection.lock().map_err(|_| GasAppError::Storage)?;
 
         connection
-            .execute(
-                "UPDATE messages SET status = ?, updated_at = ? WHERE message_id = ?",
-                params![i64::from(status.as_u8()), now.as_millis(), id.as_bytes()],
-            )
+            .prepare_cached("UPDATE messages SET status = ?, updated_at = ? WHERE message_id = ?")
+            .and_then(|mut statement| {
+                statement.execute(params![
+                    i64::from(status.as_u8()),
+                    now.as_millis(),
+                    id.as_bytes()
+                ])
+            })
             .map_err(storage_error)?;
 
         Ok(())
@@ -2682,7 +2719,7 @@ impl Storage {
         // сделал, чтобы убрать написанное, оставляла написанное на диске
         // (аудит, Н8). Удаление и чистка по сроку ставят точку сразу —
         // правка теперь тоже.
-        checkpoint_truncate(&conn)
+        self.checkpoint_truncate(&conn)
     }
 
     /// Ищет сообщения по подстроке.
@@ -3072,7 +3109,7 @@ impl Storage {
         // 🔐 Иначе исчезнувшее сообщение осталось бы в основном файле
         // до автоматической контрольной точки — на дни и недели.
         if removed > 0 {
-            checkpoint_truncate(&conn)?;
+            self.checkpoint_truncate(&conn)?;
         }
 
         Ok(removed)
@@ -3152,7 +3189,7 @@ impl Storage {
 
         transaction.commit().map_err(storage_error)?;
 
-        checkpoint_truncate(&connection)
+        self.checkpoint_truncate(&connection)
     }
 
     /// Своё неотправленное сообщение — убрать (перед повтором отправки:
@@ -4945,6 +4982,35 @@ mod tests {
 
         let photos = plan("SELECT chat_id, version FROM profile_photos WHERE length(image) > 0");
         assert!(photos.contains("profile_photos_versions"), "{photos}");
+
+        // Чистки, которые идут с каждым конвертом.
+        let processed = plan("DELETE FROM processed_envelopes WHERE processed_at < 5");
+        assert!(
+            processed.contains("processed_envelopes_by_time"),
+            "{processed}"
+        );
+        let sent = plan(
+            "DELETE FROM sent_envelopes
+              WHERE sent_at < 9
+                AND (sent_at < 5 OR NOT EXISTS (
+                        SELECT 1 FROM messages AS m
+                         WHERE m.message_id = sent_envelopes.message_id
+                           AND m.status IN (0, 1)))",
+        );
+        assert!(sent.contains("sent_envelopes_by_time"), "{sent}");
+        let replies =
+            plan("DELETE FROM message_replies WHERE message_id = x'00' OR reply_to = x'00'");
+        assert!(replies.contains("message_replies_by_target"), "{replies}");
+        assert!(!replies.contains("SCAN"), "{replies}");
+
+        // Непрочитанное в каналах — только записи после прочитанной.
+        let channels = plan(
+            "SELECT count(*) FROM channels c
+              CROSS JOIN channel_posts p
+                 ON p.channel_id = c.channel_id AND p.seq > c.last_read_seq
+              WHERE c.muted = 0 AND p.deleted = 0",
+        );
+        assert!(channels.contains("channel_id=? AND seq>?"), "{channels}");
 
         // Окно сообщений — первым, реакции — к нему, а не наоборот.
         let reactions = plan(

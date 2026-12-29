@@ -320,11 +320,7 @@ impl<T: Transport> Client<T> {
         rng: &mut R,
     ) -> Result<(Vec<(usize, SealedSendRequest)>, Option<GasAppError>)> {
         let mut first_error = None;
-        // Свои устройства ключ доступа аккаунта уже знают.
-        let shared = *account == self.own_account(identity)?
-            || self
-                .storage
-                .access_key_shared_with(&peer_account(account))?;
+        let shared = self.knows_our_access_key(identity, account)?;
 
         let mut ready = Vec::with_capacity(targets.len());
         for (index, target) in targets.iter().enumerate() {
@@ -369,6 +365,106 @@ impl<T: Transport> Client<T> {
         Ok((ready, first_error))
     }
 
+    /// Знает ли аккаунт наш ключ доступа: свои устройства — всегда.
+    fn knows_our_access_key(
+        &self,
+        identity: &IdentityKeyPair,
+        account: &PublicKeyBytes,
+    ) -> Result<bool> {
+        Ok(*account == self.own_account(identity)?
+            || self
+                .storage
+                .access_key_shared_with(&peer_account(account))?)
+    }
+
+    /// Серия сообщений одному устройству — без отправки. Итог по каждому на
+    /// его месте; `None` — не пробовалось (сеть пропала раньше).
+    ///
+    /// ⚡ С устройством, у которого сессия уже есть, вся серия шифруется в
+    /// памяти, и состояние сохраняется один раз: прежде каждое сообщение
+    /// отдельно читало и записывало сессию, а запись состояния — это сброс
+    /// на диск и точка журнала (двадцать сообщений — двести миллисекунд под
+    /// замком ядра).
+    ///
+    /// 🔐 Сохранено до возврата, то есть до отправки: порядок операций тот
+    /// же. Не записалось — серия не уходит. Сети между чтением и записью
+    /// состояния нет, замок ядра здесь никому не уступается.
+    #[allow(clippy::too_many_arguments)]
+    fn seal_series<R: RngCore + CryptoRng>(
+        &self,
+        identity: &IdentityKeyPair,
+        chat_id: &ChatId,
+        account: &PublicKeyBytes,
+        target: &Target,
+        alone: bool,
+        plaintexts: &[Plaintext],
+        now: Timestamp,
+        rng: &mut R,
+    ) -> Result<Vec<Option<Result<SealedSendRequest>>>> {
+        let session_id = session::device_session_id(chat_id, account, &target.identity);
+        let mut outcomes: Vec<Option<Result<SealedSendRequest>>> =
+            Vec::with_capacity(plaintexts.len());
+        let mut rest = plaintexts;
+        // Сколько раз можно споткнуться о сеть, начиная разговор. 🔴 Прежде
+        // пробовало каждое сообщение серии: без сети двадцать сообщений
+        // двадцать раз ждали ответа под замком ядра. Единственное
+        // устройство останавливается сразу — следующее сообщение не обгонит
+        // неушедшее; у нескольких — ещё одна попытка, чтобы это устройство
+        // не лишилось всей серии из-за одного обрыва.
+        let mut attempts = if alone { 1u8 } else { 2 };
+
+        let mut state = loop {
+            if self.knows_our_access_key(identity, account)? {
+                if let Some(state) = self.storage.load_session(&session_id)? {
+                    break state;
+                }
+            }
+            // Сессии ещё нет либо собеседник не получил наш ключ доступа:
+            // сообщение идёт обычным путём, он передаст и ключ.
+            let Some((plaintext, tail)) = rest.split_first() else {
+                return Ok(outcomes);
+            };
+            let (mut sealed, error) = self.seal_to_devices(
+                identity,
+                chat_id,
+                account,
+                std::slice::from_ref(target),
+                plaintext,
+                false,
+                now,
+                rng,
+            )?;
+            rest = tail;
+            if let Some((_, request)) = sealed.pop() {
+                outcomes.push(Some(Ok(request)));
+                continue;
+            }
+            let error = error.unwrap_or(GasAppError::SessionNotFound);
+            if matches!(error, GasAppError::Network) {
+                attempts = attempts.saturating_sub(1);
+            }
+            outcomes.push(Some(Err(error)));
+            if attempts == 0 {
+                outcomes.resize_with(plaintexts.len(), || None);
+                return Ok(outcomes);
+            }
+        };
+        if rest.is_empty() {
+            return Ok(outcomes);
+        }
+
+        let sealing = self.sealing_for(identity, account, now)?;
+        for plaintext in rest {
+            let sealed = session::continue_session(&state, plaintext).and_then(|outgoing| {
+                state = outgoing.session;
+                sealing.seal(target, &outgoing.envelope, rng)
+            });
+            outcomes.push(Some(sealed));
+        }
+        self.storage.save_session(&session_id, &state, now)?;
+        Ok(outcomes)
+    }
+
     /// Серия содержимого всем устройствам собеседника: каждое — по
     /// порядку, и каждому устройству вся серия — одним запросом
     /// (`send_sealed_series`), разным устройствам — одновременно.
@@ -380,10 +476,6 @@ impl<T: Transport> Client<T> {
     /// одному устройству (как у одиночной отправки) и под какими номерами
     /// ([`Client::send_to_devices`]), иначе первая ошибка; `None` — не
     /// отправлялось (серия устройства остановилась раньше).
-    ///
-    /// # Errors
-    ///
-    /// [`GasAppError::Storage`] — ключи или состояние не прочитались.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn send_series_to_devices<R: RngCore + CryptoRng>(
         &self,
@@ -394,26 +486,60 @@ impl<T: Transport> Client<T> {
         plaintexts: &[Plaintext],
         now: Timestamp,
         rng: &mut R,
-    ) -> Result<Vec<Option<Result<Vec<String>>>>> {
+    ) -> Vec<Option<Result<Vec<String>>>> {
         // Серия каждого устройства: номер содержимого и конверт.
-        let mut series: Vec<Vec<(usize, SealedSendRequest)>> =
-            targets.iter().map(|_| Vec::new()).collect();
+        let mut series: Vec<Vec<(usize, SealedSendRequest)>> = Vec::with_capacity(targets.len());
+        // Пока ни одному устройству не запечатано — первая ошибка.
         let mut results: Vec<Option<Result<Vec<String>>>> =
             plaintexts.iter().map(|_| None).collect();
-        for (position, plaintext) in plaintexts.iter().enumerate() {
-            let (sealed, error) = self.seal_to_devices(
-                identity, chat_id, account, targets, plaintext, false, now, rng,
-            )?;
-            if sealed.is_empty() {
-                if let Some(slot) = results.get_mut(position) {
-                    *slot = Some(Err(error.unwrap_or(GasAppError::SessionNotFound)));
+        let mut sealed_any = vec![false; plaintexts.len()];
+        for target in targets {
+            let outcomes = self
+                .seal_series(
+                    identity,
+                    chat_id,
+                    account,
+                    target,
+                    targets.len() == 1,
+                    plaintexts,
+                    now,
+                    rng,
+                )
+                // Сбой этого устройства не лишает сообщений остальные.
+                .unwrap_or_else(|error| {
+                    plaintexts
+                        .iter()
+                        .map(|_| Some(Err(copy_error(&error))))
+                        .collect()
+                });
+            let mut device = Vec::with_capacity(outcomes.len());
+            for (position, outcome) in outcomes.into_iter().enumerate() {
+                match outcome {
+                    Some(Ok(request)) => {
+                        device.push((position, request));
+                        if let Some(sealed) = sealed_any.get_mut(position) {
+                            *sealed = true;
+                        }
+                    }
+                    Some(Err(error)) => {
+                        if let Some(slot) = results.get_mut(position) {
+                            slot.get_or_insert(Err(error));
+                        }
+                    }
+                    None => {}
                 }
-                continue;
             }
-            for (target, request) in sealed {
-                if let Some(device) = series.get_mut(target) {
-                    device.push((position, request));
-                }
+            series.push(device);
+        }
+        if targets.is_empty() {
+            for slot in &mut results {
+                *slot = Some(Err(GasAppError::SessionNotFound));
+            }
+        }
+        // Запечатанное хотя бы одному устройству ждёт ответа сервера.
+        for (slot, sealed) in results.iter_mut().zip(&sealed_any) {
+            if *sealed {
+                *slot = None;
             }
         }
 
@@ -461,7 +587,7 @@ impl<T: Transport> Client<T> {
                 }
             }
         }
-        Ok(results)
+        results
     }
 }
 
@@ -567,7 +693,7 @@ impl<T: Transport> Client<T> {
             })
             .collect::<Result<Vec<_>>>()?;
         let self_chat = derive_chat_id(&own, &own);
-        self.send_series_to_devices(identity, &self_chat, &own, &targets, &plaintexts, now, rng)?;
+        self.send_series_to_devices(identity, &self_chat, &own, &targets, &plaintexts, now, rng);
         Ok(())
     }
 

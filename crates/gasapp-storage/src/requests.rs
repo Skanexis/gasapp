@@ -20,7 +20,7 @@
 use gasapp_types::{ChatId, GasAppError, Result, Timestamp};
 use rusqlite::params;
 
-use crate::{checkpoint_truncate, storage_error, Storage};
+use crate::{storage_error, Storage};
 
 /// Состояние запроса на переписку.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,7 +169,7 @@ impl Storage {
 
         transaction.commit().map_err(storage_error)?;
 
-        checkpoint_truncate(&connection)
+        self.checkpoint_truncate(&connection)
     }
 }
 

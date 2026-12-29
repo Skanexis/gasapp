@@ -1715,16 +1715,25 @@ impl<T: Transport> Client<T> {
         let numbers = match delivered {
             Ok(numbers) => numbers,
             Err(error) => {
-                let _ = self
-                    .storage
-                    .set_message_status(&message_id, MessageStatus::Failed, now);
+                // Отданному серией итог пишет очередь (`flush_outbox_peer`).
+                // 🔴 Прежде и здесь: при сбое сети сообщение на мгновение
+                // становилось «не отправлено», а затем снова «отправляется».
+                if !self.message_in_flight(&message_id) {
+                    let _ =
+                        self.storage
+                            .set_message_status(&message_id, MessageStatus::Failed, now);
+                }
                 return Err(error);
             }
         };
 
-        self.storage
-            .set_message_status(&message_id, MessageStatus::Sent, now)?;
-        self.note_envelopes(&chat_id, &message_id, &numbers, now);
+        // ⚡ Одной фиксацией.
+        self.storage.batch(|| {
+            self.storage
+                .set_message_status(&message_id, MessageStatus::Sent, now)?;
+            self.note_envelopes(&chat_id, &message_id, &numbers, now);
+            Ok(())
+        })?;
 
         if defer_post_send {
             // Сообщение ушло — остальное следом (`run_post_send`).
@@ -2563,15 +2572,7 @@ impl<T: Transport> Client<T> {
             // записи в контактах не возникает, в ответ не уходит ничего.
             // Конверт подтверждается: в очереди он приходил бы снова.
             if self.storage.is_chat_blocked(&chat_id)? {
-                self.storage
-                    .save_session(&session_id, &incoming.session, now)?;
-                if let Some(initial) = incoming.initial {
-                    self.storage.remember_initial(
-                        initial.base_key.as_bytes(),
-                        initial.signed_pre_key.as_bytes(),
-                        now,
-                    )?;
-                }
+                self.accept_session(&session_id, &incoming, &mut secrets, now)?;
                 silenced.push(envelope.envelope_id.clone());
                 continue;
             }
@@ -2585,15 +2586,7 @@ impl<T: Transport> Client<T> {
             });
             if let Some(device) = from_device {
                 if self.account_of(&device)? == self.own_account(&identity)? {
-                    self.storage
-                        .save_session(&session_id, &incoming.session, now)?;
-                    if let Some(initial) = incoming.initial {
-                        self.storage.remember_initial(
-                            initial.base_key.as_bytes(),
-                            initial.signed_pre_key.as_bytes(),
-                            now,
-                        )?;
-                    }
+                    self.accept_session(&session_id, &incoming, &mut secrets, now)?;
                     let shown = match Content::from_bytes(incoming.plaintext.expose()) {
                         Ok(Content::Sent {
                             peer,
@@ -2611,17 +2604,6 @@ impl<T: Transport> Client<T> {
                         }
                         _ => false,
                     };
-                    if let Some(consumed) = incoming.consumed_one_time {
-                        secrets.one_time.retain(|(id, _)| *id != consumed);
-                    }
-                    if let Some(consumed) = incoming.consumed_one_time_kem {
-                        secrets.one_time_kem.retain(|(id, _)| *id != consumed);
-                    }
-                    if incoming.consumed_one_time.is_some()
-                        || incoming.consumed_one_time_kem.is_some()
-                    {
-                        self.persist_secrets(&secrets, now)?;
-                    }
                     self.storage
                         .mark_envelope_processed(&envelope.envelope_id, now)?;
                     acked.push(envelope.envelope_id.clone());
@@ -2679,17 +2661,7 @@ impl<T: Transport> Client<T> {
                 self.storage.forget_access_key_share(&peer_account(&peer))?;
             }
 
-            self.storage
-                .save_session(&session_id, &incoming.session, now)?;
-
-            // Запоминается вместе с сессией, которую конверт установил.
-            if let Some(initial) = incoming.initial {
-                self.storage.remember_initial(
-                    initial.base_key.as_bytes(),
-                    initial.signed_pre_key.as_bytes(),
-                    now,
-                )?;
-            }
+            self.accept_session(&session_id, &incoming, &mut secrets, now)?;
 
             // Разбор содержимого. Сообщение от собеседника с новой
             // версией клиента отвергается целиком, а не сохраняется
@@ -2948,28 +2920,6 @@ impl<T: Transport> Client<T> {
                 }
             }
 
-            // Одноразовый предключ вычёркивается только теперь, после
-            // успешной расшифровки: раньше — потеряли бы его при сбое.
-            if let Some(consumed) = incoming.consumed_one_time {
-                secrets.one_time.retain(|(id, _)| *id != consumed);
-            }
-            if let Some(consumed) = incoming.consumed_one_time_kem {
-                secrets.one_time_kem.retain(|(id, _)| *id != consumed);
-            }
-
-            // 🔐 На диск — сразу, до подтверждения конверта.
-            //
-            // Прежде секреты сохранялись одним разом в конце пачки. Сбой
-            // подтверждения на одном из следующих конвертов прерывал приём
-            // ошибкой, и сохранение не наступало: конверт, уже подтверждённый
-            // и удалённый с сервера, повторно не придёт, а приватная часть
-            // его одноразового предключа оставалась на диске навсегда —
-            // та самая, стирание которой и даёт первому сообщению прямую
-            // секретность.
-            if incoming.consumed_one_time.is_some() || incoming.consumed_one_time_kem.is_some() {
-                self.persist_secrets(&secrets, now)?;
-            }
-
             self.storage
                 .mark_envelope_processed(&envelope.envelope_id, now)?;
             acked.push(envelope.envelope_id.clone());
@@ -2977,8 +2927,6 @@ impl<T: Transport> Client<T> {
                 accepted = accepted.saturating_add(1);
             }
         }
-
-        self.persist_secrets(&secrets, now)?;
 
         acked.extend(silenced);
         acked.extend(dropped.iter().cloned());
@@ -5351,6 +5299,46 @@ impl<T: Transport> Client<T> {
             .load_identity_private()?
             .ok_or(GasAppError::SessionNotFound)?;
         identity_from(&private)
+    }
+
+    /// Сохраняет то, что изменил расшифрованный конверт: сессию, отметку о
+    /// принятой инициации и — без израсходованных — одноразовые предключи.
+    ///
+    /// 🔐 Всё вместе и сразу, что бы ни случилось с содержимым дальше.
+    /// Приватная часть одноразового предключа не должна пережить сообщение,
+    /// которое его израсходовало: её стирание и даёт первому сообщению
+    /// прямую секретность. 🔴 Прежде предключ вычёркивался в конце разбора,
+    /// и там, где разбор обрывался раньше — конверт заблокированного
+    /// собеседника, непонятное содержимое, — оставался на диске навсегда.
+    ///
+    /// ⚡ Обычное сообщение предключей не тратит, и склад (сотня ключей) не
+    /// переписывается: прежде это было в конце каждого приёма.
+    fn accept_session(
+        &self,
+        session_id: &ChatId,
+        incoming: &session::IncomingMessage,
+        secrets: &mut PreKeySecrets,
+        now: Timestamp,
+    ) -> Result<()> {
+        self.storage
+            .save_session(session_id, &incoming.session, now)?;
+        if let Some(initial) = &incoming.initial {
+            self.storage.remember_initial(
+                initial.base_key.as_bytes(),
+                initial.signed_pre_key.as_bytes(),
+                now,
+            )?;
+        }
+        if incoming.consumed_one_time.is_none() && incoming.consumed_one_time_kem.is_none() {
+            return Ok(());
+        }
+        if let Some(consumed) = incoming.consumed_one_time {
+            secrets.one_time.retain(|(id, _)| *id != consumed);
+        }
+        if let Some(consumed) = incoming.consumed_one_time_kem {
+            secrets.one_time_kem.retain(|(id, _)| *id != consumed);
+        }
+        self.persist_secrets(secrets, now)
     }
 
     /// Перезаписывает секреты предключей после расходования.

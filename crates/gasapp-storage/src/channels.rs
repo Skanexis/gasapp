@@ -1331,9 +1331,14 @@ impl Storage {
 
         let count: i64 = connection
             .query_row(
-                "SELECT count(*) FROM channel_posts p
-                   JOIN channels c ON c.channel_id = p.channel_id
-                  WHERE c.muted = 0 AND p.deleted = 0 AND p.seq > c.last_read_seq",
+                // ⚡ Каналы — первыми (`CROSS JOIN` закрепляет порядок), и в
+                // каждом — только записи после прочитанной, по ключу. Иначе
+                // счёт для вкладки перебирал все записи всех каналов вместе
+                // с текстами на каждое новое сообщение.
+                "SELECT count(*) FROM channels c
+                  CROSS JOIN channel_posts p
+                     ON p.channel_id = c.channel_id AND p.seq > c.last_read_seq
+                  WHERE c.muted = 0 AND p.deleted = 0",
                 [],
                 |row| row.get(0),
             )

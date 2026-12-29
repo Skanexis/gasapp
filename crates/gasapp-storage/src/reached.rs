@@ -49,8 +49,8 @@ impl Storage {
         transaction
             .execute(
                 "DELETE FROM sent_envelopes
-                  WHERE sent_at < ?1
-                     OR (sent_at < ?2 AND NOT EXISTS (
+                  WHERE sent_at < ?2
+                    AND (sent_at < ?1 OR NOT EXISTS (
                             SELECT 1 FROM messages AS m
                              WHERE m.message_id = sent_envelopes.message_id
                                AND m.status IN (?3, ?4)

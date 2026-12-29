@@ -8,11 +8,12 @@
 //! одна фиксация и одна точка журнала, а не сотни.
 
 use std::ops::Deref;
+use std::sync::atomic::Ordering;
 
 use gasapp_types::{GasAppError, Result};
 use rusqlite::Connection;
 
-use crate::{checkpoint_truncate, storage_error, Storage};
+use crate::{storage_error, truncate_journal, Storage};
 
 /// Точка сохранения: фиксируется [`Scope::commit`], иначе откатывается.
 pub(crate) struct Scope<'c> {
@@ -64,9 +65,13 @@ impl Storage {
     /// не теряется.
     ///
     /// 🔐 Точка журнала (`wal_checkpoint(TRUNCATE)`) после фиксации
-    /// обязательна: внутри пачки записи секретов (сессии) и удаления её
-    /// откладывают, и без неё прежние состояния оставались бы в журнале
-    /// (находка W-1, см. `checkpoint_after_secret_write`).
+    /// обязательна, если в пачке писался секрет (сессия, предключи) или
+    /// удалялась переписка: сами они внутри пачки её откладывают, и без
+    /// неё прежние состояния оставались бы в журнале (находка W-1, см.
+    /// `checkpoint_after_secret_write`). ⚡ Пачке без них (статусы, текст в
+    /// очередь) точка не нужна: она стоила бы второго сброса на диск.
+    ///
+    /// Внутри уже открытой пачки `work` просто становится её частью.
     ///
     /// # Errors
     ///
@@ -75,6 +80,10 @@ impl Storage {
     pub fn batch<T>(&self, work: impl FnOnce() -> Result<T>) -> Result<T> {
         {
             let connection = self.connection.lock().map_err(|_| GasAppError::Storage)?;
+            if !connection.is_autocommit() {
+                drop(connection);
+                return work();
+            }
             connection
                 .execute_batch("BEGIN IMMEDIATE")
                 .map_err(storage_error)?;
@@ -86,8 +95,13 @@ impl Storage {
             return Err(storage_error(error));
         }
         // Занятый читатель бывает лишь мгновение (busy_timeout ждёт); не
-        // вышло — точка повторится со следующей записью секрета.
-        let _ = checkpoint_truncate(&connection);
+        // вышло — отметка остаётся, и точку поставит следующая пачка либо
+        // следующая запись секрета.
+        if self.checkpoint_due.swap(false, Ordering::AcqRel)
+            && truncate_journal(&connection).is_err()
+        {
+            self.checkpoint_due.store(true, Ordering::Release);
+        }
         outcome
     }
 }
@@ -141,6 +155,66 @@ mod tests {
         // остаются в `-wal` (находка W-1).
         let wal = dir.path().join("batch.db-wal");
         assert!(!wal.exists() || std::fs::metadata(&wal).unwrap().len() == 0);
+    }
+
+    /// ⚡ Без секретов и удалений точка журнала не ставится, 🔐 а запись
+    /// сессии внутри пачки её требует — и после фиксации журнал пуст.
+    #[test]
+    fn the_journal_is_truncated_only_after_a_secret() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("due.db");
+        let storage = Storage::new(path.to_str().unwrap(), &[7u8; 32]).unwrap();
+        let chat = ChatId::generate();
+        let journal =
+            || std::fs::metadata(dir.path().join("due.db-wal")).map_or(0, |journal| journal.len());
+        let save_session = || {
+            storage.save_session(
+                &chat,
+                &gasapp_protocol::keys::SessionState::from_serialized(gasapp_types::Secret::new(
+                    vec![5],
+                )),
+                Timestamp::from_millis(3),
+            )
+        };
+        save_session().unwrap();
+        assert_eq!(journal(), 0);
+
+        storage
+            .batch(|| storage.save_message(&message(chat)))
+            .unwrap();
+        assert!(journal() > 0, "лишняя точка журнала");
+
+        storage
+            .batch(|| {
+                storage.save_message(&message(chat))?;
+                save_session()
+            })
+            .unwrap();
+        assert_eq!(journal(), 0, "прежнее состояние сессии осталось в журнале");
+    }
+
+    /// Пачка внутри пачки — её часть: одна фиксация, и точка журнала — тоже
+    /// одна, после внешней.
+    #[test]
+    fn a_batch_inside_a_batch_joins_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested.db");
+        let storage = Storage::new(path.to_str().unwrap(), &[7u8; 32]).unwrap();
+        let other = Storage::new(path.to_str().unwrap(), &[7u8; 32]).unwrap();
+        let chat = ChatId::generate();
+
+        storage
+            .batch(|| {
+                storage.batch(|| storage.save_message(&message(chat)))?;
+                assert_eq!(
+                    other.load_messages(&chat, 10)?.len(),
+                    0,
+                    "внутренняя пачка зафиксировала внешнюю"
+                );
+                storage.save_message(&message(chat))
+            })
+            .unwrap();
+        assert_eq!(other.load_messages(&chat, 10).unwrap().len(), 2);
     }
 
     #[test]

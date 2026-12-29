@@ -4780,6 +4780,66 @@ fn a_consumed_one_time_key_leaves_the_disk_even_if_the_batch_fails() {
     );
 }
 
+/// 🔐 Одноразовый предключ стирается и тогда, когда разбор содержимого до
+/// переписки не дошёл: первое сообщение от заблокированного. Прежде
+/// вычёркивание стояло в конце разбора, и приватная часть ключа такого
+/// конверта оставалась на диске навсегда.
+#[test]
+fn a_blocked_senders_first_message_erases_its_one_time_key() {
+    let server = FakeServer::new();
+    let dir = tempfile::tempdir().expect("временный каталог");
+    let (alice, bob) = unconfirmed_pair(&server, &dir);
+    confirm_pair(&alice, "alice", &bob, "bob");
+    let bob_device = bob.own_device_id().expect("устройство").expect("есть");
+    let chat = bob
+        .contacts()
+        .expect("контакты")
+        .iter()
+        .find_map(|contact| contact.chat_id)
+        .expect("чат с Алисой");
+    bob.block_chat(&chat, Some("alice"), now())
+        .expect("блокировка");
+
+    alice
+        .send_message("bob", "spam", now(), &mut OsRng)
+        .expect("отправка");
+    let before = one_time_secrets_on_disk(&dir, "bob.db");
+    assert_eq!(bob.receive_messages(&bob_device, now()).expect("приём"), 0);
+    assert_eq!(
+        one_time_secrets_on_disk(&dir, "bob.db"),
+        before - 1,
+        "предключ конверта заблокированного остался на диске"
+    );
+}
+
+/// ⚡ Обычное сообщение не переписывает склад предключей: он меняется,
+/// только когда ключ израсходован.
+#[test]
+fn an_ordinary_message_leaves_the_prekey_store_alone() {
+    let server = FakeServer::new();
+    let dir = tempfile::tempdir().expect("временный каталог");
+    let (alice, bob, _, bob_device) = alice_and_bob(&server, &dir);
+    alice
+        .send_message("bob", "первое", now(), &mut OsRng)
+        .expect("отправка");
+    bob.receive_messages(&bob_device, now()).expect("приём");
+
+    let stored = |dir: &tempfile::TempDir| {
+        open_storage(dir, "bob.db")
+            .load_own_keys()
+            .expect("чтение")
+            .expect("ключи")
+            .prekey_secrets
+            .to_vec()
+    };
+    let before = stored(&dir);
+    alice
+        .send_message("bob", "второе", now(), &mut OsRng)
+        .expect("отправка");
+    assert_eq!(bob.receive_messages(&bob_device, now()).expect("приём"), 1);
+    assert!(stored(&dir) == before, "склад предключей изменился");
+}
+
 /// Поиск находит отправленное сообщение.
 #[test]
 fn search_finds_sent_message() {
@@ -8696,6 +8756,109 @@ fn outbox_peer_survives_a_refused_series() {
         .map(|(text, _)| text)
         .collect();
     assert_eq!(received, vec!["warm-up", "one", "two"]);
+}
+
+/// 🔐⚡ Серия сохраняет состояние сессии один раз — и до отправки: сеть
+/// отказала, а ключи цепочки, которыми серия зашифрована, уже отмечены
+/// израсходованными. Повтор шифрует новыми, и собеседник читает всё.
+#[test]
+fn a_series_spends_its_keys_before_it_leaves() {
+    let server = FakeServer::new();
+    let dir = tempfile::tempdir().expect("временный каталог");
+    let (alice, bob) = unconfirmed_pair(&server, &dir);
+    confirm_pair(&alice, "alice", &bob, "bob");
+    alice
+        .send_message("bob", "warm-up", now(), &mut OsRng)
+        .expect("сессия");
+    let chat = *alice.chats().expect("чаты").first().expect("чат");
+    let session = || {
+        open_storage(&dir, "alice.db")
+            .load_session(&chat)
+            .expect("чтение")
+            .expect("сессия")
+            .serialized()
+            .expose_secret()
+            .clone()
+    };
+
+    for text in ["one", "two", "three"] {
+        alice
+            .queue_message("bob", text, None, later(1))
+            .expect("в очереди");
+    }
+    let before = session();
+    server.state.borrow_mut().sends_refused = true;
+    let report = alice
+        .flush_outbox_peer("bob", later(2), &mut OsRng)
+        .expect("нет сети");
+    assert_eq!((report.sent, report.failed, report.remaining), (0, 0, 3));
+    assert!(session() != before, "состояние не сохранено до отправки");
+    // Ни одно на мгновение не становилось «не отправлено».
+    assert!(queued_texts(&alice)
+        .iter()
+        .all(|(text, status)| text == "warm-up" || *status == MessageStatus::Pending));
+
+    server.state.borrow_mut().sends_refused = false;
+    let report = alice
+        .flush_outbox_peer("bob", later(3), &mut OsRng)
+        .expect("доставка");
+    assert_eq!(report.sent, 3);
+    let bob_device = bob.own_device_id().expect("устройство").expect("есть");
+    bob.receive_messages(&bob_device, later(4)).expect("приём");
+    let received: Vec<String> = queued_texts(&bob)
+        .into_iter()
+        .map(|(text, _)| text)
+        .collect();
+    assert_eq!(received, vec!["warm-up", "one", "two", "three"]);
+}
+
+/// Серия первому же собеседнику, с которым сессии ещё нет: без сети —
+/// одна попытка на всю серию, а не по одной на сообщение (каждая — это
+/// ожидание Tor под замком ядра); с сетью — всё, по порядку.
+#[test]
+fn a_first_series_without_network_gives_up_after_one_try() {
+    let server = FakeServer::new();
+    let dir = tempfile::tempdir().expect("временный каталог");
+    let (alice, bob) = unconfirmed_pair(&server, &dir);
+    confirm_pair(&alice, "alice", &bob, "bob");
+    let texts = ["one", "two", "three", "four"];
+    for text in texts {
+        alice
+            .queue_message("bob", text, None, later(1))
+            .expect("в очереди")
+            .expect("чат известен");
+    }
+    let bundles = || {
+        server
+            .state
+            .borrow()
+            .requests
+            .iter()
+            .filter(|(path, _)| path.starts_with("/v1/keys/") && path.ends_with("/bundle"))
+            .count()
+    };
+
+    let before = bundles();
+    server.state.borrow_mut().sends_refused = true;
+    let report = alice
+        .flush_outbox_peer("bob", later(2), &mut OsRng)
+        .expect("нет сети");
+    assert!(report.offline);
+    assert_eq!((report.sent, report.failed, report.remaining), (0, 0, 4));
+    assert_eq!(bundles() - before, 1, "одна попытка на серию");
+
+    server.state.borrow_mut().sends_refused = false;
+    let report = alice
+        .flush_outbox_peer("bob", later(3), &mut OsRng)
+        .expect("доставка");
+    assert_eq!((report.sent, report.remaining), (4, 0));
+    let bob_device = bob.own_device_id().expect("устройство").expect("есть");
+    bob.receive_messages(&bob_device, later(4)).expect("приём");
+    let received: Vec<String> = queued_texts(&bob)
+        .into_iter()
+        .map(|(text, _)| text)
+        .collect();
+    assert_eq!(received, texts);
 }
 
 /// Сколько бы проходов очереди ни сорвалось из-за сети — сообщение
