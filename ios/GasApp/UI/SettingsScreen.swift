@@ -20,6 +20,7 @@ struct SettingsScreen: View {
     @State private var username = ""
     @State private var wipeAfterTen = PinAttempts.wipeEnabled
     @State private var pushEnabled = Push.shared.enabled
+    @State private var pushQuiet = Push.shared.receivesQuietly
     @State private var currentProxy: FfiProxy?
     @State private var biometricOn = Biometric.enabled
     @State private var askPinForBiometric = false
@@ -117,6 +118,20 @@ struct SettingsScreen: View {
             } catch {
                 self.error = L10n.t("Не удалось сохранить фото", "Could not save the photo", "Impossibile salvare la foto")
             }
+        }
+    }
+
+    /// Уведомления выключены: забирать ли сообщения молча (`Push`).
+    private var quietToggle: some View {
+        Toggle(isOn: $pushQuiet) {
+            SettingRow(icon: "arrow.down.circle.fill", tone: .peach,
+                       title: L10n.t("Получать в фоне", "Receive in background", "Ricevi in background"),
+                       detail: L10n.t("Без звука и показа", "Silently", "In silenzio"))
+        }
+        .onChange(of: pushQuiet) { _, value in
+            guard Push.shared.receivesQuietly != value else { return }
+            Push.shared.receivesQuietly = value
+            Push.shared.sync()
         }
     }
 
@@ -218,14 +233,16 @@ struct SettingsScreen: View {
                     }
                     .onChange(of: pushEnabled) { _, value in
                         Push.shared.enabled = value
+                        pushQuiet = Push.shared.receivesQuietly
                         Push.shared.sync()
                     }
+                    if !pushEnabled { quietToggle }
                 } header: {
                     Text(L10n.t("Связь", "Connection", "Connessione")).gasLabel()
                 } footer: {
-                    Text(L10n.t("Уведомление — только «Новые сообщения», без текста и имени. Напрямую сервер видит ваш IP-адрес, через Tor — нет.",
-                                "A notification only says “New messages” — no text or name. Directly, the server sees your IP address; via Tor it doesn’t.",
-                                "La notifica dice solo «Nuovi messaggi», senza testo né nome. In modalità diretta il server vede il tuo indirizzo IP, tramite Tor no."))
+                    Text(L10n.t("Уведомление — только «Новые сообщения», без текста и имени. Приём в фоне: сообщения уже на телефоне, когда вы откроете приложение; Apple узнаёт, когда они приходят. Напрямую сервер видит ваш IP-адрес, через Tor — нет.",
+                                "A notification only says “New messages” — no text or name. Background receiving puts messages on the phone before you open the app; Apple learns when they arrive. Directly, the server sees your IP address; via Tor it doesn’t.",
+                                "La notifica dice solo «Nuovi messaggi», senza testo né nome. Con la ricezione in background i messaggi sono già sul telefono quando apri l’app; Apple sa quando arrivano. In modalità diretta il server vede il tuo indirizzo IP, tramite Tor no."))
                         .font(GasFont.caption).foregroundStyle(GasAppColor.textTertiary)
                 }
 
@@ -456,6 +473,7 @@ struct SettingsScreen: View {
             }
             .listRowBackground(GasAppColor.bgCard)
         }
+        .gasGrouped()
         .scrollContentBackground(.hidden)
         .background(GasAppColor.bgBase.ignoresSafeArea())
         .navigationTitle(L10n.t("Настройки", "Settings", "Impostazioni"))

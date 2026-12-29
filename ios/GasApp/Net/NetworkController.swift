@@ -239,7 +239,10 @@ final class NetworkController: @unchecked Sendable {
             stopTor = true
             NetworkRoute.current = .socks(host: host, port: port)
         case .tor:
-            NetworkRoute.current = .closed
+            // ⚡ Tor готов и маршрут через него уже открыт — на экране PIN
+            // (`openRouteBeforePin`) или до блокировки: он и остаётся, и
+            // первый приём не ждёт проверки ниже. Мёртвый порт она закроет.
+            if !(cached.ready && isTorRoute) { NetworkRoute.current = .closed }
             // Заново, если Tor уже работал: после блокировки база
             // открывается снова, а порт моста мог умереть в фоне.
             startTorLocked(restart: cached.running ? .ifDead : .no)
@@ -372,13 +375,64 @@ final class NetworkController: @unchecked Sendable {
         startTorLocked(restart: .ifDead)
     }
 
+    /// ⚡ Маршрут до PIN — забрать конверты запертому приложению
+    /// (`LockedInbox`). Режим из базы ещё не прочитан: берётся тот, что был
+    /// в прошлый раз (Keychain, `apply`). ⚠️ Звать не с главного потока.
+    ///
+    /// 🔐 Свой прокси здесь не известен — тогда маршрута нет, и ничего не
+    /// уходит: мимо выбранного прокси приложение не ходит. То же, если
+    /// прошлого раза не было.
+    func openRouteBeforePin() {
+        lock.lock()
+        if mode == nil {
+            if SecureStore.int(Self.prewarmKey) == 1 {
+                mode = .tor
+            } else if SecureStore.int(Self.prewarmDirectKey) == 1 {
+                mode = .direct
+                NetworkRoute.current = .direct
+            }
+        }
+        lock.unlock()
+        // Tor: поднять, если не поднят, и открыть маршрут, когда готов.
+        ensureRoute()
+    }
+
+    /// Файлы Tor открыты и запертому телефону ([`openTorFiles`]).
+    private static let torFilesKey = "tor.files.afterFirstUnlock"
+
+    /// Каталог Tor — читаемым после первой разблокировки телефона с
+    /// загрузки, а не только пока он разблокирован. Новые файлы берут класс
+    /// защиты у каталога, лежащим он меняется здесь, один раз.
+    ///
+    /// ⚡ Почти каждый пуш приходит на запертый телефон, а с прежней защитой
+    /// запустить Tor на нём было нельзя: выгруженное iOS приложение не могло
+    /// забрать сообщение, пока телефон не разблокируют.
+    ///
+    /// 🔐 Что это открывает тому, у кого запертый телефон: каталог сети Tor
+    /// (он общий для всех) и выбранные сторожевые узлы — то, что и так видит
+    /// провайдер. Ни переписки, ни ключей аккаунта, ни адресов там нет; база
+    /// остаётся под полной защитой.
+    private static func openTorFiles(_ base: URL) {
+        guard SecureStore.int(torFilesKey) != 1 else { return }
+        let files = FileManager.default
+        let level: [FileAttributeKey: Any] = [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
+        var done = (try? files.setAttributes(level, ofItemAtPath: base.path)) != nil
+        let inside = files.enumerator(at: base, includingPropertiesForKeys: nil)
+        while let file = inside?.nextObject() as? URL {
+            // Временный файл Arti мог уже исчезнуть — это не сбой.
+            if (try? files.setAttributes(level, ofItemAtPath: file.path)) == nil,
+               files.fileExists(atPath: file.path) { done = false }
+        }
+        if done { SecureStore.set(1, for: torFilesKey, access: .afterFirstUnlock) }
+    }
+
     /// Пуш разбудил свёрнутое приложение (`PushWake`): поднять Tor, если
     /// выбран он. `true` — Tor работает (или поднимается), можно строить
     /// цепочку. ⚠️ Звать не с главного потока: спрашивает ядро.
     ///
-    /// Телефон заперт (`protectedData == false`) — файлы приложения закрыты
-    /// (`NSFileProtectionComplete`), и запустить Tor с диска нельзя: годится
-    /// только Tor, живой в памяти, — ему открываются порты.
+    /// Телефон заперт (`protectedData == false`): файлы Tor открыты и тогда
+    /// ([`openTorFiles`]) — если их уже перевели. Нет — годится только Tor,
+    /// живой в памяти: ему открываются порты.
     func wakeForPush(protectedData: Bool) -> Bool {
         lock.lock()
         let viaTor: Bool
@@ -394,7 +448,7 @@ final class NetworkController: @unchecked Sendable {
             lock.unlock()
             return false
         }
-        if protectedData {
+        if protectedData || SecureStore.int(Self.torFilesKey) == 1 {
             defer { lock.unlock() }
             startTorLocked(restart: .ifDead)
             return true
@@ -578,6 +632,7 @@ final class NetworkController: @unchecked Sendable {
         let cache = base.appendingPathComponent("cache", isDirectory: true)
         try? FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+        Self.openTorFiles(base)
 
         let settings = FfiTorSettings(
             stateDir: state.path,

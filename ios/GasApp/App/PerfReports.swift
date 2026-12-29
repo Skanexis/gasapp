@@ -7,8 +7,8 @@ import os
 /// Сводки замеров скорости — на сервер мониторинга, пока скорость
 /// доводится (решение владельца, 2026-12-05; `gasapp-ffi/src/perf.rs`).
 ///
-/// Раз в 10 минут, пока приложение открыто, и при уходе в фон ядро
-/// отправляет накопленное одной анонимной сводкой: длительности этапов по
+/// Через минуту после входа, затем раз в 10 минут, пока приложение
+/// открыто, и при уходе в фон ядро отправляет накопленное одной анонимной сводкой: длительности этапов по
 /// маршруту сети (Tor, напрямую, свой прокси). 🔐 Ни аккаунта, ни
 /// устройства, ни имён — см. `PrivacyInfo.xcprivacy` (Performance Data,
 /// не связано с человеком).
@@ -20,6 +20,10 @@ final class PerfReports {
 
     /// Как часто отправлять, пока приложение открыто.
     private static let every: UInt64 = 600_000_000_000
+    /// Первая отправка — скоро: приложение чаще открывают на минуту-две, и
+    /// сводка, отложенная до ухода в фон, гибла — iOS усыпляла приложение
+    /// посреди запроса (замеры 2026-12-29: половина отправок не дошла).
+    private static let firstAfter: UInt64 = 60_000_000_000
 
     private init() {}
 
@@ -27,8 +31,10 @@ final class PerfReports {
     func start() {
         guard loop == nil else { return }
         loop = Task { [weak self] in
+            var pause = Self.firstAfter
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: Self.every)
+                try? await Task.sleep(nanoseconds: pause)
+                pause = Self.every
                 guard !Task.isCancelled else { return }
                 self?.sendNow()
             }

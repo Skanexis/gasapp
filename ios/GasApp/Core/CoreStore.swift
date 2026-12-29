@@ -358,10 +358,24 @@ final class CoreStore: @unchecked Sendable {
     /// 🔐 Ждёт, пока прежний экземпляр освободится, — прежде чем открыть
     /// базу снова. Два экземпляра на одной базе — два состояния Double
     /// Ratchet, которые расходятся. Не дождались — отказ, а не второй.
+    ///
+    /// 🔴 Прежний держится, пока не кончится его запрос. Ушедший до фона
+    /// висел в мёртвом соединении до таймаута, и вход по PIN ждал его — до
+    /// тридцати секунд, а потом отказывал: «Не удалось открыть базу».
+    /// Теперь через треть секунды запросы обрываются: недосланное остаётся в
+    /// очереди и уходит сразу после входа.
     private func awaitRetired() throws {
         let deadline = Date().addingTimeInterval(30)
+        let patience = Date().addingTimeInterval(0.3)
+        var cancelled = false
         while retired != nil {
             guard Date() < deadline else { throw Failure.locked }
+            if !cancelled, Date() > patience {
+                cancelled = true
+                #if canImport(Security)
+                PlatformTransport.cancelAll()
+                #endif
+            }
             lock.unlock()
             Thread.sleep(forTimeInterval: 0.05)
             lock.lock()

@@ -96,6 +96,8 @@ final class Outbox {
                     Inbox.shared.outboxChanged()
                 }
                 if report.sent > 0 {
+                    // Вторая галочка — и пока собеседник не открыл приложение.
+                    ReachWatcher.shared.kick()
                     // Копии своим устройствам и сверка журнала — следом, в
                     // фоне: ядро пропускает вперёд следующие отправки.
                     Background.detach { _ = try? messenger.runPostSend(nowMillis: CoreStore.nowMillis) }

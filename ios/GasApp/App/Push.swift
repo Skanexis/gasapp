@@ -22,17 +22,41 @@ final class Push: NSObject, UNUserNotificationCenterDelegate {
     private static let enabledKey = "push.enabled"
 
     /// Включены ли уведомления (по умолчанию — да; выключаются в настройках).
+    ///
+    /// Выключенные не показываются, но телефон по-прежнему будится забрать
+    /// сообщение ([`receivesQuietly`]).
     var enabled: Bool {
         get { SecureStore.int(Self.enabledKey) != 2 }
         set {
+            // Выключили в этой версии — приём в фоне остаётся, пока человек
+            // не выключит и его.
+            if !newValue, SecureStore.int(Self.quietKey) == 0 { SecureStore.set(1, for: Self.quietKey) }
             SecureStore.set(newValue ? 1 : 2, for: Self.enabledKey)
             registeredCache = nil
         }
     }
 
+    private static let quietKey = "push.quiet"
+
+    /// Уведомления выключены, а сообщения всё равно забираются в фоне: тихий
+    /// пуш (`apns-quiet`) будит приложение, ничего не показывая. Сообщение
+    /// на месте, когда человек войдёт, и собеседник видит вторую галочку.
+    ///
+    /// 🔐 Apple при этом узнаёт, когда приходят сообщения, — как и с
+    /// включёнными. Кто не хочет и этого, выключает здесь: сервер забывает
+    /// токен. Выключившие уведомления в прежних версиях сделали это под
+    /// таким обещанием — им приём в фоне сам не включается.
+    var receivesQuietly: Bool {
+        get { SecureStore.int(Self.quietKey) == 1 }
+        set { SecureStore.set(newValue ? 1 : 2, for: Self.quietKey) }
+    }
+
     private var pendingToken: String?
 
     /// После входа: спросить разрешение (один раз) и зарегистрироваться.
+    ///
+    /// Человек показывать уведомления не разрешил — токен нужен всё равно:
+    /// iOS такой пуш не покажет, а приложение разбудит.
     func sync() {
         UNUserNotificationCenter.current().delegate = self
         guard enabled else {
@@ -40,31 +64,46 @@ final class Push: NSObject, UNUserNotificationCenterDelegate {
             return
         }
         Task {
-            let center = UNUserNotificationCenter.current()
-            let granted = (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
-            if granted {
-                UIApplication.shared.registerForRemoteNotifications()
-            }
+            _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+            UIApplication.shared.registerForRemoteNotifications()
         }
     }
 
-    /// Выключить: Apple — не будить, сервер — забыть токен. Только если
-    /// токен был назван: иначе отзывать нечего.
+    /// Выключить показ. Сервер сначала забывает прежний токен — с этой
+    /// секунды уведомлений нет, — и только потом узнаёт его тихим, если
+    /// приём в фоне нужен ([`receivesQuietly`]). Не знает тихих (прежняя
+    /// версия) — телефон просто не будится.
     func disable() {
-        guard SecureStore.int(Self.registeredKey) == 1 else { return }
-        UIApplication.shared.unregisterForRemoteNotifications()
-        guard let messenger = try? CoreStore.shared.current() else { return }
+        let known = SecureStore.int(Self.registeredKey)
+        guard known == Self.loud || (known == Self.quiet && !receivesQuietly) else {
+            if receivesQuietly { UIApplication.shared.registerForRemoteNotifications() }
+            return
+        }
+        guard !silencing, let messenger = try? CoreStore.shared.current() else { return }
+        silencing = true
         Task.detached(priority: .userInitiated) {
-            if (try? messenger.unregisterPushToken(nowMillis: CoreStore.nowMillis)) != nil {
-                await MainActor.run {
-                    SecureStore.set(0, for: Push.registeredKey)
-                    Push.shared.registeredCache = nil
+            let done = (try? messenger.unregisterPushToken(nowMillis: CoreStore.nowMillis)) != nil
+            await MainActor.run {
+                Push.shared.silencing = false
+                guard done else { return }
+                SecureStore.set(0, for: Push.registeredKey)
+                Push.shared.registeredCache = nil
+                if Push.shared.receivesQuietly {
+                    UIApplication.shared.registerForRemoteNotifications()
+                } else if !Push.shared.enabled {
+                    UIApplication.shared.unregisterForRemoteNotifications()
                 }
             }
         }
     }
 
+    private var silencing = false
+
     private static let registeredKey = "push.registered"
+    /// Сервер знает токен и показывает уведомления.
+    private static let loud = 1
+    /// Сервер знает токен, но будит молча.
+    private static let quiet = 2
 
     /// Назван ли серверу токен: тогда о новом сообщении сообщит пуш,
     /// и опрос сервера в затишье может быть реже (`Inbox`).
@@ -72,7 +111,7 @@ final class Push: NSObject, UNUserNotificationCenterDelegate {
     /// потока, а за ним — два чтения Keychain.
     var isRegistered: Bool {
         if let registeredCache { return registeredCache }
-        let value = enabled && SecureStore.int(Self.registeredKey) == 1
+        let value = enabled && SecureStore.int(Self.registeredKey) == Self.loud
         registeredCache = value
         return value
     }
@@ -88,13 +127,20 @@ final class Push: NSObject, UNUserNotificationCenterDelegate {
 
     /// Отправляет токен, если база открыта; иначе — при следующем входе.
     func send() {
-        guard enabled, let hex = pendingToken, let messenger = try? CoreStore.shared.current() else { return }
+        guard let hex = pendingToken, let messenger = try? CoreStore.shared.current() else { return }
+        let shown = enabled
+        guard shown || receivesQuietly else { return }
+        // Выключены, а сервер ещё помнит звонкий токен: сперва отозвать.
+        if !shown, SecureStore.int(Self.registeredKey) == Self.loud {
+            disable()
+            return
+        }
         // Отладочная сборка из Xcode получает токен песочницы APNs;
         // TestFlight и App Store — боевой.
         #if DEBUG
-        let provider = FfiPushProvider.apnsSandbox
+        let provider: FfiPushProvider = shown ? .apnsSandbox : .apnsSandboxQuiet
         #else
-        let provider = FfiPushProvider.apns
+        let provider: FfiPushProvider = shown ? .apns : .apnsQuiet
         #endif
         guard !sending else { return }
         sending = true
@@ -105,9 +151,14 @@ final class Push: NSObject, UNUserNotificationCenterDelegate {
                 Push.shared.sending = false
                 guard done else { return }
                 // Названо — повторять незачем до следующего токена от Apple.
-                if Push.shared.pendingToken == hex { Push.shared.pendingToken = nil }
-                SecureStore.set(1, for: Push.registeredKey)
+                // Переключили, пока запрос шёл, — назвать ещё раз.
+                SecureStore.set(shown ? Push.loud : Push.quiet, for: Push.registeredKey)
                 Push.shared.registeredCache = nil
+                guard Push.shared.enabled == shown, shown || Push.shared.receivesQuietly else {
+                    Push.shared.sync()
+                    return
+                }
+                if Push.shared.pendingToken == hex { Push.shared.pendingToken = nil }
             }
         }
     }
@@ -157,6 +208,18 @@ final class Push: NSObject, UNUserNotificationCenterDelegate {
 
 /// Делегат приложения — только ради токена APNs: SwiftUI его не отдаёт.
 final class AppDelegate: NSObject, UIApplicationDelegate {
+    /// Запустил пуш, а не человек: 🔋🔐 встроенный Tor — как у свёрнутого,
+    /// без запаса анонимных цепочек (`PushWake`). На экране — снимется
+    /// (`AppModel.scenePhaseChanged`).
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        if application.applicationState == .background {
+            torAppForeground(foreground: false)
+            NetworkController.shared.setForeground(false)
+        }
+        return true
+    }
+
     func application(_ application: UIApplication,
                      didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
         Task { @MainActor in Push.shared.didRegister(token: deviceToken) }
@@ -167,7 +230,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         // Без пушей приложение работает: сообщения придут при открытии.
     }
 
-    /// Пуш с `content-available` разбудил приложение: Tor готовит цепочку,
+    /// Пуш с `content-available` разбудил приложение: сообщение забирается,
     /// пока человек видит уведомление (`PushWake`). iOS зовёт в главном
     /// потоке и ждёт ответа не дольше ~30 с.
     func application(_ application: UIApplication,

@@ -77,6 +77,7 @@ final class PlatformTransport: HttpTransport, @unchecked Sendable {
         let delegate = TransportDelegate(pins: pins, host: host, limit: limit)
 
         #if canImport(Security)
+        var lone: UInt64?
         if anonymous, group != 0 {
             // ⚡ Запрос группы — по её соединению: первый в разговоре строит
             // цепочку, остальные идут по готовой. Пин проверяется делегатом
@@ -90,7 +91,10 @@ final class PlatformTransport: HttpTransport, @unchecked Sendable {
             // (своя цепочка Tor): с соседними его не связать.
             let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
             defer { session.finishTasksAndInvalidate() }
-            session.dataTask(with: request).resume()
+            let task = session.dataTask(with: request)
+            // Числится, пока идёт: обрывается вместе с остальными (`cancelAll`).
+            lone = Self.hold(task)
+            task.resume()
         } else {
             // Обычные запросы — через одно соединение на маршрут: опрос
             // раз в несколько секунд не открывает каждый раз новый TLS.
@@ -106,6 +110,9 @@ final class PlatformTransport: HttpTransport, @unchecked Sendable {
         session.dataTask(with: request).resume()
         #endif
         delegate.wait()
+        #if canImport(Security)
+        if let lone { Self.release(lone) }
+        #endif
 
         // Любой сбой — таймаут, обрыв, отказ пиннинга, превышение
         // предела — для ядра «сеть недоступна»: повторы и очередь
@@ -171,6 +178,38 @@ final class PlatformTransport: HttpTransport, @unchecked Sendable {
             held.session.invalidateAndCancel()
         }
         groups = [:]
+    }
+
+    /// Оборвать всё, что в пути, — и анонимные запросы со своей сессией.
+    ///
+    /// ⚡ Зовёт вход по PIN, когда прежний, запертый экземпляр ядра ещё
+    /// держится за свой запрос (`CoreStore.awaitRetired`): запросы, ушедшие
+    /// до фона, — в мёртвое соединение, и ждать их таймаута, до 45 с, вход не
+    /// должен.
+    static func cancelAll() {
+        resetConnections()
+        sessionLock.lock()
+        let running = Array(solo.values)
+        solo = [:]
+        sessionLock.unlock()
+        running.forEach { $0.cancel() }
+    }
+
+    nonisolated(unsafe) private static var solo: [UInt64: URLSessionDataTask] = [:]
+    nonisolated(unsafe) private static var soloCount: UInt64 = 0
+
+    private static func hold(_ task: URLSessionDataTask) -> UInt64 {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        soloCount += 1
+        solo[soloCount] = task
+        return soloCount
+    }
+
+    private static func release(_ number: UInt64) {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        solo[number] = nil
     }
 
     /// Сколько живёт соединение группы — столько же, сколько её цепочка

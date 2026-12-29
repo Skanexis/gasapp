@@ -168,6 +168,8 @@ final class AppModel {
         Push.shared.sync()
         Push.shared.send()
         Push.shared.clearDelivered()
+        // Отправленное до блокировки могло дойти, пока приложение спало.
+        ReachWatcher.shared.kick(after: 3)
         // Автоматическая копия на сервер — раз в сутки, при входе, когда
         // первые экраны уже прочитаны.
         AutoBackup.shared.reload()
@@ -192,6 +194,8 @@ final class AppModel {
     func lock() {
         // Приём останавливается вместе с базой: без неё ему нечем работать.
         Inbox.shared.stop()
+        ReachWatcher.shared.stop()
+        LockedInbox.shared.sessionEnded()
         // 🔐 Расшифрованные вложения и показанные переписки — только до
         // блокировки.
         AttachmentCache.shared.clear()
@@ -219,6 +223,8 @@ final class AppModel {
         VoiceRecorder.shared.discard()
         VoicePlayer.shared.stop()
         Inbox.shared.stop()
+        ReachWatcher.shared.stop()
+        LockedInbox.shared.sessionEnded()
         WebAppStores.forget()
         Background.detach { closeTorWebPort() }
         CoreStore.shared.wipe()
@@ -284,6 +290,9 @@ final class AppModel {
                 // приём после входа ждал его подключения с нуля.
                 NetworkController.shared.didReturnToForeground(afterSeconds: Date().timeIntervalSince(since))
             }
+            // ⚡ Пока вводится PIN, пришедшее уже едет: после входа оно
+            // разбирается с диска, без сети.
+            if phase == .locked { LockedInbox.shared.fetchWhileLocked() }
             if backgroundSince != nil, phase == .unlocked {
                 // Вернулся без PIN — пришедшее и так на экране.
                 Push.shared.clearDelivered()
@@ -292,6 +301,7 @@ final class AppModel {
                 // Отсюда — замер «сколько ждали новое при входе».
                 Inbox.shared.noteReturned()
                 Inbox.shared.hurry()
+                ReachWatcher.shared.kick()
                 ConnectionStatus.shared.start()
                 AutoBackup.shared.runIfDue(afterSeconds: 20)
             }
@@ -305,8 +315,10 @@ final class AppModel {
             // Свёрнутое приложение система вправе снять когда угодно, и
             // это не сбой: прогон закрывается здесь.
             noteRunActive(false)
-            // 🔋 В фоне полосе подключения обновляться незачем.
+            // 🔋 В фоне полосе подключения обновляться незачем, как и
+            // спрашивать о второй галочке.
             ConnectionStatus.shared.stop()
+            ReachWatcher.shared.stop()
             // 🔋 Свёрнутому Tor — малый запас цепочек и ни одного открытого
             // потока (как на Android, `AppVisibility`).
             torAppForeground(foreground: false)

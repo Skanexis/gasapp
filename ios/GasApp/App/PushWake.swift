@@ -3,14 +3,18 @@
 import UIKit
 
 /// ⚡ Пуш о новом сообщении будит свёрнутое приложение (`content-available`
-/// в пуше, режим `remote-notification` в Info.plist): пока человек видит
-/// уведомление и тянется к нему, Tor уже строит общую цепочку к серверу.
-/// Нажал — приём очереди идёт по готовой цепочке и с открытым заранее
-/// потоком, без новой встречи с onion-сервисом (секунды через Tor).
+/// в пуше, режим `remote-notification` в Info.plist), и сообщение
+/// приходит, пока человек ещё не нажал на уведомление.
 ///
-/// База ещё открыта (первые секунды фона, до автоблокировки) — сообщения
+/// База открыта (первые секунды фона, до автоблокировки) — сообщения
 /// забираются и расшифровываются сразу, и после нажатия они уже на экране.
-/// Заперта — только цепочка: 🔐 ключей для приёма без PIN нет и не будет.
+/// Заперта — конверты забираются по токену уведомлений, не расшифрованные
+/// (`LockedInbox`): расшифровка — при входе по PIN, без сети. 🔐 Ключей для
+/// чтения без PIN нет и не будет. В обоих случаях собеседник видит вторую
+/// галочку: сообщение на телефоне.
+///
+/// Через Tor попутно строится общая цепочка к серверу — ею же идёт первый
+/// приём после входа, без новой встречи с onion-сервисом.
 ///
 /// 🔐 Пуш строит только общую цепочку подписанных запросов — ею и так ходит
 /// приём этого устройства, сервер знает, чей он. Анонимные изоляции для
@@ -20,8 +24,8 @@ import UIKit
 ///
 /// Нагрузка пуша прежняя и постоянная, без данных: `content-available`
 /// лишь разрешает iOS разбудить приложение. iOS решает сама — и не будит
-/// закрытое смахиванием приложение и в режиме энергосбережения: тогда всё
-/// как прежде, вход строит цепочку сам.
+/// закрытое смахиванием приложение и в режиме энергосбережения: тогда
+/// очередь забирается, когда приложение откроют, ещё на экране PIN.
 @MainActor
 final class PushWake {
     static let shared = PushWake()
@@ -31,6 +35,8 @@ final class PushWake {
     /// Когда пуш в последний раз построил общую цепочку.
     private var warmedAt: Date?
     private var running: Task<Void, Never>?
+    /// Пока шло это пробуждение, пришёл ещё пуш: забрать и его сообщение.
+    private var again = false
     private var waiting: [(UIBackgroundFetchResult) -> Void] = []
 
     /// Столько общая цепочка, построенная пушем, считается живой при входе:
@@ -38,7 +44,7 @@ final class PushWake {
     /// оператора забывают соединение за минуты (`AppModel.staleNetworkAfter`).
     private static let freshFor: TimeInterval = 60
     /// Пробуждению iOS даёт около 30 секунд — с запасом.
-    private static let budget: TimeInterval = 22
+    private static let budget: TimeInterval = 24
     /// Дольше в фоне — прежние цепочки мертвы, общая строится новая.
     private static let staleAfter: TimeInterval = 120
 
@@ -55,11 +61,22 @@ final class PushWake {
             completion(.noData)
             return
         }
+        // Процесс мог запустить сам пуш: сцены нет, и о фоне сказать некому.
+        torAppForeground(foreground: false)
+        NetworkController.shared.setForeground(false)
         waiting.append(completion)
-        guard running == nil else { return }
+        guard running == nil else {
+            again = true
+            return
+        }
+        let deadline = Date().addingTimeInterval(Self.budget)
         running = Task { [weak self] in
-            let result = await self?.warm() ?? .noData
-            self?.finish(result)
+            var got = false
+            repeat {
+                self?.again = false
+                if await self?.receive(until: deadline) == true { got = true }
+            } while self?.again == true && Date() < deadline.addingTimeInterval(-6)
+            self?.finish(got ? .newData : .noData)
         }
     }
 
@@ -70,42 +87,34 @@ final class PushWake {
         done.forEach { $0(result) }
     }
 
-    private func warm() async -> UIBackgroundFetchResult {
+    /// Забирает пришедшее; `true` — что-то пришло.
+    private func receive(until deadline: Date) async -> Bool {
         let started = Date()
         let protected = UIApplication.shared.isProtectedDataAvailable
         let viaTor = (try? await Background.run {
             NetworkController.shared.wakeForPush(protectedData: protected)
         }) ?? false
-        guard viaTor else { return .noData }
-
-        // Цепочки, построенные до фона, мертвы, если фон был долгим (или
-        // прошлое пробуждение было давно).
-        let alive = max(awaySince ?? started, warmedAt ?? .distantPast)
-        let stale = started.timeIntervalSince(alive) > Self.staleAfter
         let unlocked = (try? CoreStore.shared.current()) != nil
 
-        if unlocked {
-            // База открыта: приём — как при входе, и цепочки — как при входе.
-            if stale { torNetworkChanged() }
-            torPushWake(stale: false)
-            let before = Inbox.shared.revision
-            await NetworkController.shared.awaitRoute(upTo: Self.budget - 6)
-            await Inbox.shared.receiveOnce()
-            warmedAt = Date()
-            return Inbox.shared.revision != before ? .newData : .noData
+        if viaTor {
+            // Цепочки, построенные до фона, мертвы, если фон был долгим (или
+            // прошлое пробуждение было давно).
+            let alive = max(awaySince ?? started, warmedAt ?? .distantPast)
+            let stale = started.timeIntervalSince(alive) > Self.staleAfter
+            // База открыта — и цепочки как при входе; заперта — только общая.
+            if stale, unlocked { torNetworkChanged() }
+            torPushWake(stale: stale && !unlocked)
+        } else if started.timeIntervalSince(awaySince ?? started) > 20 {
+            // Напрямую: соединение, открытое до фона, уже мертво.
+            PlatformTransport.resetConnections()
         }
+        defer { if viaTor { warmedAt = Date() } }
 
-        torPushWake(stale: stale)
-        warmedAt = Date()
-        // Дать цепочке построиться: пробуждение кончится — iOS усыпит
-        // приложение, и постройка встанет. Нажали раньше — дальше вход.
-        let deadline = started.addingTimeInterval(Self.budget)
-        while Date() < deadline,
-              UIApplication.shared.applicationState == .background,
-              !Task.isCancelled {
-            try? await Task.sleep(nanoseconds: 500_000_000)
-        }
-        warmedAt = Date()
-        return .noData
+        let left = max(4, deadline.timeIntervalSinceNow - 4)
+        guard unlocked else { return await LockedInbox.shared.fetch(upTo: left) > 0 }
+        let before = Inbox.shared.revision
+        await NetworkController.shared.awaitRoute(upTo: left)
+        await Inbox.shared.receiveOnce()
+        return Inbox.shared.revision != before
     }
 }

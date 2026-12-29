@@ -279,15 +279,21 @@ final class Inbox {
     }
 
     /// Ждать текущий интервал — или раньше, если позвали `hurry()`.
+    ///
+    /// 🔋 Будильник снимается вместе с паузой. Прежде разбуженная раньше
+    /// срока пауза оставляла его тикать, и он обрывал какую-нибудь из
+    /// следующих: каждый зов `hurry()` стоил потом ещё одного запроса.
     private func pause() async {
         let seconds = interval
+        let alarm = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            self?.fire()
+        }
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             wake = continuation
-            Task { [weak self] in
-                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-                self?.fire()
-            }
         }
+        alarm.cancel()
     }
 
     private func fire() {
@@ -397,6 +403,8 @@ final class Inbox {
             Outbox.shared.kick()
             // Сеть есть — дошёл ли токен уведомлений до сервера.
             Push.shared.retryPending()
+            // И токен, по которому запертое приложение заберёт следующее.
+            LockedInbox.shared.register()
             // Новое уже сохранено и сейчас покажется; подтверждение сервера и
             // две галочки собеседнику — следом, в фоне (`afterReceiving`).
             afterReceiving(messenger: messenger, device: device)
@@ -532,6 +540,13 @@ final class Inbox {
         }
         // Не уместилось в пачку — остальное запросом, сразу.
         if pushed.more { hurry() }
+    }
+
+    /// Разобрана копилка запертого приложения (`LockedInbox`): новое уже в
+    /// базе — показать. Подтверждения и квитанции — с первым приёмом.
+    func spoolOpened() {
+        revision += 1
+        Task { await PhotoStore.shared.reloadChats() }
     }
 
     /// Очередь отправки что-то доставила или пометила «не отправлено»:

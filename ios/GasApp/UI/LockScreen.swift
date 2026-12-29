@@ -208,6 +208,10 @@ struct LockScreen: View {
     /// закрыли на шаге кода) — назад к коду из письма; пустая база без
     /// регистрации стирается.
     private func finishUnlock(_ messenger: Messenger) async {
+        // ⚡ Забранное, пока приложение было заперто, — в базу до показа
+        // списка: он открывается сразу с новым. Обычно — миллисекунды;
+        // дольше трети секунды вход не держится.
+        await LockedInbox.shared.openBeforeShowing(messenger, upTo: 0.35)
         let state = try? await Background.run { () -> (String?, FfiPendingRegistration?) in
             (try messenger.ownUsername(), try messenger.pendingRegistration())
         }
