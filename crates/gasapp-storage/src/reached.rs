@@ -44,12 +44,16 @@ impl Storage {
         }
         let connection = self.connection.lock().map_err(|_| GasAppError::Storage)?;
         let transaction = crate::scope::Scope::begin(&connection).map_err(storage_error)?;
+        // ⚡ `NOT EXISTS` по ключу, а не `NOT IN` по списку: список неушедших
+        // собирался перебором всех сообщений базы — на каждую отправку.
         transaction
             .execute(
                 "DELETE FROM sent_envelopes
                   WHERE sent_at < ?1
-                     OR (sent_at < ?2 AND message_id NOT IN (
-                            SELECT message_id FROM messages WHERE status IN (?3, ?4)
+                     OR (sent_at < ?2 AND NOT EXISTS (
+                            SELECT 1 FROM messages AS m
+                             WHERE m.message_id = sent_envelopes.message_id
+                               AND m.status IN (?3, ?4)
                         ))",
                 params![
                     now.as_millis().saturating_sub(KEEP_MILLIS),

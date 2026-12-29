@@ -112,32 +112,37 @@ impl Storage {
         Ok(true)
     }
 
-    /// Все непустые фото профиля — для списка чатов одним запросом.
+    /// Версии непустых фото профиля — без самих картинок: по ним видно,
+    /// какое сменилось.
+    ///
+    /// ⚡ По индексу `profile_photos_versions`: версия лежит в строке после
+    /// картинки, и без него ради одного числа читались бы все её страницы.
     ///
     /// # Errors
     ///
     /// [`GasAppError::Storage`] — чтение не удалось.
-    pub fn profile_photos(&self) -> Result<Vec<(ChatId, Vec<u8>)>> {
+    pub fn profile_photo_versions(&self) -> Result<Vec<(ChatId, i64)>> {
         let connection = self.connection.lock().map_err(|_| GasAppError::Storage)?;
         let mut statement = connection
-            .prepare_cached("SELECT chat_id, image FROM profile_photos WHERE length(image) > 0")
+            .prepare_cached("SELECT chat_id, version FROM profile_photos WHERE length(image) > 0")
             .map_err(storage_error)?;
         let rows = statement
             .query_map([], |row| {
-                Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?))
+                Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?))
             })
             .map_err(storage_error)?;
-        let mut photos = Vec::new();
+        let mut versions = Vec::new();
         for row in rows {
-            let (chat, image) = row.map_err(storage_error)?;
-            photos.push((ChatId::from_uuid(uuid_from_slice(&chat)?), image));
+            let (chat, version) = row.map_err(storage_error)?;
+            versions.push((ChatId::from_uuid(uuid_from_slice(&chat)?), version));
         }
-        Ok(photos)
+        Ok(versions)
     }
 
     /// Свои сообщения чата до названного включительно — «доставлено»
     /// (квитанция доставки). Только «отправлено» → «доставлено»:
-    /// прочитанное назад не откатывается.
+    /// прочитанное назад не откатывается. `IN (1, 2)` рядом с `= 1` — ради
+    /// индекса `messages_unconfirmed` (`Storage::create_indexes`).
     ///
     /// # Errors
     ///
@@ -153,7 +158,7 @@ impl Storage {
         connection
             .execute(
                 "UPDATE messages SET status = ?, updated_at = ?
-                  WHERE chat_id = ? AND sender_id = ? AND status = ?
+                  WHERE chat_id = ? AND sender_id = ? AND status IN (1, 2) AND status = 1
                     AND timestamp <= (
                         SELECT timestamp FROM messages
                          WHERE message_id = ? AND chat_id = ? AND sender_id = ?
@@ -163,7 +168,6 @@ impl Storage {
                     now.as_millis(),
                     chat_id.as_bytes(),
                     own.as_bytes(),
-                    i64::from(MessageStatus::Sent.as_u8()),
                     until.as_bytes(),
                     chat_id.as_bytes(),
                     own.as_bytes(),
@@ -194,11 +198,11 @@ mod tests {
             storage.profile_photo(&chat).unwrap(),
             Some((vec![1, 2], 10))
         );
-        assert_eq!(storage.profile_photos().unwrap().len(), 1);
+        assert_eq!(storage.profile_photo_versions().unwrap(), vec![(chat, 10)]);
 
         // Снятое — пустое, в список не попадает и старым не возвращается.
         assert!(storage.set_profile_photo(&chat, None, 20).unwrap());
-        assert!(storage.profile_photos().unwrap().is_empty());
+        assert!(storage.profile_photo_versions().unwrap().is_empty());
         assert!(!storage.set_profile_photo(&chat, Some(&[1, 2]), 10).unwrap());
     }
 

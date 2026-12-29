@@ -3989,7 +3989,7 @@ fn a_delivery_receipt_marks_messages_delivered() {
 fn chat_page_and_previews_match_the_conversation() {
     let server = FakeServer::new();
     let dir = tempfile::tempdir().expect("каталог");
-    let (alice, bob, _alice_device, bob_device) = alice_and_bob(&server, &dir);
+    let (alice, bob, alice_device, bob_device) = alice_and_bob(&server, &dir);
 
     let first_at = now();
     let later = Timestamp::from_millis(first_at.as_millis() + 1_000);
@@ -4015,6 +4015,30 @@ fn chat_page_and_previews_match_the_conversation() {
     let preview = previews[0].last.as_ref().expect("последнее сообщение");
     assert_eq!(preview.text, "второе");
     assert!(!preview.outgoing);
+    assert_eq!(previews[0].attachment, None);
+
+    // Фото без подписи — «Фото», а не пустая строка.
+    alice
+        .send_attachment(
+            "bob",
+            &alice_device,
+            &AttachmentFile {
+                kind: AttachmentKind::Image,
+                bytes: photo_with_location(),
+                name: None,
+                description: None,
+                duration_millis: None,
+                waveform: None,
+                preview: None,
+            },
+            "",
+            Timestamp::from_millis(later.as_millis() + 1_000),
+            &mut OsRng,
+        )
+        .expect("фото");
+    bob.receive_messages(&bob_device, later).expect("приём");
+    let previews = bob.chat_previews().expect("список");
+    assert_eq!(previews[0].attachment, Some(AttachmentKind::Image));
 }
 
 /// Ответ с цитатой и реакции: у обоих одно и то же — на какое сообщение
@@ -4163,7 +4187,7 @@ fn post_send_photo_reuses_the_messages_discovery() {
     let chat = bob.chats().expect("чаты")[0];
     bob.accept_chat(&chat, later(4), &mut OsRng)
         .expect("принято");
-    assert_eq!(bob.profile_photos().expect("фото").len(), 1, "фото дошло");
+    assert_eq!(photos_of(&bob).len(), 1, "фото дошло");
 }
 
 /// Фото профиля уходит собеседнику перед сообщением и показывается у
@@ -4190,14 +4214,13 @@ fn a_profile_photo_reaches_the_people_you_write_to() {
         .expect("отправка");
     bob.receive_messages(&bob_device, now()).expect("приём");
 
-    // 🔐 Из непринятого запроса фото не показывается.
-    assert!(bob.profile_photos().expect("фото").is_empty());
+    // 🔐 Из непринятого запроса фото не показывается — ни в списке, ни если
+    // спросить этот чат прямо.
+    assert!(photos_of(&bob).is_empty());
     let chat = bob.chats().expect("чаты")[0];
+    assert_eq!(bob.profile_photo(&chat).expect("фото"), None);
     bob.accept_chat(&chat, now(), &mut OsRng).expect("принято");
-    assert_eq!(
-        bob.profile_photos().expect("фото"),
-        vec![(chat, first.clone())]
-    );
+    assert_eq!(photos_of(&bob), vec![(chat, first.clone())]);
 
     // Уже ушло — повторно не нужно.
     assert!(alice.profile_photo_targets().expect("кому").is_empty());
@@ -4216,7 +4239,7 @@ fn a_profile_photo_reaches_the_people_you_write_to() {
     assert!(alice.profile_photo_targets().expect("кому").is_empty());
     bob.receive_messages(&bob_device, later(6)).expect("приём");
     assert_eq!(
-        bob.profile_photos().expect("фото"),
+        photos_of(&bob),
         vec![(
             chat,
             alice.own_profile_photo().expect("своё").expect("есть")
@@ -4229,7 +4252,20 @@ fn a_profile_photo_reaches_the_people_you_write_to() {
         .share_profile_photo_with("bob", later(10), &mut OsRng)
         .expect("отправлено");
     bob.receive_messages(&bob_device, later(11)).expect("приём");
-    assert!(bob.profile_photos().expect("фото").is_empty());
+    assert!(photos_of(&bob).is_empty());
+}
+
+/// Фото собеседников, как их берёт экран: сперва версии, потом сами фото.
+fn photos_of(client: &Client<FakeServer>) -> Vec<(gasapp_types::ChatId, Vec<u8>)> {
+    client
+        .profile_photo_versions()
+        .expect("версии")
+        .into_iter()
+        .map(|(chat, _)| {
+            let photo = client.profile_photo(&chat).expect("фото").expect("есть");
+            (chat, photo)
+        })
+        .collect()
 }
 
 /// Тексты сообщений единственного чата клиента.

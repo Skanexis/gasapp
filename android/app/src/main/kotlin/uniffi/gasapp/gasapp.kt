@@ -662,6 +662,9 @@ internal interface UniffiCallbackInterfaceConnectionListenerMethod0 : com.sun.jn
 internal interface UniffiCallbackInterfaceHttpTransportMethod0 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`method`: RustBuffer.ByValue,`path`: RustBuffer.ByValue,`body`: RustBuffer.ByValue,`binaryBody`: RustBuffer.ByValue,`headers`: RustBuffer.ByValue,`anonymous`: Byte,`group`: Int,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
 }
+internal interface UniffiCallbackInterfaceOutboxListenerMethod0 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
 @Structure.FieldOrder("changed", "uniffiFree")
 internal open class UniffiVTableCallbackInterfaceConnectionListener(
     @JvmField internal var `changed`: UniffiCallbackInterfaceConnectionListenerMethod0? = null,
@@ -694,6 +697,31 @@ internal open class UniffiVTableCallbackInterfaceHttpTransport(
     }
 
 }
+@Structure.FieldOrder("delivered", "uniffiFree")
+internal open class UniffiVTableCallbackInterfaceOutboxListener(
+    @JvmField internal var `delivered`: UniffiCallbackInterfaceOutboxListenerMethod0? = null,
+    @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+) : Structure() {
+    class UniffiByValue(
+        `delivered`: UniffiCallbackInterfaceOutboxListenerMethod0? = null,
+        `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+    ): UniffiVTableCallbackInterfaceOutboxListener(`delivered`,`uniffiFree`,), Structure.ByValue
+
+   internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceOutboxListener) {
+        `delivered` = other.`delivered`
+        `uniffiFree` = other.`uniffiFree`
+    }
+
+}
+
+
+
+
+
+
+
+
+
 
 
 
@@ -1500,7 +1528,9 @@ fun uniffi_gasapp_checksum_method_messenger_chat_disappearing_timer(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_chat_page(
 ): Short
-fun uniffi_gasapp_checksum_method_messenger_chat_photos(
+fun uniffi_gasapp_checksum_method_messenger_chat_photo(
+): Short
+fun uniffi_gasapp_checksum_method_messenger_chat_photo_versions(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_chat_prefs(
 ): Short
@@ -1573,6 +1603,8 @@ fun uniffi_gasapp_checksum_method_messenger_finish_device_link(
 fun uniffi_gasapp_checksum_method_messenger_flush_acknowledgements(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_flush_outbox(
+): Short
+fun uniffi_gasapp_checksum_method_messenger_flush_outbox_reporting(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_follow_default_disappearing_timer(
 ): Short
@@ -1820,6 +1852,8 @@ fun uniffi_gasapp_checksum_method_messenger_vault_files(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_web_app_launch(
 ): Short
+fun uniffi_gasapp_checksum_method_outboxlistener_delivered(
+): Short
 fun uniffi_gasapp_checksum_constructor_messenger_open(
 ): Short
 fun uniffi_gasapp_checksum_method_connectionlistener_changed(
@@ -1863,6 +1897,7 @@ internal interface UniffiLib : Library {
             // No need to check the contract version and checksums, since 
             // we already did that with `IntegrityCheckingUniffiLib` above.
             uniffiCallbackInterfaceHttpTransport.register(lib)
+            uniffiCallbackInterfaceOutboxListener.register(lib)
             uniffiCallbackInterfaceConnectionListener.register(lib)
             // Loading of library with integrity check done.
             lib
@@ -1961,7 +1996,9 @@ fun uniffi_gasapp_fn_method_messenger_chat_disappearing_timer(`ptr`: Pointer,`ch
 ): RustBuffer.ByValue
 fun uniffi_gasapp_fn_method_messenger_chat_page(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,`limit`: Int,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
-fun uniffi_gasapp_fn_method_messenger_chat_photos(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+fun uniffi_gasapp_fn_method_messenger_chat_photo(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_gasapp_fn_method_messenger_chat_photo_versions(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_gasapp_fn_method_messenger_chat_prefs(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
@@ -2034,6 +2071,8 @@ fun uniffi_gasapp_fn_method_messenger_finish_device_link(`ptr`: Pointer,`nowMill
 fun uniffi_gasapp_fn_method_messenger_flush_acknowledgements(`ptr`: Pointer,`deviceId`: RustBuffer.ByValue,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_gasapp_fn_method_messenger_flush_outbox(`ptr`: Pointer,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_gasapp_fn_method_messenger_flush_outbox_reporting(`ptr`: Pointer,`nowMillis`: Long,`listener`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_gasapp_fn_method_messenger_follow_default_disappearing_timer(`ptr`: Pointer,`peerUsername`: RustBuffer.ByValue,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
@@ -2281,6 +2320,14 @@ fun uniffi_gasapp_fn_method_messenger_vault_files(`ptr`: Pointer,`limit`: Int,`n
 ): RustBuffer.ByValue
 fun uniffi_gasapp_fn_method_messenger_web_app_launch(`ptr`: Pointer,`messageIdText`: RustBuffer.ByValue,`row`: Int,`column`: Int,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_gasapp_fn_clone_outboxlistener(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Pointer
+fun uniffi_gasapp_fn_free_outboxlistener(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_gasapp_fn_init_callback_vtable_outboxlistener(`vtable`: UniffiVTableCallbackInterfaceOutboxListener,
+): Unit
+fun uniffi_gasapp_fn_method_outboxlistener_delivered(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
 fun uniffi_gasapp_fn_init_callback_vtable_connectionlistener(`vtable`: UniffiVTableCallbackInterfaceConnectionListener,
 ): Unit
 fun uniffi_gasapp_fn_func_attachment_preview_limit(uniffi_out_err: UniffiRustCallStatus, 
@@ -2840,7 +2887,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_gasapp_checksum_method_messenger_chat_page() != 22197.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_gasapp_checksum_method_messenger_chat_photos() != 5245.toShort()) {
+    if (lib.uniffi_gasapp_checksum_method_messenger_chat_photo() != 63280.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_gasapp_checksum_method_messenger_chat_photo_versions() != 21869.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_method_messenger_chat_prefs() != 7076.toShort()) {
@@ -2949,6 +2999,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_method_messenger_flush_outbox() != 52955.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_gasapp_checksum_method_messenger_flush_outbox_reporting() != 39636.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_method_messenger_follow_default_disappearing_timer() != 25832.toShort()) {
@@ -3318,6 +3371,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_method_messenger_web_app_launch() != 20461.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_gasapp_checksum_method_outboxlistener_delivered() != 48979.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_constructor_messenger_open() != 14448.toShort()) {
@@ -4560,13 +4616,28 @@ public interface MessengerInterface {
     fun `chatPage`(`chatId`: kotlin.String, `limit`: kotlin.UInt): List<FfiChatItem>
     
     /**
-     * Фото собеседников по чатам. Без сети.
+     * Фото одного собеседника; `None` — его нет. Без сети.
+     *
+     * # Errors
+     *
+     * [`FfiError::InvalidArgument`] — идентификатор чата не разобран;
+     * [`FfiError::Core`] — чтение не удалось.
+     */
+    fun `chatPhoto`(`chatId`: kotlin.String): kotlin.ByteArray?
+    
+    /**
+     * Версии фото собеседников по чатам, без самих фото. Без сети.
+     *
+     * ⚡ Экран спрашивает их на каждое новое сообщение и берёт
+     * ([`Self::chat_photo`]) только сменившееся. Прежде читались все фото
+     * подряд — мегабайты расшифровки, чтобы узнать, что ничего не
+     * изменилось, — под тем же замком, что и показ самого сообщения.
      *
      * # Errors
      *
      * [`FfiError::Core`] — чтение не удалось.
      */
-    fun `chatPhotos`(): List<FfiChatPhoto>
+    fun `chatPhotoVersions`(): List<FfiChatPhotoVersion>
     
     /**
      * Закреплённые и «без звука» чаты. Без сети.
@@ -5021,6 +5092,19 @@ public interface MessengerInterface {
      * [`FfiError::Core`] — очередь не прочиталась.
      */
     fun `flushOutbox`(`nowMillis`: kotlin.Long): FfiOutboxReport
+    
+    /**
+     * То же, но о каждой переписке, где что-то ушло, слушатель узнаёт
+     * сразу ([`OutboxListener::delivered`]), а не когда закончат все.
+     *
+     * ⚡ Пишут в несколько чатов подряд — переписки доставляются
+     * одновременно, и галочка в быстрой ждала самой медленной цепочки Tor.
+     *
+     * # Errors
+     *
+     * Как у [`Self::flush_outbox`].
+     */
+    fun `flushOutboxReporting`(`nowMillis`: kotlin.Long, `listener`: OutboxListener): FfiOutboxReport
     
     /**
      * Чат снова следует общему таймеру. Сетевой вызов: собеседник узнаёт
@@ -7396,17 +7480,43 @@ open class Messenger: Disposable, AutoCloseable, MessengerInterface
 
     
     /**
-     * Фото собеседников по чатам. Без сети.
+     * Фото одного собеседника; `None` — его нет. Без сети.
+     *
+     * # Errors
+     *
+     * [`FfiError::InvalidArgument`] — идентификатор чата не разобран;
+     * [`FfiError::Core`] — чтение не удалось.
+     */
+    @Throws(FfiException::class)override fun `chatPhoto`(`chatId`: kotlin.String): kotlin.ByteArray? {
+            return FfiConverterOptionalByteArray.lift(
+    callWithPointer {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_method_messenger_chat_photo(
+        it, FfiConverterString.lower(`chatId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Версии фото собеседников по чатам, без самих фото. Без сети.
+     *
+     * ⚡ Экран спрашивает их на каждое новое сообщение и берёт
+     * ([`Self::chat_photo`]) только сменившееся. Прежде читались все фото
+     * подряд — мегабайты расшифровки, чтобы узнать, что ничего не
+     * изменилось, — под тем же замком, что и показ самого сообщения.
      *
      * # Errors
      *
      * [`FfiError::Core`] — чтение не удалось.
      */
-    @Throws(FfiException::class)override fun `chatPhotos`(): List<FfiChatPhoto> {
-            return FfiConverterSequenceTypeFfiChatPhoto.lift(
+    @Throws(FfiException::class)override fun `chatPhotoVersions`(): List<FfiChatPhotoVersion> {
+            return FfiConverterSequenceTypeFfiChatPhotoVersion.lift(
     callWithPointer {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_gasapp_fn_method_messenger_chat_photos(
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_method_messenger_chat_photo_versions(
         it, _status)
 }
     }
@@ -8249,6 +8359,30 @@ open class Messenger: Disposable, AutoCloseable, MessengerInterface
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.INSTANCE.uniffi_gasapp_fn_method_messenger_flush_outbox(
         it, FfiConverterLong.lower(`nowMillis`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * То же, но о каждой переписке, где что-то ушло, слушатель узнаёт
+     * сразу ([`OutboxListener::delivered`]), а не когда закончат все.
+     *
+     * ⚡ Пишут в несколько чатов подряд — переписки доставляются
+     * одновременно, и галочка в быстрой ждала самой медленной цепочки Tor.
+     *
+     * # Errors
+     *
+     * Как у [`Self::flush_outbox`].
+     */
+    @Throws(FfiException::class)override fun `flushOutboxReporting`(`nowMillis`: kotlin.Long, `listener`: OutboxListener): FfiOutboxReport {
+            return FfiConverterTypeFfiOutboxReport.lift(
+    callWithPointer {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_method_messenger_flush_outbox_reporting(
+        it, FfiConverterLong.lower(`nowMillis`),FfiConverterTypeOutboxListener.lower(`listener`),_status)
 }
     }
     )
@@ -11105,6 +11239,291 @@ public object FfiConverterTypeMessenger: FfiConverter<Messenger, Pointer> {
 }
 
 
+// This template implements a class for working with a Rust struct via a Pointer/Arc<T>
+// to the live Rust struct on the other side of the FFI.
+//
+// Each instance implements core operations for working with the Rust `Arc<T>` and the
+// Kotlin Pointer to work with the live Rust struct on the other side of the FFI.
+//
+// There's some subtlety here, because we have to be careful not to operate on a Rust
+// struct after it has been dropped, and because we must expose a public API for freeing
+// theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
+//
+//   * Each instance holds an opaque pointer to the underlying Rust struct.
+//     Method calls need to read this pointer from the object's state and pass it in to
+//     the Rust FFI.
+//
+//   * When an instance is no longer needed, its pointer should be passed to a
+//     special destructor function provided by the Rust FFI, which will drop the
+//     underlying Rust struct.
+//
+//   * Given an instance, calling code is expected to call the special
+//     `destroy` method in order to free it after use, either by calling it explicitly
+//     or by using a higher-level helper like the `use` method. Failing to do so risks
+//     leaking the underlying Rust struct.
+//
+//   * We can't assume that calling code will do the right thing, and must be prepared
+//     to handle Kotlin method calls executing concurrently with or even after a call to
+//     `destroy`, and to handle multiple (possibly concurrent!) calls to `destroy`.
+//
+//   * We must never allow Rust code to operate on the underlying Rust struct after
+//     the destructor has been called, and must never call the destructor more than once.
+//     Doing so may trigger memory unsafety.
+//
+//   * To mitigate many of the risks of leaking memory and use-after-free unsafety, a `Cleaner`
+//     is implemented to call the destructor when the Kotlin object becomes unreachable.
+//     This is done in a background thread. This is not a panacea, and client code should be aware that
+//      1. the thread may starve if some there are objects that have poorly performing
+//     `drop` methods or do significant work in their `drop` methods.
+//      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
+//         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
+//
+// If we try to implement this with mutual exclusion on access to the pointer, there is the
+// possibility of a race between a method call and a concurrent call to `destroy`:
+//
+//    * Thread A starts a method call, reads the value of the pointer, but is interrupted
+//      before it can pass the pointer over the FFI to Rust.
+//    * Thread B calls `destroy` and frees the underlying Rust struct.
+//    * Thread A resumes, passing the already-read pointer value to Rust and triggering
+//      a use-after-free.
+//
+// One possible solution would be to use a `ReadWriteLock`, with each method call taking
+// a read lock (and thus allowed to run concurrently) and the special `destroy` method
+// taking a write lock (and thus blocking on live method calls). However, we aim not to
+// generate methods with any hidden blocking semantics, and a `destroy` method that might
+// block if called incorrectly seems to meet that bar.
+//
+// So, we achieve our goals by giving each instance an associated `AtomicLong` counter to track
+// the number of in-flight method calls, and an `AtomicBoolean` flag to indicate whether `destroy`
+// has been called. These are updated according to the following rules:
+//
+//    * The initial value of the counter is 1, indicating a live object with no in-flight calls.
+//      The initial value for the flag is false.
+//
+//    * At the start of each method call, we atomically check the counter.
+//      If it is 0 then the underlying Rust struct has already been destroyed and the call is aborted.
+//      If it is nonzero them we atomically increment it by 1 and proceed with the method call.
+//
+//    * At the end of each method call, we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+//    * When `destroy` is called, we atomically flip the flag from false to true.
+//      If the flag was already true we silently fail.
+//      Otherwise we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+// Astute readers may observe that this all sounds very similar to the way that Rust's `Arc<T>` works,
+// and indeed it is, with the addition of a flag to guard against multiple calls to `destroy`.
+//
+// The overall effect is that the underlying Rust struct is destroyed only when `destroy` has been
+// called *and* all in-flight method calls have completed, avoiding violating any of the expectations
+// of the underlying Rust code.
+//
+// This makes a cleaner a better alternative to _not_ calling `destroy()` as
+// and when the object is finished with, but the abstraction is not perfect: if the Rust object's `drop`
+// method is slow, and/or there are many objects to cleanup, and it's on a low end Android device, then the cleaner
+// thread may be starved, and the app will leak memory.
+//
+// In this case, `destroy`ing manually may be a better solution.
+//
+// The cleaner can live side by side with the manual calling of `destroy`. In the order of responsiveness, uniffi objects
+// with Rust peers are reclaimed:
+//
+// 1. By calling the `destroy` method of the object, which calls `rustObject.free()`. If that doesn't happen:
+// 2. When the object becomes unreachable, AND the Cleaner thread gets to call `rustObject.free()`. If the thread is starved then:
+// 3. The memory is reclaimed when the process terminates.
+//
+// [1] https://stackoverflow.com/questions/24376768/can-java-finalize-an-object-when-it-is-still-in-scope/24380219
+//
+
+
+/**
+ * Кому сказать, что часть очереди уже ушла
+ * ([`Messenger::flush_outbox_reporting`]).
+ */
+public interface OutboxListener {
+    
+    /**
+     * В одной из переписок что-то ушло или отказано, другие ещё в пути:
+     * экрану пора перечитать. Зовётся не из главного потока.
+     */
+    fun `delivered`()
+    
+    companion object
+}
+
+/**
+ * Кому сказать, что часть очереди уже ушла
+ * ([`Messenger::flush_outbox_reporting`]).
+ */
+open class OutboxListenerImpl: Disposable, AutoCloseable, OutboxListener
+{
+
+    constructor(pointer: Pointer) {
+        this.pointer = pointer
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+    }
+
+    /**
+     * This constructor can be used to instantiate a fake object. Only used for tests. Any
+     * attempt to actually use an object constructed this way will fail as there is no
+     * connected Rust object.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    constructor(noPointer: NoPointer) {
+        this.pointer = null
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+    }
+
+    protected val pointer: Pointer?
+    protected val cleanable: UniffiCleaner.Cleanable
+
+    private val wasDestroyed = AtomicBoolean(false)
+    private val callCounter = AtomicLong(1)
+
+    override fun destroy() {
+        // Only allow a single call to this method.
+        // TODO: maybe we should log a warning if called more than once?
+        if (this.wasDestroyed.compareAndSet(false, true)) {
+            // This decrement always matches the initial count of 1 given at creation time.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable.clean()
+            }
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        this.destroy()
+    }
+
+    internal inline fun <R> callWithPointer(block: (ptr: Pointer) -> R): R {
+        // Check and increment the call counter, to keep the object alive.
+        // This needs a compare-and-set retry loop in case of concurrent updates.
+        do {
+            val c = this.callCounter.get()
+            if (c == 0L) {
+                throw IllegalStateException("${this.javaClass.simpleName} object has already been destroyed")
+            }
+            if (c == Long.MAX_VALUE) {
+                throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
+            }
+        } while (! this.callCounter.compareAndSet(c, c + 1L))
+        // Now we can safely do the method call without the pointer being freed concurrently.
+        try {
+            return block(this.uniffiClonePointer())
+        } finally {
+            // This decrement always matches the increment we performed above.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable.clean()
+            }
+        }
+    }
+
+    // Use a static inner class instead of a closure so as not to accidentally
+    // capture `this` as part of the cleanable's action.
+    private class UniffiCleanAction(private val pointer: Pointer?) : Runnable {
+        override fun run() {
+            pointer?.let { ptr ->
+                uniffiRustCall { status ->
+                    UniffiLib.INSTANCE.uniffi_gasapp_fn_free_outboxlistener(ptr, status)
+                }
+            }
+        }
+    }
+
+    fun uniffiClonePointer(): Pointer {
+        return uniffiRustCall() { status ->
+            UniffiLib.INSTANCE.uniffi_gasapp_fn_clone_outboxlistener(pointer!!, status)
+        }
+    }
+
+    
+    /**
+     * В одной из переписок что-то ушло или отказано, другие ещё в пути:
+     * экрану пора перечитать. Зовётся не из главного потока.
+     */override fun `delivered`()
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_method_outboxlistener_delivered(
+        it, _status)
+}
+    }
+    
+    
+
+    
+
+    
+    
+    companion object
+    
+}
+
+
+// Put the implementation in an object so we don't pollute the top-level namespace
+internal object uniffiCallbackInterfaceOutboxListener {
+    internal object `delivered`: UniffiCallbackInterfaceOutboxListenerMethod0 {
+        override fun callback(`uniffiHandle`: Long,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeOutboxListener.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`delivered`(
+                )
+            }
+            val writeReturn = { _: Unit -> Unit }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+
+    internal object uniffiFree: UniffiCallbackInterfaceFree {
+        override fun callback(handle: Long) {
+            FfiConverterTypeOutboxListener.handleMap.remove(handle)
+        }
+    }
+
+    internal var vtable = UniffiVTableCallbackInterfaceOutboxListener.UniffiByValue(
+        `delivered`,
+        uniffiFree,
+    )
+
+    // Registers the foreign callback with the Rust side.
+    // This method is generated for each callback interface.
+    internal fun register(lib: UniffiLib) {
+        lib.uniffi_gasapp_fn_init_callback_vtable_outboxlistener(vtable)
+    }
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeOutboxListener: FfiConverter<OutboxListener, Pointer> {
+    internal val handleMap = UniffiHandleMap<OutboxListener>()
+
+    override fun lower(value: OutboxListener): Pointer {
+        return Pointer(handleMap.insert(value))
+    }
+
+    override fun lift(value: Pointer): OutboxListener {
+        return OutboxListenerImpl(value)
+    }
+
+    override fun read(buf: ByteBuffer): OutboxListener {
+        // The Rust code always writes pointers as 8 bytes, and will
+        // fail to compile if they don't fit.
+        return lift(Pointer(buf.getLong()))
+    }
+
+    override fun allocationSize(value: OutboxListener) = 8UL
+
+    override fun write(value: OutboxListener, buf: ByteBuffer) {
+        // The Rust code always expects pointers written as 8 bytes,
+        // and will fail to compile if they don't fit.
+        buf.putLong(Pointer.nativeValue(lower(value)))
+    }
+}
+
+
 
 /**
  * Сведения о зарегистрированном аккаунте.
@@ -12298,17 +12717,17 @@ public object FfiConverterTypeFfiChatItem: FfiConverterRustBuffer<FfiChatItem> {
 
 
 /**
- * Фото собеседника в чате.
+ * Какое фото у собеседника сейчас ([`Messenger::chat_photo_versions`]).
  */
-data class FfiChatPhoto (
+data class FfiChatPhotoVersion (
     /**
      * Чат, UUID.
      */
     var `chatId`: kotlin.String, 
     /**
-     * JPEG.
+     * Меняется с каждым новым фото.
      */
-    var `image`: kotlin.ByteArray
+    var `version`: kotlin.Long
 ) {
     
     companion object
@@ -12317,22 +12736,22 @@ data class FfiChatPhoto (
 /**
  * @suppress
  */
-public object FfiConverterTypeFfiChatPhoto: FfiConverterRustBuffer<FfiChatPhoto> {
-    override fun read(buf: ByteBuffer): FfiChatPhoto {
-        return FfiChatPhoto(
+public object FfiConverterTypeFfiChatPhotoVersion: FfiConverterRustBuffer<FfiChatPhotoVersion> {
+    override fun read(buf: ByteBuffer): FfiChatPhotoVersion {
+        return FfiChatPhotoVersion(
             FfiConverterString.read(buf),
-            FfiConverterByteArray.read(buf),
+            FfiConverterLong.read(buf),
         )
     }
 
-    override fun allocationSize(value: FfiChatPhoto) = (
+    override fun allocationSize(value: FfiChatPhotoVersion) = (
             FfiConverterString.allocationSize(value.`chatId`) +
-            FfiConverterByteArray.allocationSize(value.`image`)
+            FfiConverterLong.allocationSize(value.`version`)
     )
 
-    override fun write(value: FfiChatPhoto, buf: ByteBuffer) {
+    override fun write(value: FfiChatPhotoVersion, buf: ByteBuffer) {
             FfiConverterString.write(value.`chatId`, buf)
-            FfiConverterByteArray.write(value.`image`, buf)
+            FfiConverterLong.write(value.`version`, buf)
     }
 }
 
@@ -12399,6 +12818,10 @@ data class FfiChatPreview (
      */
     var `last`: FfiMessage?, 
     /**
+     * Что приложено к последнему сообщению без текста.
+     */
+    var `attachment`: FfiAttachmentKind?, 
+    /**
      * Состояние запроса на переписку.
      */
     var `request`: FfiChatRequest
@@ -12415,6 +12838,7 @@ public object FfiConverterTypeFfiChatPreview: FfiConverterRustBuffer<FfiChatPrev
         return FfiChatPreview(
             FfiConverterString.read(buf),
             FfiConverterOptionalTypeFfiMessage.read(buf),
+            FfiConverterOptionalTypeFfiAttachmentKind.read(buf),
             FfiConverterTypeFfiChatRequest.read(buf),
         )
     }
@@ -12422,12 +12846,14 @@ public object FfiConverterTypeFfiChatPreview: FfiConverterRustBuffer<FfiChatPrev
     override fun allocationSize(value: FfiChatPreview) = (
             FfiConverterString.allocationSize(value.`chatId`) +
             FfiConverterOptionalTypeFfiMessage.allocationSize(value.`last`) +
+            FfiConverterOptionalTypeFfiAttachmentKind.allocationSize(value.`attachment`) +
             FfiConverterTypeFfiChatRequest.allocationSize(value.`request`)
     )
 
     override fun write(value: FfiChatPreview, buf: ByteBuffer) {
             FfiConverterString.write(value.`chatId`, buf)
             FfiConverterOptionalTypeFfiMessage.write(value.`last`, buf)
+            FfiConverterOptionalTypeFfiAttachmentKind.write(value.`attachment`, buf)
             FfiConverterTypeFfiChatRequest.write(value.`request`, buf)
     }
 }
@@ -16073,6 +16499,38 @@ public object FfiConverterOptionalTypeFfiSocketAcks: FfiConverterRustBuffer<FfiS
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeFfiAttachmentKind: FfiConverterRustBuffer<FfiAttachmentKind?> {
+    override fun read(buf: ByteBuffer): FfiAttachmentKind? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeFfiAttachmentKind.read(buf)
+    }
+
+    override fun allocationSize(value: FfiAttachmentKind?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeFfiAttachmentKind.allocationSize(value)
+        }
+    }
+
+    override fun write(value: FfiAttachmentKind?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeFfiAttachmentKind.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeFfiProxy: FfiConverterRustBuffer<FfiProxy?> {
     override fun read(buf: ByteBuffer): FfiProxy? {
         if (buf.get().toInt() == 0) {
@@ -16557,24 +17015,24 @@ public object FfiConverterSequenceTypeFfiChatItem: FfiConverterRustBuffer<List<F
 /**
  * @suppress
  */
-public object FfiConverterSequenceTypeFfiChatPhoto: FfiConverterRustBuffer<List<FfiChatPhoto>> {
-    override fun read(buf: ByteBuffer): List<FfiChatPhoto> {
+public object FfiConverterSequenceTypeFfiChatPhotoVersion: FfiConverterRustBuffer<List<FfiChatPhotoVersion>> {
+    override fun read(buf: ByteBuffer): List<FfiChatPhotoVersion> {
         val len = buf.getInt()
-        return List<FfiChatPhoto>(len) {
-            FfiConverterTypeFfiChatPhoto.read(buf)
+        return List<FfiChatPhotoVersion>(len) {
+            FfiConverterTypeFfiChatPhotoVersion.read(buf)
         }
     }
 
-    override fun allocationSize(value: List<FfiChatPhoto>): ULong {
+    override fun allocationSize(value: List<FfiChatPhotoVersion>): ULong {
         val sizeForLength = 4UL
-        val sizeForItems = value.map { FfiConverterTypeFfiChatPhoto.allocationSize(it) }.sum()
+        val sizeForItems = value.map { FfiConverterTypeFfiChatPhotoVersion.allocationSize(it) }.sum()
         return sizeForLength + sizeForItems
     }
 
-    override fun write(value: List<FfiChatPhoto>, buf: ByteBuffer) {
+    override fun write(value: List<FfiChatPhotoVersion>, buf: ByteBuffer) {
         buf.putInt(value.size)
         value.iterator().forEach {
-            FfiConverterTypeFfiChatPhoto.write(it, buf)
+            FfiConverterTypeFfiChatPhotoVersion.write(it, buf)
         }
     }
 }

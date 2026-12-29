@@ -121,15 +121,21 @@ impl<T: Transport> Client<T> {
     /// [`GasAppError::Storage`] — чтение не удалось.
     pub fn chat_page(&self, chat_id: &ChatId, limit: u32) -> Result<Vec<ChatItem>> {
         let messages = self.messages(chat_id, limit)?;
+        let Some(since) = messages.first().map(|message| message.timestamp) else {
+            return Ok(Vec::new());
+        };
         let mut files: HashMap<MessageId, Vec<AttachmentDescriptor>> = HashMap::new();
-        for (id, encoded) in self.storage.attachment_descriptors_in_chat(chat_id)? {
+        for (id, encoded) in self
+            .storage
+            .attachment_descriptors_in_chat(chat_id, since)?
+        {
             if let Ok(descriptor) = AttachmentDescriptor::from_bytes(&encoded) {
                 files.entry(id).or_default().push(descriptor);
             }
         }
         let mut keyboards: HashMap<MessageId, Keyboard> = self
             .storage
-            .keyboards_in_chat(chat_id)?
+            .keyboards_in_chat(chat_id, since)?
             .into_iter()
             .filter_map(|(id, encoded)| Keyboard::from_bytes(&encoded).ok().map(|kb| (id, kb)))
             .filter(|(_, keyboard)| !keyboard.rows.is_empty())

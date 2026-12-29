@@ -208,6 +208,15 @@ pub enum MessageStatus {
     Failed,
 }
 
+/// Числа статусов, вписанные прямо в SQL (см. `Storage::create_indexes`).
+const _: () = assert!(
+    MessageStatus::Pending.as_u8() == 0
+        && MessageStatus::Sent.as_u8() == 1
+        && MessageStatus::Delivered.as_u8() == 2
+        && MessageStatus::Read.as_u8() == 3
+        && MessageStatus::Failed.as_u8() == 4
+);
+
 impl MessageStatus {
     /// Числовое представление для записи в базу.
     #[must_use]
@@ -488,6 +497,7 @@ impl Storage {
 
         // Выполняем миграции схемы базы данных
         Self::migrate_schema(&connection, Self::SCHEMA_VERSION)?;
+        Self::create_late_indexes(&connection)?;
 
         // 🔐 Истёкшие сообщения удаляются вызывающей стороной сразу
         // после открытия — см. `purge_expired`.
@@ -1627,7 +1637,21 @@ impl Storage {
     ///   таблицы, и экран переписки делает это для каждого сообщения —
     ///   квадратичная работа, растущая вместе с перепиской;
     /// * чистка исчезающих сообщений при каждом открытии базы читала
-    ///   всю таблицу ради, как правило, нуля строк.
+    ///   всю таблицу ради, как правило, нуля строк;
+    /// * счёт непрочитанных (`unread_counts`) расшифровывал **все**
+    ///   сообщения базы, а зовут его и список чатов, и значок вкладки — на
+    ///   каждое новое сообщение. В индексе лежат только непрочитанные: их
+    ///   единицы, сколько бы лет ни было переписке;
+    /// * очередь отправки (`queued_outgoing`, `fail_stale_sends`) искала
+    ///   «отправляется» так же, перебором, по три-четыре раза на каждое
+    ///   отправленное сообщение и под замком записи;
+    /// * квитанция «прочитано» (`mark_read_until`) перечитывала всю
+    ///   переписку до названного сообщения ради нескольких последних.
+    ///
+    /// ⚠️ Частичный индекс берётся, только если его условие стоит в запросе
+    /// слово в слово и числом, а не параметром: для `status = ?` `SQLite`
+    /// не знает заранее, что там ноль. Числа сверены с [`MessageStatus`]
+    /// при сборке, а план запросов — тестом.
     ///
     /// `IF NOT EXISTS`: функция выполняется при каждом открытии, а на
     /// базе прежней версии индексы строятся один раз — при первом.
@@ -1646,6 +1670,25 @@ impl Storage {
                 ON attachments (message_id);
             CREATE INDEX IF NOT EXISTS messages_by_expiry
                 ON messages (expires_at) WHERE expires_at IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS messages_unread
+                ON messages (chat_id) WHERE sender_id = chat_id AND status != 3;
+            CREATE INDEX IF NOT EXISTS messages_pending
+                ON messages (timestamp) WHERE status = 0;
+            CREATE INDEX IF NOT EXISTS messages_unconfirmed
+                ON messages (chat_id, timestamp) WHERE status IN (1, 2);
+            ",
+            )
+            .map_err(storage_error)
+    }
+
+    /// Индексы таблиц, которые появляются только миграциями: у базы прежней
+    /// версии до [`Storage::migrate_schema`] их ещё нет.
+    fn create_late_indexes(connection: &Connection) -> Result<()> {
+        connection
+            .execute_batch(
+                "
+            CREATE INDEX IF NOT EXISTS profile_photos_versions
+                ON profile_photos (chat_id, version) WHERE length(image) > 0;
             ",
             )
             .map_err(storage_error)
@@ -2478,7 +2521,7 @@ impl Storage {
             .execute(
                 "
             UPDATE messages SET status = ?, updated_at = ?
-            WHERE chat_id = ? AND sender_id = ? AND status IN (?, ?)
+            WHERE chat_id = ? AND sender_id = ? AND status IN (1, 2)
               AND timestamp <= (
                   SELECT timestamp FROM messages
                   WHERE message_id = ? AND chat_id = ? AND sender_id = ?
@@ -2489,8 +2532,6 @@ impl Storage {
                     now.as_millis(),
                     chat_id.as_bytes(),
                     own.as_bytes(),
-                    i64::from(MessageStatus::Sent.as_u8()),
-                    i64::from(MessageStatus::Delivered.as_u8()),
                     until.as_bytes(),
                     chat_id.as_bytes(),
                     own.as_bytes(),
@@ -3143,13 +3184,12 @@ impl Storage {
         connection
             .execute(
                 "UPDATE messages SET status = ?, updated_at = ?
-                  WHERE status = ? AND sender_id != chat_id
+                  WHERE status = 0 AND sender_id != chat_id
                     AND (timestamp < ? OR (timestamp < ? AND EXISTS
                          (SELECT 1 FROM attachments AS a WHERE a.message_id = messages.message_id)))",
                 params![
                     MessageStatus::Failed.as_u8(),
                     now.as_millis(),
-                    MessageStatus::Pending.as_u8(),
                     text_before.as_millis(),
                     before.as_millis()
                 ],
@@ -3659,6 +3699,9 @@ impl Storage {
 
     /// Непрочитанные входящие по чатам — одним запросом для списка чатов.
     ///
+    /// ⚠️ Условие — слово в слово как у индекса `messages_unread`: иначе
+    /// `SQLite` его не возьмёт и снова переберёт всю переписку.
+    ///
     /// # Errors
     ///
     /// [`GasAppError::Storage`] — чтение не удалось.
@@ -3933,24 +3976,31 @@ impl Storage {
     /// вложений внутри сообщения. Строки без описания (до схемы 4) не
     /// отдаются.
     ///
+    /// `since` — время самого старого сообщения на экране: у прежних читать
+    /// незачем. Прежде на каждое новое сообщение перечитывалось описание вложений
+    /// всей переписки, и длинный чат открывался и обновлялся тем дольше, чем
+    /// он длиннее. `CROSS JOIN` — порядок обхода: сначала сообщения окна (по
+    /// индексу), потом вложения к ним; сам `SQLite` мог начать с другой таблицы.
+    ///
     /// # Errors
     ///
     /// [`GasAppError::Storage`] — чтение не удалось.
     pub fn attachment_descriptors_in_chat(
         &self,
         chat_id: &ChatId,
+        since: Timestamp,
     ) -> Result<Vec<(MessageId, Vec<u8>)>> {
         let connection = self.connection.lock().map_err(|_| GasAppError::Storage)?;
         let mut statement = connection
             .prepare_cached(
-                "SELECT a.message_id, a.descriptor FROM attachments a
-                   JOIN messages m ON m.message_id = a.message_id
-                  WHERE m.chat_id = ? AND a.descriptor IS NOT NULL
+                "SELECT a.message_id, a.descriptor FROM messages m
+                  CROSS JOIN attachments a ON a.message_id = m.message_id
+                  WHERE m.chat_id = ? AND m.timestamp >= ? AND a.descriptor IS NOT NULL
                   ORDER BY a.id ASC",
             )
             .map_err(storage_error)?;
         let rows = statement
-            .query_map(params![chat_id.as_bytes()], |row| {
+            .query_map(params![chat_id.as_bytes(), since.as_millis()], |row| {
                 Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?))
             })
             .map_err(storage_error)?;
@@ -4843,6 +4893,94 @@ mod tests {
             "SELECT message_id FROM messages WHERE expires_at IS NOT NULL AND expires_at <= 5",
         );
         assert!(expired.contains("messages_by_expiry"), "{expired}");
+
+        let unread = plan(
+            "SELECT chat_id, COUNT(*) FROM messages
+              WHERE sender_id = chat_id AND status != 3
+              GROUP BY chat_id",
+        );
+        assert!(unread.contains("messages_unread"), "{unread}");
+
+        let queue = plan(
+            "SELECT m.message_id FROM messages AS m
+              WHERE m.status = 0 AND m.sender_id != m.chat_id
+              ORDER BY m.timestamp, m.created_at LIMIT 64",
+        );
+        assert!(queue.contains("messages_pending"), "{queue}");
+        let stale = plan(
+            "UPDATE messages SET status = 4
+              WHERE status = 0 AND sender_id != chat_id AND (timestamp < 5 OR timestamp < 9)",
+        );
+        assert!(stale.contains("messages_pending"), "{stale}");
+        let confirmed = plan(
+            "UPDATE messages SET status = 3
+              WHERE chat_id = x'00' AND sender_id = x'01' AND status IN (1, 2)
+                AND timestamp <= 5",
+        );
+        assert!(confirmed.contains("messages_unconfirmed"), "{confirmed}");
+        let read = plan(
+            "UPDATE messages SET status = 3
+              WHERE chat_id = x'00' AND sender_id = chat_id AND status != 3",
+        );
+        assert!(read.contains("messages_unread"), "{read}");
+
+        let photos = plan("SELECT chat_id, version FROM profile_photos WHERE length(image) > 0");
+        assert!(photos.contains("profile_photos_versions"), "{photos}");
+
+        // Окно сообщений — первым, реакции — к нему, а не наоборот.
+        let reactions = plan(
+            "SELECT r.emoji FROM messages m
+              CROSS JOIN message_reactions r ON r.message_id = m.message_id
+              WHERE m.chat_id = x'00' AND m.timestamp >= 5",
+        );
+        let (messages, others) = (
+            reactions.find("messages_by_chat_time"),
+            reactions.find("SEARCH r"),
+        );
+        assert!(
+            messages.is_some() && messages < others,
+            "реакции ищутся не от окна: {reactions}"
+        );
+    }
+
+    /// Прочитанное, удалённое и своё непрочитанным не считается — ни сразу,
+    /// ни после смены статуса: счёт идёт по индексу, и он обязан следовать
+    /// за строками.
+    #[test]
+    fn unread_counts_follow_the_messages() {
+        let key = test_key();
+        let (storage, _dir, _path) = open_temp(&key);
+        let chat = ChatId::generate();
+        let peer = AccountId::from_uuid(*chat.as_uuid());
+        let store = |sender_id: AccountId, status: MessageStatus| {
+            let id = MessageId::generate();
+            storage
+                .save_message(&StoredMessage {
+                    id,
+                    chat_id: chat,
+                    sender_id,
+                    timestamp: now(),
+                    content: Ciphertext::new(b"text".to_vec()),
+                    status,
+                    message_type: 0,
+                    expires_at: None,
+                })
+                .unwrap();
+            id
+        };
+        let first = store(peer, MessageStatus::Delivered);
+        let second = store(peer, MessageStatus::Delivered);
+        store(peer, MessageStatus::Read);
+        store(AccountId::generate(), MessageStatus::Sent);
+        assert_eq!(storage.unread_counts().unwrap(), vec![(chat, 2)]);
+
+        storage
+            .set_message_status(&first, MessageStatus::Read, now())
+            .unwrap();
+        assert_eq!(storage.unread_counts().unwrap(), vec![(chat, 1)]);
+
+        storage.delete_message(&second, now()).unwrap();
+        assert!(storage.unread_counts().unwrap().is_empty());
     }
 
     #[test]

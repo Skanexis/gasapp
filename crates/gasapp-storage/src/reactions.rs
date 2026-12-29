@@ -57,21 +57,31 @@ impl Storage {
 
     /// Реакции на сообщения чата — одним запросом.
     ///
+    /// `since` — время самого старого сообщения на экране: у прежних читать
+    /// незачем. Прежде на каждое новое сообщение перечитывалось реакции
+    /// всей переписки, и длинный чат открывался и обновлялся тем дольше, чем
+    /// он длиннее. `CROSS JOIN` — порядок обхода: сначала сообщения окна (по
+    /// индексу), потом реакции к ним; сам `SQLite` мог начать с другой таблицы.
+    ///
     /// # Errors
     ///
     /// [`GasAppError::Storage`] — чтение не удалось.
-    pub fn reactions_in_chat(&self, chat_id: &ChatId) -> Result<Vec<StoredReaction>> {
+    pub fn reactions_in_chat(
+        &self,
+        chat_id: &ChatId,
+        since: Timestamp,
+    ) -> Result<Vec<StoredReaction>> {
         let connection = self.connection.lock().map_err(|_| GasAppError::Storage)?;
         let mut statement = connection
             .prepare_cached(
-                "SELECT r.message_id, r.mine, r.emoji FROM message_reactions r
-                   JOIN messages m ON m.message_id = r.message_id
-                  WHERE m.chat_id = ?
+                "SELECT r.message_id, r.mine, r.emoji FROM messages m
+                  CROSS JOIN message_reactions r ON r.message_id = m.message_id
+                  WHERE m.chat_id = ? AND m.timestamp >= ?
                   ORDER BY r.updated_at",
             )
             .map_err(storage_error)?;
         let rows = statement
-            .query_map(params![chat_id.as_bytes()], |row| {
+            .query_map(params![chat_id.as_bytes(), since.as_millis()], |row| {
                 Ok((
                     row.get::<_, Vec<u8>>(0)?,
                     row.get::<_, i64>(1)?,
@@ -125,22 +135,27 @@ impl Storage {
         Ok(())
     }
 
-    /// Ответы в чате: сообщение → то, на которое оно отвечает.
+    /// Ответы в чате, начиная с `since`: сообщение → то, на которое оно
+    /// отвечает (окно — как у [`Storage::reactions_in_chat`]).
     ///
     /// # Errors
     ///
     /// [`GasAppError::Storage`] — чтение не удалось.
-    pub fn replies_in_chat(&self, chat_id: &ChatId) -> Result<Vec<(MessageId, MessageId)>> {
+    pub fn replies_in_chat(
+        &self,
+        chat_id: &ChatId,
+        since: Timestamp,
+    ) -> Result<Vec<(MessageId, MessageId)>> {
         let connection = self.connection.lock().map_err(|_| GasAppError::Storage)?;
         let mut statement = connection
             .prepare_cached(
-                "SELECT r.message_id, r.reply_to FROM message_replies r
-                   JOIN messages m ON m.message_id = r.message_id
-                  WHERE m.chat_id = ?",
+                "SELECT r.message_id, r.reply_to FROM messages m
+                  CROSS JOIN message_replies r ON r.message_id = m.message_id
+                  WHERE m.chat_id = ? AND m.timestamp >= ?",
             )
             .map_err(storage_error)?;
         let rows = statement
-            .query_map(params![chat_id.as_bytes()], |row| {
+            .query_map(params![chat_id.as_bytes(), since.as_millis()], |row| {
                 Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?))
             })
             .map_err(storage_error)?;
@@ -169,14 +184,20 @@ mod tests {
         (storage, dir)
     }
 
+    const START: Timestamp = Timestamp::from_millis(0);
+
     fn message(storage: &Storage, chat: ChatId) -> MessageId {
+        message_at(storage, chat, 1)
+    }
+
+    fn message_at(storage: &Storage, chat: ChatId, at: i64) -> MessageId {
         let id = MessageId::generate();
         storage
             .save_message(&StoredMessage {
                 id,
                 chat_id: chat,
                 sender_id: AccountId::generate(),
-                timestamp: Timestamp::from_millis(1),
+                timestamp: Timestamp::from_millis(at),
                 content: Ciphertext::new(vec![1]),
                 status: MessageStatus::Sent,
                 message_type: 0,
@@ -184,6 +205,31 @@ mod tests {
             })
             .unwrap();
         id
+    }
+
+    /// Экран читает хвост переписки: реакции и ответы старше него не
+    /// перечитываются, а самое старое сообщение окна — ещё в нём.
+    #[test]
+    fn only_the_visible_window_is_read() {
+        let (storage, _dir) = open_temp();
+        let chat = ChatId::generate();
+        let now = Timestamp::from_millis(9);
+        let ids: Vec<MessageId> = (1..=4).map(|at| message_at(&storage, chat, at)).collect();
+        for id in &ids {
+            storage.set_reaction(id, true, Some("👍"), now).unwrap();
+            storage.set_reply(id, &ids[0]).unwrap();
+        }
+
+        let since = Timestamp::from_millis(3);
+        let mut reacted: Vec<MessageId> = storage
+            .reactions_in_chat(&chat, since)
+            .unwrap()
+            .into_iter()
+            .map(|reaction| reaction.message_id)
+            .collect();
+        reacted.sort_by_key(|id| ids.iter().position(|known| known == id));
+        assert_eq!(reacted, ids[2..]);
+        assert_eq!(storage.replies_in_chat(&chat, since).unwrap().len(), 2);
     }
 
     #[test]
@@ -203,18 +249,18 @@ mod tests {
         storage
             .set_reaction(&elsewhere, false, Some("🔥"), now)
             .unwrap();
-        let reactions = storage.reactions_in_chat(&chat).unwrap();
+        let reactions = storage.reactions_in_chat(&chat, START).unwrap();
         assert_eq!(reactions.len(), 2);
         assert!(reactions.iter().any(|r| r.mine && r.emoji == "❤️"));
 
         storage.set_reaction(&first, true, None, now).unwrap();
-        assert_eq!(storage.reactions_in_chat(&chat).unwrap().len(), 1);
+        assert_eq!(storage.reactions_in_chat(&chat, START).unwrap().len(), 1);
 
         storage.set_reply(&second, &first).unwrap();
         // Ответ не переписывается.
         storage.set_reply(&second, &elsewhere).unwrap();
         assert_eq!(
-            storage.replies_in_chat(&chat).unwrap(),
+            storage.replies_in_chat(&chat, START).unwrap(),
             vec![(second, first)]
         );
     }

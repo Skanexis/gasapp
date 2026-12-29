@@ -77,25 +77,46 @@ impl<T: Transport> Client<T> {
         Ok(())
     }
 
-    /// Фото собеседников по чатам — для списка чатов и шапок. Без сети.
-    /// Фото из непринятых запросов не отдаётся.
+    /// Версии фото собеседников по чатам — для списка чатов и шапок, без
+    /// самих картинок ([`Client::profile_photo`]). Без сети. Фото из
+    /// непринятых запросов не отдаётся.
     ///
     /// # Errors
     ///
     /// [`GasAppError::Storage`] — чтение не удалось.
-    pub fn profile_photos(&self) -> Result<Vec<(ChatId, Vec<u8>)>> {
+    pub fn profile_photo_versions(&self) -> Result<Vec<(ChatId, i64)>> {
         let own = self.own_photo_chat().ok();
-        let mut photos = Vec::new();
-        for (chat, image) in self.storage.profile_photos()? {
-            if Some(chat) == own
-                || self.storage.chat_request_state(&chat)? == Some(ChatRequest::Incoming)
-                || self.storage.is_chat_blocked(&chat)?
-            {
-                continue;
+        let mut versions = Vec::new();
+        for (chat, version) in self.storage.profile_photo_versions()? {
+            if self.shows_photo(&chat, own.as_ref())? {
+                versions.push((chat, version));
             }
-            photos.push((chat, image));
         }
-        Ok(photos)
+        Ok(versions)
+    }
+
+    /// Фото одного собеседника; `None` — его нет или показывать его нельзя.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Storage`] — чтение не удалось.
+    pub fn profile_photo(&self, chat: &ChatId) -> Result<Option<Vec<u8>>> {
+        if !self.shows_photo(chat, self.own_photo_chat().ok().as_ref())? {
+            return Ok(None);
+        }
+        Ok(self
+            .storage
+            .profile_photo(chat)?
+            .map(|(image, _)| image)
+            .filter(|image| !image.is_empty()))
+    }
+
+    /// 🔐 Фото незнакомого, чей запрос ещё не принят, и заблокированного не
+    /// показывается: картинку выбрал он сам.
+    fn shows_photo(&self, chat: &ChatId, own: Option<&ChatId>) -> Result<bool> {
+        Ok(Some(chat) != own
+            && self.storage.chat_request_state(chat)? != Some(ChatRequest::Incoming)
+            && !self.storage.is_chat_blocked(chat)?)
     }
 
     /// Пришло фото собеседника.

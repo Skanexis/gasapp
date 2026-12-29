@@ -493,7 +493,8 @@ class ChatActivity : AppCompatActivity() {
     private fun showPeerPhoto() {
         lifecycleScope.launch {
             val photo = withContext(Dispatchers.IO) {
-                runCatching { Core.messenger().chatPhotos().firstOrNull { it.chatId == chatId }?.image }
+                // Одно фото, а не все: прежде ради шапки читались фото всех чатов.
+                runCatching { Core.messenger().chatPhoto(chatId) }
                     .getOrNull()
                     ?.let { org.gasapp.app.ui.ProfilePhotos.decode(it) }
             } ?: return@launch

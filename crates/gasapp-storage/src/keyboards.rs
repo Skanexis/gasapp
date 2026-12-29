@@ -142,24 +142,30 @@ impl Storage {
 
     /// Клавиатуры сообщений чата — одним запросом на всю переписку
     /// (экран чата прежде спрашивал каждое сообщение отдельно, и каждый
-    /// такой вызов ещё и чистил таблицу). Только сообщения, которые есть.
+    /// такой вызов ещё и чистил таблицу). Только сообщения, которые есть, и
+    /// не старше `since` (окно — как у [`Storage::reactions_in_chat`]).
     ///
     /// # Errors
     ///
     /// [`GasAppError::Storage`] — сбой базы либо испорченная строка.
-    pub fn keyboards_in_chat(&self, chat_id: &ChatId) -> Result<Vec<(MessageId, Vec<u8>)>> {
+    pub fn keyboards_in_chat(
+        &self,
+        chat_id: &ChatId,
+        since: Timestamp,
+    ) -> Result<Vec<(MessageId, Vec<u8>)>> {
         let connection = self.connection.lock().map_err(|_| GasAppError::Storage)?;
         let mut statement = connection
             .prepare_cached(
-                "SELECT k.message_id, k.keyboard FROM message_keyboards k
-                   JOIN messages m ON m.message_id = k.message_id
-                  WHERE m.chat_id = ?",
+                "SELECT k.message_id, k.keyboard FROM messages m
+                  CROSS JOIN message_keyboards k ON k.message_id = m.message_id
+                  WHERE m.chat_id = ? AND m.timestamp >= ?",
             )
             .map_err(storage_error)?;
         let rows = statement
-            .query_map(params![chat_id.as_bytes().as_slice()], |row| {
-                Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?))
-            })
+            .query_map(
+                params![chat_id.as_bytes().as_slice(), since.as_millis()],
+                |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?)),
+            )
             .map_err(storage_error)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(storage_error)?;
@@ -322,9 +328,16 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            storage.keyboards_in_chat(&chat).unwrap(),
+            storage
+                .keyboards_in_chat(&chat, Timestamp::from_millis(1))
+                .unwrap(),
             vec![(here, b"keys".to_vec())]
         );
+        // Раньше окна — не читается.
+        assert!(storage
+            .keyboards_in_chat(&chat, Timestamp::from_millis(2))
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

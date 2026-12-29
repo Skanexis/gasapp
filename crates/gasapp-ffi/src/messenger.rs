@@ -319,6 +319,8 @@ pub struct FfiChatPreview {
     pub chat_id: String,
     /// Последнее сообщение (без ответов и реакций); пусто — переписки нет.
     pub last: Option<FfiMessage>,
+    /// Что приложено к последнему сообщению без текста.
+    pub attachment: Option<FfiAttachmentKind>,
     /// Состояние запроса на переписку.
     pub request: FfiChatRequest,
 }
@@ -579,6 +581,15 @@ const PREKEY_COUNT_RETRIES: [std::time::Duration; 3] = [
     std::time::Duration::from_secs(4),
     std::time::Duration::from_secs(8),
 ];
+
+/// Кому сказать, что часть очереди уже ушла
+/// ([`Messenger::flush_outbox_reporting`]).
+#[uniffi::export(with_foreign)]
+pub trait OutboxListener: Send + Sync {
+    /// В одной из переписок что-то ушло или отказано, другие ещё в пути:
+    /// экрану пора перечитать. Зовётся не из главного потока.
+    fn delivered(&self);
+}
 
 /// Итог прохода по очереди отправки ([`Messenger::flush_outbox`]).
 #[derive(Debug, Clone, Default, uniffi::Record)]
@@ -1101,6 +1112,33 @@ impl Messenger {
     ///
     /// [`FfiError::Core`] — очередь не прочиталась.
     pub fn flush_outbox(&self, now_millis: i64) -> Result<FfiOutboxReport, FfiError> {
+        self.flush_outbox_with(now_millis, None)
+    }
+
+    /// То же, но о каждой переписке, где что-то ушло, слушатель узнаёт
+    /// сразу ([`OutboxListener::delivered`]), а не когда закончат все.
+    ///
+    /// ⚡ Пишут в несколько чатов подряд — переписки доставляются
+    /// одновременно, и галочка в быстрой ждала самой медленной цепочки Tor.
+    ///
+    /// # Errors
+    ///
+    /// Как у [`Self::flush_outbox`].
+    pub fn flush_outbox_reporting(
+        &self,
+        now_millis: i64,
+        listener: std::sync::Arc<dyn OutboxListener>,
+    ) -> Result<FfiOutboxReport, FfiError> {
+        self.flush_outbox_with(now_millis, Some(listener.as_ref()))
+    }
+}
+
+impl Messenger {
+    fn flush_outbox_with(
+        &self,
+        now_millis: i64,
+        listener: Option<&dyn OutboxListener>,
+    ) -> Result<FfiOutboxReport, FfiError> {
         // Пока идёт discovery, потоки для конвертов уже открываются.
         crate::tor::prepare_send();
         let mut total = FfiOutboxReport::default();
@@ -1162,6 +1200,13 @@ impl Messenger {
                             total.remaining = total.remaining.saturating_add(report.remaining);
                             settled.insert(peer);
                         }
+                        // Остались другие — об этой сказать сейчас; о
+                        // последней скажет сам ответ.
+                        if (report.sent > 0 || report.failed > 0) && !active.is_empty() {
+                            if let Some(listener) = listener {
+                                listener.delivered();
+                            }
+                        }
                         // Освободился поток — взять следующую переписку.
                         reread = true;
                     }
@@ -1173,7 +1218,10 @@ impl Messenger {
         })?;
         Ok(total)
     }
+}
 
+#[uniffi::export]
+impl Messenger {
     /// «Повторить» у не ушедшего текста: снова в очередь тем же
     /// сообщением. Затем — [`Messenger::flush_outbox`].
     ///
@@ -1357,6 +1405,7 @@ impl Messenger {
             .map(|preview| FfiChatPreview {
                 chat_id: preview.chat_id.to_string(),
                 last: preview.last.map(FfiMessage::from),
+                attachment: preview.attachment.map(FfiAttachmentKind::from),
                 request: preview
                     .request
                     .map_or(FfiChatRequest::Settled, FfiChatRequest::from),
@@ -2476,20 +2525,37 @@ impl Messenger {
         guard(|| client.set_profile_photo(image.as_deref(), Timestamp::from_millis(now_millis)))
     }
 
-    /// Фото собеседников по чатам. Без сети.
+    /// Версии фото собеседников по чатам, без самих фото. Без сети.
+    ///
+    /// ⚡ Экран спрашивает их на каждое новое сообщение и берёт
+    /// ([`Self::chat_photo`]) только сменившееся. Прежде читались все фото
+    /// подряд — мегабайты расшифровки, чтобы узнать, что ничего не
+    /// изменилось, — под тем же замком, что и показ самого сообщения.
     ///
     /// # Errors
     ///
     /// [`FfiError::Core`] — чтение не удалось.
-    pub fn chat_photos(&self) -> Result<Vec<FfiChatPhoto>, FfiError> {
+    pub fn chat_photo_versions(&self) -> Result<Vec<FfiChatPhotoVersion>, FfiError> {
         let client = self.reader()?;
-        Ok(guard(|| client.profile_photos())?
+        Ok(guard(|| client.profile_photo_versions())?
             .into_iter()
-            .map(|(chat, image)| FfiChatPhoto {
+            .map(|(chat, version)| FfiChatPhotoVersion {
                 chat_id: chat.to_string(),
-                image,
+                version,
             })
             .collect())
+    }
+
+    /// Фото одного собеседника; `None` — его нет. Без сети.
+    ///
+    /// # Errors
+    ///
+    /// [`FfiError::InvalidArgument`] — идентификатор чата не разобран;
+    /// [`FfiError::Core`] — чтение не удалось.
+    pub fn chat_photo(&self, chat_id: String) -> Result<Option<Vec<u8>>, FfiError> {
+        let chat = uuid::Uuid::parse_str(&chat_id).map_err(|_| FfiError::InvalidArgument)?;
+        let client = self.reader()?;
+        guard(|| client.profile_photo(&ChatId::from_uuid(chat)))
     }
 
     /// Собеседники, которым своё фото ещё не ушло. Без сети.
@@ -2983,6 +3049,17 @@ pub enum FfiAttachmentKind {
     Document,
 }
 
+impl From<gasapp_media::descriptor::AttachmentKind> for FfiAttachmentKind {
+    fn from(kind: gasapp_media::descriptor::AttachmentKind) -> Self {
+        match kind {
+            gasapp_media::descriptor::AttachmentKind::Image => Self::Image,
+            gasapp_media::descriptor::AttachmentKind::Video => Self::Video,
+            gasapp_media::descriptor::AttachmentKind::Voice => Self::Voice,
+            gasapp_media::descriptor::AttachmentKind::Document => Self::Document,
+        }
+    }
+}
+
 impl From<FfiAttachmentKind> for gasapp_media::descriptor::AttachmentKind {
     fn from(kind: FfiAttachmentKind) -> Self {
         match kind {
@@ -3081,12 +3158,7 @@ pub fn parse_attachment_descriptor(descriptor: Vec<u8>) -> Result<FfiAttachmentI
     let parsed = guard(|| gasapp_media::descriptor::AttachmentDescriptor::from_bytes(&descriptor))?;
 
     Ok(FfiAttachmentInfo {
-        kind: match parsed.kind {
-            gasapp_media::descriptor::AttachmentKind::Image => FfiAttachmentKind::Image,
-            gasapp_media::descriptor::AttachmentKind::Video => FfiAttachmentKind::Video,
-            gasapp_media::descriptor::AttachmentKind::Voice => FfiAttachmentKind::Voice,
-            gasapp_media::descriptor::AttachmentKind::Document => FfiAttachmentKind::Document,
-        },
+        kind: parsed.kind.into(),
         name: parsed.name,
         size: parsed.size,
         description: parsed.description,
@@ -3398,13 +3470,13 @@ pub struct FfiChatPrefs {
     pub muted: bool,
 }
 
-/// Фото собеседника в чате.
+/// Какое фото у собеседника сейчас ([`Messenger::chat_photo_versions`]).
 #[derive(Debug, Clone, uniffi::Record)]
-pub struct FfiChatPhoto {
+pub struct FfiChatPhotoVersion {
     /// Чат, UUID.
     pub chat_id: String,
-    /// JPEG.
-    pub image: Vec<u8>,
+    /// Меняется с каждым новым фото.
+    pub version: i64,
 }
 
 /// Непрочитанные в чате.

@@ -152,6 +152,9 @@ pub struct ChatPreview {
     pub chat_id: ChatId,
     /// Последнее сообщение; `None` — переписка пуста.
     pub last: Option<ChatMessage>,
+    /// Что приложено к последнему сообщению без текста: «Фото», «Видео» —
+    /// понятнее, чем «вложение».
+    pub attachment: Option<AttachmentKind>,
     /// Состояние запроса на переписку; `None` — обычная переписка.
     pub request: Option<ChatRequest>,
 }
@@ -3053,10 +3056,19 @@ impl<T: Transport> Client<T> {
                     reply_to: None,
                     reactions: Vec::new(),
                 });
+            let attachment = match &last {
+                Some(message) if message.text.is_empty() => self
+                    .storage
+                    .load_attachments(&message.message_id)?
+                    .first()
+                    .and_then(|stored| AttachmentKind::from_u8(stored.attachment_type).ok()),
+                _ => None,
+            };
             let request = self.storage.chat_request_state(&chat_id)?;
             previews.push(ChatPreview {
                 chat_id,
                 last,
+                attachment,
                 request,
             });
         }
@@ -3070,12 +3082,18 @@ impl<T: Transport> Client<T> {
     /// [`GasAppError::Storage`] — чтение не удалось.
     pub fn messages(&self, chat_id: &ChatId, limit: u32) -> Result<Vec<ChatMessage>> {
         let stored = self.storage.load_messages(chat_id, limit)?;
+        let Some(since) = stored.first().map(|message| message.timestamp) else {
+            return Ok(Vec::new());
+        };
         let own = self.storage.get_account_id()?;
-        // Ответы и реакции — одним запросом на чат, а не на сообщение.
-        let replies: HashMap<MessageId, MessageId> =
-            self.storage.replies_in_chat(chat_id)?.into_iter().collect();
+        // Ответы и реакции — одним запросом на окно, а не на сообщение.
+        let replies: HashMap<MessageId, MessageId> = self
+            .storage
+            .replies_in_chat(chat_id, since)?
+            .into_iter()
+            .collect();
         let mut reactions: HashMap<MessageId, Vec<Reaction>> = HashMap::new();
-        for reaction in self.storage.reactions_in_chat(chat_id)? {
+        for reaction in self.storage.reactions_in_chat(chat_id, since)? {
             reactions
                 .entry(reaction.message_id)
                 .or_default()

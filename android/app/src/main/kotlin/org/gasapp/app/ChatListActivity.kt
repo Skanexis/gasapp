@@ -449,8 +449,9 @@ class ChatListActivity : AppCompatActivity() {
             // и отметка о сверке.
             val contacts = messenger.contacts().associateBy { it.chatId }
             val prefs = runCatching { messenger.chatPrefs() }.getOrDefault(emptyList()).associateBy { it.chatId }
-            val photos = runCatching { messenger.chatPhotos() }.getOrDefault(emptyList())
-                .associate { it.chatId to photoOf(it.chatId, it.image) }
+            // Версии — на каждое обновление, сами фото — только сменившиеся.
+            val photos = runCatching { messenger.chatPhotoVersions() }.getOrDefault(emptyList())
+                .associate { it.chatId to photoOf(messenger, it.chatId, it.version) }
             // Сроки исчезающих — одним вызовом на весь список.
             val timers = runCatching { messenger.chatTimers() }.getOrDefault(emptyList())
                 .associate { it.chatId to it.seconds }
@@ -494,10 +495,11 @@ class ChatListActivity : AppCompatActivity() {
             }
         }.getOrDefault(emptyList())
 
-    /** Уменьшенное фото — один раз на картинку (кеш по чату и содержимому). */
-    private fun photoOf(chatId: String, image: ByteArray): android.graphics.Bitmap? {
-        val key = chatId + ":" + image.contentHashCode()
+    /** Уменьшенное фото — читается и разбирается один раз на версию. */
+    private fun photoOf(messenger: uniffi.gasapp.Messenger, chatId: String, version: Long): android.graphics.Bitmap? {
+        val key = "$chatId:$version"
         photoCache[key]?.let { return it }
+        val image = runCatching { messenger.chatPhoto(chatId) }.getOrNull() ?: return null
         // Фото прислал собеседник: размер проверяется до декодирования
         // (аудит 2026-11-28, см. ProfilePhotos).
         return org.gasapp.app.ui.ProfilePhotos.decode(image)

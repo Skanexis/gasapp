@@ -135,14 +135,14 @@ impl Storage {
                 "SELECT m.message_id, m.chat_id, m.content, r.reply_to, m.timestamp
                    FROM messages AS m
                    LEFT JOIN message_replies AS r ON r.message_id = m.message_id
-                  WHERE m.status = ? AND m.sender_id != m.chat_id
+                  WHERE m.status = 0 AND m.sender_id != m.chat_id
                     AND NOT EXISTS (SELECT 1 FROM attachments AS a WHERE a.message_id = m.message_id)
                   ORDER BY m.timestamp, m.created_at
                   LIMIT ?",
             )
             .map_err(storage_error)?;
         let rows = statement
-            .query_map(params![MessageStatus::Pending.as_u8(), limit], |row| {
+            .query_map(params![limit], |row| {
                 Ok((
                     row.get::<_, Vec<u8>>(0)?,
                     row.get::<_, Vec<u8>>(1)?,
