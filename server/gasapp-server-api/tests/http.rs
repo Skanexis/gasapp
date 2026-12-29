@@ -819,6 +819,243 @@ async fn a_repeated_envelope_is_queued_once() {
     );
 }
 
+/// Называет узлу токен уведомлений устройства; возвращает токен (hex).
+async fn notify_token(state: &Arc<AppState>, device: Uuid, private: &DeviceKey) -> String {
+    let token = [0x3Cu8; 32];
+    let (status, _) = call_signed_json(
+        state,
+        private,
+        "PUT",
+        &format!("/v1/notify/{device}"),
+        Some(serde_json::json!({
+            "token_hash": hex::encode(<sha2::Sha256 as sha2::Digest>::digest(token)),
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    hex::encode(token)
+}
+
+/// ⚡ Запертое приложение забирает конверты по токену уведомлений: по
+/// порядку, без повторов уже забранного — и ничего с узла не удаляет:
+/// подтвердить приём может только подпись после входа. Отправитель с
+/// ключом доступа узнаёт «дошло до телефона», незнакомец — нет.
+#[tokio::test]
+async fn a_locked_phone_takes_its_envelopes_by_the_notify_token() {
+    let state = require_state!();
+    let (device, private, access_key) = keyed_recipient(&state, "locked", 0x6d).await;
+    let token = notify_token(&state, device, &private).await;
+    let fetch = |token: &str, except: Vec<serde_json::Value>| serde_json::json!({ "device_id": device, "token": token, "except": except });
+
+    let mut ids = Vec::new();
+    for text in ["one", "two"] {
+        let (status, id) = call(
+            &state,
+            "POST",
+            "/v1/sealed/messages",
+            Some(serde_json::json!({
+                "destination_device_id": device,
+                "sealed": hex::encode(text),
+                "access_key": hex::encode(access_key),
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        ids.push(id);
+    }
+    // Первый контакт незнакомца — по работе, без ключа доступа.
+    let sealed = b"stranger".to_vec();
+    let challenge = gasapp_server_api::pow::first_contact_challenge(&device.to_string(), &sealed);
+    let nonce = (0..u64::MAX)
+        .find(|nonce| {
+            gasapp_server_api::pow::verify(
+                &challenge,
+                *nonce,
+                gasapp_server_api::pow::FIRST_CONTACT_DIFFICULTY,
+            )
+            .is_ok()
+        })
+        .unwrap();
+    let (status, stranger) = call(
+        &state,
+        "POST",
+        "/v1/sealed/messages",
+        Some(serde_json::json!({
+            "destination_device_id": device,
+            "sealed": hex::encode(&sealed),
+            "pow_nonce": nonce,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{stranger}");
+
+    // До выборки — ничего не дошло.
+    let ask = |asked: Vec<serde_json::Value>| Some(serde_json::json!({ "ids": asked }));
+    let everything = vec![ids[0].clone(), ids[1].clone(), stranger.clone()];
+    let (status, answer) = call(&state, "POST", "/v1/sealed/status", ask(everything.clone())).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(answer["reached"], serde_json::json!([]));
+
+    // 🔐 Чужой токен — отказ и ни байта.
+    let (status, answer) = call(
+        &state,
+        "POST",
+        "/v1/notify/fetch",
+        Some(fetch(&hex::encode([1u8; 32]), vec![])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(answer.get("envelopes").is_none());
+
+    let (status, first) = call(
+        &state,
+        "POST",
+        "/v1/notify/fetch",
+        Some(fetch(&token, vec![])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let texts: Vec<_> = first["envelopes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["ciphertext"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        texts,
+        vec![
+            hex::encode("one"),
+            hex::encode("two"),
+            hex::encode("stranger")
+        ]
+    );
+    assert_eq!(first["more"], false);
+    assert_eq!(first["ack"], false, "подтвердить приём токеном нельзя");
+
+    // Уже забранное второй раз не едет.
+    let (_, rest) = call(
+        &state,
+        "POST",
+        "/v1/notify/fetch",
+        Some(fetch(&token, vec![ids[0].clone(), stranger.clone()])),
+    )
+    .await;
+    let rest = rest["envelopes"].as_array().unwrap();
+    assert_eq!(rest.len(), 1);
+    assert_eq!(rest[0]["envelope_id"], ids[1]);
+
+    // 🔐 Собеседник узнаёт о своих, незнакомец — ничего.
+    let (_, answer) = call(&state, "POST", "/v1/sealed/status", ask(everything)).await;
+    let reached = answer["reached"].as_array().unwrap();
+    assert_eq!(reached.len(), 2, "{answer}");
+    assert!(reached.contains(&ids[0]) && reached.contains(&ids[1]));
+
+    // Очередь цела: её опустошит подписанный приём после входа.
+    assert_eq!(queued_ciphertexts(&state, device, &private).await.len(), 3);
+}
+
+/// ⚡ Вопрос «дошло ли» держится на узле и отвечает, как только телефон
+/// забрал конверт, а не по истечении ожидания.
+#[tokio::test]
+async fn a_waiting_status_answers_when_the_phone_takes_the_envelope() {
+    let state = require_state!();
+    let (device, private, access_key) = keyed_recipient(&state, "waits", 0x6e).await;
+    let token = notify_token(&state, device, &private).await;
+    let (_, id) = call(
+        &state,
+        "POST",
+        "/v1/sealed/messages",
+        Some(serde_json::json!({
+            "destination_device_id": device,
+            "sealed": hex::encode("soon"),
+            "access_key": hex::encode(access_key),
+        })),
+    )
+    .await;
+
+    let began = std::time::Instant::now();
+    let waiting = {
+        let state = Arc::clone(&state);
+        let id = id.clone();
+        tokio::spawn(async move {
+            call(
+                &state,
+                "POST",
+                "/v1/sealed/status?wait=20",
+                Some(serde_json::json!({ "ids": [id] })),
+            )
+            .await
+        })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+    let (status, _) = call(
+        &state,
+        "POST",
+        "/v1/notify/fetch",
+        Some(serde_json::json!({ "device_id": device, "token": token })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, answer) = waiting.await.unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(answer["reached"], serde_json::json!([id]));
+    assert!(
+        began.elapsed() < std::time::Duration::from_secs(5),
+        "ответ ждал конца ожидания: {:?}",
+        began.elapsed()
+    );
+
+    // Пустой вопрос и слишком длинный — отказ.
+    let (status, _) = call(
+        &state,
+        "POST",
+        "/v1/sealed/status",
+        Some(serde_json::json!({ "ids": [] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let many: Vec<Uuid> = (0..=gasapp_server_db::repo::MAX_REACHED_QUERY)
+        .map(|_| Uuid::new_v4())
+        .collect();
+    let (status, _) = call(
+        &state,
+        "POST",
+        "/v1/sealed/status",
+        Some(serde_json::json!({ "ids": many })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+/// Уведомления выключены — токен всё равно назван, но тихим: сервер и
+/// база его принимают (миграция 0038), а мусор — нет.
+#[tokio::test]
+async fn a_quiet_push_token_is_accepted() {
+    let state = require_state!();
+    let (device, private) = register_signing_device(&state, &unique_name("hush"), 0x6f).await;
+    for (provider, expected) in [
+        ("apns-quiet", StatusCode::NO_CONTENT),
+        ("apns-sandbox-quiet", StatusCode::NO_CONTENT),
+        ("apns-loud", StatusCode::BAD_REQUEST),
+    ] {
+        let (status, _) = call_signed_json(
+            &state,
+            &private,
+            "PUT",
+            &format!("/v1/push/{device}"),
+            Some(serde_json::json!({ "provider": provider, "token": "ab".repeat(32) })),
+        )
+        .await;
+        assert_eq!(status, expected, "{provider}");
+    }
+    let stored = gasapp_server_db::repo::find_push_token(&state.pool, device)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.provider, "apns-sandbox-quiet");
+}
+
 /// Каждый ответ говорит мосту приложения, что повтор конверта узнаётся:
 /// без этого он не копирует отправку запасной цепочкой.
 #[tokio::test]

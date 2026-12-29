@@ -12,9 +12,18 @@
 //!
 //! # Что даёт токен
 //!
-//! Только ответ «да» или «нет». Ни прочитать очередь, ни забрать её, ни
-//! сделать что-либо от имени устройства по токену нельзя — всё это
-//! по-прежнему требует подписи. Сервер хранит SHA-256 токена.
+//! Ответ «да» или «нет» ([`check`]) и сами конверты очереди ([`fetch`],
+//! 2026-12-19) — шифротекст, который и так лежит на сервере и без ключей
+//! устройства не читается. Подтвердить приём (то есть удалить конверты),
+//! отправить что-либо или сделать что-либо ещё от имени устройства по
+//! токену нельзя — всё это по-прежнему требует подписи. Сервер хранит
+//! SHA-256 токена.
+//!
+//! ⚡ Зачем забирать конверты по токену: пуш будит запертое приложение
+//! iOS, и оно скачивает пришедшее, не расшифровывая; расшифровка — при
+//! входе по PIN, без ожидания сети. Забранный конверт отмечается
+//! «дошёл до телефона» — по этой отметке собеседник видит вторую галочку
+//! (`crate::reached`).
 //!
 //! ⚠️ Честно о цене: по этим запросам сервер видит, что телефон включён
 //! и в сети, — как видел бы по открытому сокету. Времени обращений он не
@@ -31,7 +40,7 @@ use uuid::Uuid;
 
 use crate::authz::AuthenticatedDevice;
 use crate::rate_limit;
-use crate::routes::{decode_hex, now_millis, ApiError, AppState};
+use crate::routes::{decode_hex, now_millis, ApiError, AppState, EnvelopeResponse};
 
 /// Длина токена уведомлений.
 const TOKEN_LEN: usize = 32;
@@ -47,6 +56,23 @@ pub const NOTIFY_CHECKS_PER_MINUTE: u32 = 4;
 /// устройство. Свой бюджет, не владельца: сверх него — `429` вместо `401`,
 /// а владелец со своим токеном этого не замечает.
 pub const NOTIFY_FAILURES_PER_MINUTE: u32 = 20;
+
+/// Сколько выборок конвертов по токену ([`fetch`]) устройство делает в
+/// минуту.
+///
+/// Пуш приходит на каждое сообщение (один на секунду, `gasapp-push`), и
+/// каждый будит выборку; запас — на дозабор длинной очереди (`more`).
+pub const NOTIFY_FETCHES_PER_MINUTE: u32 = 60;
+
+/// Сколько конвертов отдаёт одна выборка — как пачка сокета.
+const FETCH_LIMIT: i64 = 100;
+
+/// Предел одного ответа выборки, как у пачки сокета: остальное — следующей
+/// выборкой (`more`).
+const FETCH_MAX_BYTES: usize = 768 * 1024;
+
+/// Сколько уже забранных номеров принимает выборка (`except`).
+pub const MAX_FETCH_EXCEPT: usize = 1000;
 
 /// Запрос на регистрацию токена.
 #[derive(Debug, Deserialize)]
@@ -69,6 +95,34 @@ pub struct NotifyCheckRequest {
 pub struct NotifyCheckResponse {
     /// Есть ли в очереди недоставленное.
     pub pending: bool,
+}
+
+/// Выборка конвертов по токену.
+#[derive(Debug, Deserialize)]
+pub struct NotifyFetchRequest {
+    /// Устройство.
+    pub device_id: Uuid,
+    /// Токен уведомлений, hex.
+    pub token: String,
+    /// Уже забранные этим путём и ещё не подтверждённые — не присылать
+    /// снова: пуш приходит на каждое сообщение, и без этого каждая
+    /// выборка везла бы всю накопившуюся очередь.
+    #[serde(default)]
+    pub except: Vec<Uuid>,
+}
+
+/// Ответ выборки — тот же вид, что у пачки сокета
+/// (`{"envelopes":[…],"more":…,"ack":false}`): ядро разбирает его тем же
+/// путём (`Client::process_pushed`).
+#[derive(Debug, Serialize)]
+pub struct NotifyFetchResponse {
+    /// Конверты по порядку очереди.
+    pub envelopes: Vec<EnvelopeResponse>,
+    /// В очереди есть ещё.
+    pub more: bool,
+    /// Всегда `false`: подтверждение — только подписанным запросом после
+    /// входа, кадром сокета его не принять.
+    pub ack: bool,
 }
 
 /// Запоминает токен уведомлений устройства. За подписью устройства.
@@ -155,4 +209,94 @@ pub(crate) async fn check(
     answer
         .map(|pending| Json(NotifyCheckResponse { pending }))
         .ok_or(ApiError::Unauthorized)
+}
+
+/// Отдаёт конверты очереди — предъявившему токен, без подписи.
+///
+/// ⚡ Пуш будит запертое приложение, и оно забирает пришедшее, не
+/// расшифровывая: ключей без PIN у него нет и не будет. Расшифровка — при
+/// входе, из уже скачанного, без ожидания сети. Конверты остаются в
+/// очереди до подписанного подтверждения после входа: выборка по токену
+/// ничего не удаляет.
+///
+/// Забранные отмечаются «дошли до телефона» (`repo::mark_reached`) — те,
+/// о которых можно сообщать отправителю (`crate::reached`).
+///
+/// 🔐 Неверный токен и неизвестное устройство — один отказ, и бюджет у
+/// него свой, как у [`check`]: мусор не тратит бюджет владельца.
+/// Шифротекст без ключей устройства не читается; токен лежит у
+/// приложения вне базы (связка ключей «только на этом устройстве»).
+pub(crate) async fn fetch(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<NotifyFetchRequest>,
+) -> Result<Json<NotifyFetchResponse>, ApiError> {
+    let token = decode_hex(&request.token)?;
+
+    if token.len() != TOKEN_LEN || request.except.len() > MAX_FETCH_EXCEPT {
+        return Err(ApiError::BadRequest);
+    }
+
+    let hash: [u8; 32] = Sha256::digest(&token).into();
+    let valid =
+        gasapp_server_db::notify::token_matches(&state.pool, request.device_id, &hash).await?;
+
+    let limiter = if valid {
+        &state.notify_fetch_limiter
+    } else {
+        &state.notify_failures_limiter
+    };
+    let allowed = {
+        let key = rate_limit::key_from_addr(&state.limiter_salt, &request.device_id.to_string());
+        let mut limiter = limiter.lock().map_err(|_| ApiError::Internal)?;
+
+        limiter.allow(key, now_millis())
+    };
+
+    if !allowed {
+        return Err(ApiError::TooManyRequests);
+    }
+    if !valid {
+        return Err(ApiError::Unauthorized);
+    }
+
+    let envelopes = gasapp_server_db::repo::fetch_envelopes_except(
+        &state.pool,
+        request.device_id,
+        FETCH_LIMIT,
+        &request.except,
+    )
+    .await?;
+    let full = i64::try_from(envelopes.len()).unwrap_or(i64::MAX) >= FETCH_LIMIT;
+
+    let mut items = Vec::with_capacity(envelopes.len());
+    let mut size = 0usize;
+    let mut truncated = false;
+    for envelope in envelopes {
+        let ciphertext = hex::encode(&envelope.ciphertext);
+        size = size.saturating_add(ciphertext.len()).saturating_add(96);
+        if !items.is_empty() && size > FETCH_MAX_BYTES {
+            truncated = true;
+            break;
+        }
+        items.push(EnvelopeResponse {
+            envelope_id: envelope.envelope_id,
+            ciphertext,
+            queued_at_bucketed: envelope.queued_at_bucketed,
+        });
+    }
+
+    // Отметка — не условие выдачи: не записалась — отправитель увидит
+    // вторую галочку позже, по квитанции после входа.
+    let ids: Vec<Uuid> = items.iter().map(|item| item.envelope_id).collect();
+    if let Err(error) =
+        gasapp_server_db::repo::mark_reached(&state.pool, request.device_id, &ids).await
+    {
+        tracing::warn!(%error, "не удалось отметить забранные конверты");
+    }
+
+    Ok(Json(NotifyFetchResponse {
+        envelopes: items,
+        more: truncated || full,
+        ack: false,
+    }))
 }

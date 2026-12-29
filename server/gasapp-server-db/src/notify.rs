@@ -3,9 +3,10 @@
 //! Токены уведомлений (миграция 0028).
 //!
 //! Устройство в фоне не может подписать запрос: его ключ лежит в базе,
-//! запертой PIN. Отдельный токен отвечает на один вопрос — непуста ли
-//! очередь устройства. Сервер хранит хеш токена и ничего о том, когда
-//! по нему спрашивали.
+//! запертой PIN. Отдельный токен открывает две вещи: ответ, непуста ли
+//! очередь устройства, и сами её конверты — шифротекст, без права
+//! подтвердить приём (`/v1/notify/fetch`, 2026-12-19). Сервер хранит хеш
+//! токена и ничего о том, когда по нему спрашивали.
 
 use sqlx::PgPool;
 use subtle::ConstantTimeEq as _;
@@ -67,17 +68,7 @@ pub async fn pending(
     device_id: Uuid,
     token_hash: &[u8; 32],
 ) -> Result<Option<bool>, RepoError> {
-    let stored: Option<Vec<u8>> =
-        sqlx::query_scalar("SELECT token_hash FROM notify_tokens WHERE device_id = $1")
-            .bind(device_id)
-            .fetch_optional(pool)
-            .await?;
-
-    let Some(stored) = stored else {
-        return Ok(None);
-    };
-
-    if !bool::from(stored.as_slice().ct_eq(token_hash.as_slice())) {
+    if !token_matches(pool, device_id, token_hash).await? {
         return Ok(None);
     }
 
@@ -90,4 +81,27 @@ pub async fn pending(
         .fetch_one(pool)
         .await?,
     ))
+}
+
+/// Верен ли токен уведомлений устройства: хеш предъявленного совпадает с
+/// запомненным. Нет устройства или токена — `false`, как и неверный.
+///
+/// Хеш берётся по ключу устройства и сравнивается за постоянное время
+/// (аудит 2026-11-28): время ответа не подсказывает, сколько байт совпало.
+///
+/// # Errors
+///
+/// [`RepoError::Database`] — сбой базы.
+pub async fn token_matches(
+    pool: &PgPool,
+    device_id: Uuid,
+    token_hash: &[u8; 32],
+) -> Result<bool, RepoError> {
+    let stored: Option<Vec<u8>> =
+        sqlx::query_scalar("SELECT token_hash FROM notify_tokens WHERE device_id = $1")
+            .bind(device_id)
+            .fetch_optional(pool)
+            .await?;
+
+    Ok(stored.is_some_and(|stored| bool::from(stored.as_slice().ct_eq(token_hash.as_slice()))))
 }

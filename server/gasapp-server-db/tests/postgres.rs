@@ -352,10 +352,10 @@ async fn a_sealed_repeat_is_known_only_within_the_window() {
             .unwrap();
     let sealed = vec![b"sealed once".to_vec()];
 
-    let first = repo::enqueue_sealed(&pool, device, &sealed, 3600)
+    let first = repo::enqueue_sealed(&pool, device, &sealed, &[], 3600)
         .await
         .unwrap();
-    let again = repo::enqueue_sealed(&pool, device, &sealed, 3600)
+    let again = repo::enqueue_sealed(&pool, device, &sealed, &[], 3600)
         .await
         .unwrap();
     assert_eq!(first.fresh, 1);
@@ -397,11 +397,166 @@ async fn a_sealed_repeat_is_known_only_within_the_window() {
             .unwrap();
     assert_eq!(left, 0, "старый след не стёрт");
 
-    let later = repo::enqueue_sealed(&pool, device, &sealed, 3600)
+    let later = repo::enqueue_sealed(&pool, device, &sealed, &[], 3600)
         .await
         .unwrap();
     assert_eq!(later.fresh, 1, "после окна — новый конверт");
     assert_ne!(later.ids, first.ids);
+}
+
+/// ⚡🔐 «Дошло до телефона» (миграция 0037): забранный по токену конверт
+/// отмечается, и отправителю это видно — но только о конвертах с ключом
+/// доступа. Конверт незнакомца и несекретный путь не отмечаются никогда.
+#[tokio::test]
+async fn only_keyed_envelopes_report_reaching_the_phone() {
+    let pool = require_pool!();
+    let (_account, device) =
+        repo::register_account(&pool, &unique_name("reach"), &key(), &key(), &key())
+            .await
+            .unwrap();
+    let sealed = vec![
+        b"keyed".to_vec(),
+        b"stranger".to_vec(),
+        b"keyed too".to_vec(),
+    ];
+
+    let queued = repo::enqueue_sealed(&pool, device, &sealed, &[true, false, true], 3600)
+        .await
+        .unwrap();
+    let plain = repo::enqueue_envelope(&pool, device, b"plain", 3600)
+        .await
+        .unwrap();
+    let mut all = queued.ids.clone();
+    all.push(plain);
+
+    assert!(
+        repo::reached_among(&pool, &all).await.unwrap().is_empty(),
+        "не забранное — уже «дошло»"
+    );
+
+    assert_eq!(repo::mark_reached(&pool, device, &all).await.unwrap(), 2);
+    let mut reached = repo::reached_among(&pool, &all).await.unwrap();
+    reached.sort();
+    let mut expected = vec![queued.ids[0], queued.ids[2]];
+    expected.sort();
+    assert_eq!(reached, expected, "сообщено не о тех");
+
+    // Повторная отметка ничего не меняет.
+    assert_eq!(repo::mark_reached(&pool, device, &all).await.unwrap(), 0);
+
+    // Чужое устройство не отмечает чужие конверты.
+    let (_other, stranger) =
+        repo::register_account(&pool, &unique_name("reachother"), &key(), &key(), &key())
+            .await
+            .unwrap();
+    let foreign = repo::enqueue_sealed(&pool, stranger, &sealed, &[true], 3600)
+        .await
+        .unwrap();
+    assert_eq!(
+        repo::mark_reached(&pool, device, &foreign.ids)
+            .await
+            .unwrap(),
+        0
+    );
+    assert!(repo::reached_among(&pool, &foreign.ids)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+/// 🔐 Право «от всех» не выдаётся за ключ: отметка «дошло» — только тому,
+/// кто предъявил ключ доступа получателя.
+#[tokio::test]
+async fn sealed_access_tells_a_key_from_anyone() {
+    use gasapp_server_db::repo::SealedAccess;
+    use sha2::{Digest as _, Sha256};
+
+    let pool = require_pool!();
+    let (_account, device) =
+        repo::register_account(&pool, &unique_name("access"), &key(), &key(), &key())
+            .await
+            .unwrap();
+    let secret = b"access key".to_vec();
+    let hash: Vec<u8> = Sha256::digest(&secret).to_vec();
+
+    assert_eq!(
+        repo::check_sealed_sender_access(&pool, device, Some(&secret))
+            .await
+            .unwrap(),
+        SealedAccess::Refused,
+        "без опубликованного ключа — отказ"
+    );
+
+    repo::set_sealed_sender_access(&pool, device, &hash, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        repo::check_sealed_sender_access(&pool, device, Some(&secret))
+            .await
+            .unwrap(),
+        SealedAccess::Key
+    );
+    assert_eq!(
+        repo::check_sealed_sender_access(&pool, device, Some(b"wrong"))
+            .await
+            .unwrap(),
+        SealedAccess::Refused
+    );
+
+    // 🔐 Ключ сменился (блокировка собеседника): прежний принимается, но
+    // «дошло» по нему не сообщается; возврат к нему — снова полный.
+    let next: Vec<u8> = Sha256::digest(b"next key").to_vec();
+    repo::set_sealed_sender_access(&pool, device, &next, false)
+        .await
+        .unwrap();
+    let old = repo::check_sealed_sender_access(&pool, device, Some(&secret))
+        .await
+        .unwrap();
+    assert_eq!(old, SealedAccess::Retired);
+    assert!(old.allowed() && !old.by_key());
+    assert_eq!(
+        repo::check_sealed_sender_access(&pool, device, Some(b"next key"))
+            .await
+            .unwrap(),
+        SealedAccess::Key
+    );
+    for step in 0u8..20 {
+        let fresh: Vec<u8> = Sha256::digest([step]).to_vec();
+        repo::set_sealed_sender_access(&pool, device, &fresh, false)
+            .await
+            .unwrap();
+    }
+    let kept: i32 = sqlx::query_scalar(
+        "SELECT cardinality(retired_hashes) FROM sealed_sender_access WHERE device_id = $1",
+    )
+    .bind(device)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(kept, 16, "прежних ключей копится без предела");
+    assert_eq!(
+        repo::check_sealed_sender_access(&pool, device, Some(&secret))
+            .await
+            .unwrap(),
+        SealedAccess::Refused,
+        "давно вытесненный ключ — отказ"
+    );
+
+    repo::set_sealed_sender_access(&pool, device, &hash, true)
+        .await
+        .unwrap();
+    assert_eq!(
+        repo::check_sealed_sender_access(&pool, device, None)
+            .await
+            .unwrap(),
+        SealedAccess::Anyone
+    );
+    assert_eq!(
+        repo::check_sealed_sender_access(&pool, device, Some(&secret))
+            .await
+            .unwrap(),
+        SealedAccess::Key
+    );
 }
 
 /// 🔐 Очередь получателя не растёт без предела.

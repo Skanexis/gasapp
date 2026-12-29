@@ -166,6 +166,13 @@ pub struct AppState {
     /// устройству. 🔐 Отдельный: чужой мусор не тратит бюджет владельца
     /// (аудит 2026-11-28).
     pub notify_failures_limiter: Mutex<RateLimiter>,
+    /// Ограничитель выборок конвертов по токену уведомлений — по
+    /// устройству (см. [`crate::notify::fetch`]). Тратится только верным
+    /// токеном; неверный — в [`AppState::notify_failures_limiter`].
+    pub notify_fetch_limiter: Mutex<RateLimiter>,
+    /// Ограничитель вопросов «дошло ли до телефона» — по первому номеру
+    /// вопроса (см. [`crate::reached`]).
+    pub sealed_status_limiter: Mutex<RateLimiter>,
 }
 
 /// Сколько вложений узел принимает одновременно.
@@ -309,6 +316,14 @@ impl AppState {
             ))),
             notify_failures_limiter: Mutex::new(RateLimiter::new(rate_limit::per_node(
                 crate::notify::NOTIFY_FAILURES_PER_MINUTE,
+                nodes,
+            ))),
+            notify_fetch_limiter: Mutex::new(RateLimiter::new(rate_limit::per_node(
+                crate::notify::NOTIFY_FETCHES_PER_MINUTE,
+                nodes,
+            ))),
+            sealed_status_limiter: Mutex::new(RateLimiter::new(rate_limit::per_node(
+                crate::reached::STATUS_PER_MINUTE,
                 nodes,
             ))),
         }
@@ -958,6 +973,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/v1/sealed/certificate/:device_id", get(issue_certificate))
         .route("/v1/sealed/report/:device_id", post(report_sealed_sender))
         .route("/v1/sealed/report-key", get(report_evidence_key))
+        // «Дошло до телефона» — анонимный вопрос отправителя по номерам
+        // своих конвертов (`crate::reached`).
+        .route("/v1/sealed/status", post(crate::reached::status))
         // Замеры скорости приложений — мониторинг (`crate::perf`): без
         // подписи и без устройства.
         .route(
@@ -993,6 +1011,10 @@ pub fn router(state: Arc<AppState>) -> Router {
             put(crate::notify::register).delete(crate::notify::unregister),
         )
         .route("/v1/notify/check", post(crate::notify::check))
+        // Конверты по тому же токену — шифротекст, без права подтвердить
+        // приём: пуш будит запертое приложение, и оно скачивает пришедшее,
+        // расшифровка — при входе (`crate::notify::fetch`).
+        .route("/v1/notify/fetch", post(crate::notify::fetch))
         // Проверка готовности узла.
         //
         // 🔐 Не должна торчать в интернет: версия подсказывает
@@ -1853,7 +1875,8 @@ async fn register_push_token(
 /// Похож ли токен на токен провайдера.
 ///
 /// * `fcm` — непустой, до `MAX_PUSH_TOKEN_CHARS`, печатный ASCII;
-/// * `apns`, `apns-sandbox` (отладочная сборка iOS) — hex из 32 байт
+/// * `apns`, `apns-sandbox` (отладочная сборка iOS) и они же с `-quiet`
+///   (уведомления выключены: будить без показа) — hex из 32 байт
 ///   и больше. 🔐 Строже, чем FCM: токен Apple встаёт в путь запроса
 ///   (`/3/device/<токен>`), и без проверки устройство подставило бы
 ///   туда путь или параметр.
@@ -1865,7 +1888,7 @@ pub fn push_token_valid(provider: &str, token: &str) -> bool {
                 && token.len() <= MAX_PUSH_TOKEN_CHARS
                 && token.bytes().all(|byte| byte.is_ascii_graphic())
         }
-        "apns" | "apns-sandbox" => {
+        "apns" | "apns-sandbox" | "apns-quiet" | "apns-sandbox-quiet" => {
             (64..=200).contains(&token.len())
                 && token.len().is_multiple_of(2)
                 && token.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -1949,7 +1972,7 @@ fn note_activity_today(device_id: Uuid) {
 /// Сколько узел держит пустой запрос очереди, если клиент просит ждать
 /// (`?wait=`). Полминуты: дольше — и промежуточные сети рвут соединение
 /// как зависшее, короче — и ожидание не отличается от опроса.
-const MAX_FETCH_WAIT: Duration = Duration::from_secs(25);
+pub(crate) const MAX_FETCH_WAIT: Duration = Duration::from_secs(25);
 
 /// Параметры запроса очереди.
 #[derive(Debug, Default, Deserialize)]
@@ -2494,7 +2517,7 @@ async fn send_sealed_message(
     State(state): State<Arc<AppState>>,
     Json(request): Json<SealedSendRequest>,
 ) -> Result<Json<Uuid>, ApiError> {
-    let sealed = admit_sealed(
+    let admitted = admit_sealed(
         &state,
         &request,
         &mut HashMap::new(),
@@ -2509,7 +2532,8 @@ async fn send_sealed_message(
     let queued = repo::enqueue_sealed(
         &state.pool,
         request.destination_device_id,
-        std::slice::from_ref(&sealed),
+        std::slice::from_ref(&admitted.sealed),
+        &[admitted.reportable],
         i64::try_from(ENVELOPE_TTL.as_secs()).unwrap_or(i64::MAX),
     )
     .await?;
@@ -2586,10 +2610,14 @@ async fn send_sealed_batch(
     // Отпечаток discovery получателя — один на серию (устройство одно).
     let mut current = None;
     let mut admitted = Vec::with_capacity(batch.messages.len());
+    let mut reportable = Vec::with_capacity(batch.messages.len());
     let mut refused = None;
     for request in &batch.messages {
         match admit_sealed(&state, request, &mut known_keys, &mut current, now).await {
-            Ok(sealed) => admitted.push(sealed),
+            Ok(accepted) => {
+                admitted.push(accepted.sealed);
+                reportable.push(accepted.reportable);
+            }
             Err(error) => {
                 refused = Some(error);
                 break;
@@ -2604,6 +2632,7 @@ async fn send_sealed_batch(
         &state.pool,
         destination,
         &admitted,
+        &reportable,
         i64::try_from(ENVELOPE_TTL.as_secs()).unwrap_or(i64::MAX),
     )
     .await?;
@@ -2652,6 +2681,17 @@ fn wake_recipient(state: &Arc<AppState>, device_id: Uuid, quiet: bool) {
     });
 }
 
+/// Принятый конверт ([`admit_sealed`]).
+struct Admitted {
+    /// Конверт, готовый в очередь.
+    sealed: Vec<u8>,
+    /// Отправитель предъявил ключ доступа получателя — собеседник: ему
+    /// можно сообщать, что конверт дошёл до телефона (`crate::reached`).
+    /// Незнакомцу по работе первого контакта и отправке «от всех» без
+    /// ключа — нет.
+    reportable: bool,
+}
+
 /// Право на анонимную отправку одного конверта: ключ доступа получателя
 /// либо работа первого контакта; тратит бюджет получателя. Возвращает
 /// конверт, готовый в очередь.
@@ -2661,10 +2701,10 @@ fn wake_recipient(state: &Arc<AppState>, device_id: Uuid, quiet: bool) {
 async fn admit_sealed(
     state: &AppState,
     request: &SealedSendRequest,
-    known_keys: &mut HashMap<Option<Vec<u8>>, bool>,
+    known_keys: &mut HashMap<Option<Vec<u8>>, repo::SealedAccess>,
     current: &mut Option<String>,
     now: i64,
-) -> Result<Vec<u8>, ApiError> {
+) -> Result<Admitted, ApiError> {
     let key = rate_limit::key_from_addr(
         &state.limiter_salt,
         &request.destination_device_id.to_string(),
@@ -2677,7 +2717,7 @@ async fn admit_sealed(
 
     let sealed = decode_hex(&request.sealed)?;
 
-    let by_key = if let Some(known) = known_keys.get(&access_key) {
+    let access = if let Some(known) = known_keys.get(&access_key) {
         *known
     } else {
         let checked = repo::check_sealed_sender_access(
@@ -2689,6 +2729,8 @@ async fn admit_sealed(
         known_keys.insert(access_key, checked);
         checked
     };
+    // Право по ключу — и ключом доступа, и правилом получателя «от всех».
+    let by_key = access.allowed();
 
     // 🔐 Первый контакт: ключа доступа у отправителя ещё нет, и право
     // на анонимную отправку доказывается работой над этим конвертом
@@ -2768,7 +2810,10 @@ async fn admit_sealed(
         }
     }
 
-    Ok(sealed)
+    Ok(Admitted {
+        sealed,
+        reportable: access.by_key(),
+    })
 }
 
 /// Отпечаток того, что discovery ответил бы сейчас на имя владельца

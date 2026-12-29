@@ -155,14 +155,26 @@ fn jwt(
 /// Одно HTTP/2-соединение с хостом провайдера; переоткрывается при обрыве.
 struct H2 {
     host: &'static str,
-    sender: Mutex<Option<SendRequest<Full<Bytes>>>>,
+    sender: Mutex<Open>,
 }
+
+/// Открытое соединение и его номер: по номеру оборвавшееся выбрасывает
+/// тот, кто заметил обрыв, не трогая уже открытого заново.
+#[derive(Default)]
+struct Open {
+    number: u64,
+    sender: Option<SendRequest<Full<Bytes>>>,
+}
+
+/// Сколько ждать ответа провайдера: обычно — доли секунды. Дольше —
+/// соединение умерло молча (NAT, перезапуск у провайдера): открыть новое.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 
 impl H2 {
     fn new(host: &'static str) -> Self {
         Self {
             host,
-            sender: Mutex::new(None),
+            sender: Mutex::new(Open::default()),
         }
     }
 
@@ -203,25 +215,69 @@ impl H2 {
     }
 
     /// Отправляет запрос; ответ — код и тело (до 64 КБ).
+    ///
+    /// 🔴 Соединение, умершее молча, прежде теряло пуш: сбой писался в
+    /// журнал, и человек узнавал о сообщении, только открыв приложение.
+    /// Теперь — ещё раз, по новому соединению.
     async fn send(
         &self,
         request: Request<Full<Bytes>>,
     ) -> Result<(StatusCode, Vec<u8>), SendError> {
-        let mut guard = self.sender.lock().await;
-        let usable = match guard.as_mut() {
-            Some(sender) => sender.ready().await.is_ok(),
-            None => false,
-        };
-        if !usable {
-            *guard = Some(Self::connect(self.host).await?);
+        match self.attempt(request.clone()).await {
+            Err(SendError::Transport) => self.attempt(request).await,
+            done => done,
         }
-        let sender = guard.as_mut().ok_or(SendError::Transport)?;
+    }
 
+    /// Готовое соединение — своё у каждой отправки (HTTP/2 ведёт их
+    /// одновременно). ⚡ Замок — только на время открытия: прежде он
+    /// держался и на ответ провайдера, и пуши уходили строго по одному.
+    async fn sender(&self) -> Result<(u64, SendRequest<Full<Bytes>>), SendError> {
+        let mut open = self.sender.lock().await;
+        let number = open.number;
+        if let Some(sender) = open.sender.as_mut() {
+            if sender.ready().await.is_ok() {
+                return Ok((number, sender.clone()));
+            }
+        }
+        let fresh = tokio::time::timeout(ANSWER_TIMEOUT, Self::connect(self.host))
+            .await
+            .map_err(|_| SendError::Transport)??;
+        open.number = open.number.wrapping_add(1);
+        open.sender = Some(fresh.clone());
+        Ok((open.number, fresh))
+    }
+
+    /// Соединение `number` оборвалось — следующая отправка откроет новое.
+    async fn drop_connection(&self, number: u64) {
+        let mut open = self.sender.lock().await;
+        if open.number == number {
+            open.sender = None;
+        }
+    }
+
+    async fn attempt(
+        &self,
+        request: Request<Full<Bytes>>,
+    ) -> Result<(StatusCode, Vec<u8>), SendError> {
+        let (number, sender) = self.sender().await?;
+        let answer = tokio::time::timeout(ANSWER_TIMEOUT, Self::exchange(sender, request))
+            .await
+            .unwrap_or(Err(SendError::Transport));
+        if matches!(answer, Err(SendError::Transport)) {
+            self.drop_connection(number).await;
+        }
+        answer
+    }
+
+    async fn exchange(
+        mut sender: SendRequest<Full<Bytes>>,
+        request: Request<Full<Bytes>>,
+    ) -> Result<(StatusCode, Vec<u8>), SendError> {
         let response = sender
             .send_request(request)
             .await
             .map_err(|_| SendError::Transport)?;
-        drop(guard);
 
         let status = response.status();
         let body = http_body_util::Limited::new(response.into_body(), 64 * 1024)
@@ -322,6 +378,15 @@ impl Apns {
         })
     }
 
+    /// Нагрузка для телефона с выключенными уведомлениями (`apns-quiet`):
+    /// только разрешение разбудить приложение — ни текста, ни звука.
+    /// Приложение забирает конверты, не расшифровывая
+    /// (`POST /v1/notify/fetch`), и они на месте, когда человек войдёт.
+    #[must_use]
+    pub fn quiet_payload() -> serde_json::Value {
+        serde_json::json!({ "aps": { "content-available": 1 } })
+    }
+
     /// Объявление всем: готовый текст, который показывает сама iOS —
     /// без кода приложения (так его увидят и версии, которые сами не
     /// умеют сказать «обновитесь»). 🔐 Только текст объявления, без
@@ -347,6 +412,12 @@ impl Apns {
             .await
     }
 
+    /// Тихий пуш: разбудить, ничего не показав.
+    async fn send_quiet(&self, token: &str, sandbox: bool) -> Result<Outcome, SendError> {
+        self.send_payload(token, sandbox, &Self::quiet_payload(), None)
+            .await
+    }
+
     /// Метка замены пуша о сообщении: нет — каждый показывается сам.
     pub const MESSAGE_COLLAPSE: Option<&'static str> = None;
     /// Метка замены объявления: новое объявление заменяет прежнее.
@@ -365,11 +436,21 @@ impl Apns {
         payload: &serde_json::Value,
         collapse: Option<&str>,
     ) -> Result<Request<Full<Bytes>>, SendError> {
+        // Apple требует: пуш без показа — `background` с приоритетом 5;
+        // с десяткой он отвергается.
+        let shown = payload
+            .get("aps")
+            .is_some_and(|aps| aps.get("alert").is_some());
+        let (kind, priority) = if shown {
+            ("alert", "10")
+        } else {
+            ("background", "5")
+        };
         let mut request = Request::post(format!("https://{host}/3/device/{token}"))
             .header("authorization", format!("bearer {bearer}"))
             .header("apns-topic", &self.topic)
-            .header("apns-push-type", "alert")
-            .header("apns-priority", "10");
+            .header("apns-push-type", kind)
+            .header("apns-priority", priority);
         if let Some(collapse) = collapse {
             request = request.header("apns-collapse-id", collapse);
         }
@@ -394,13 +475,7 @@ impl Apns {
         } else {
             &self.production
         };
-        let request = self.request(
-            host.host,
-            token,
-            &self.bearer().await?,
-            payload,
-            collapse,
-        )?;
+        let request = self.request(host.host, token, &self.bearer().await?, payload, collapse)?;
 
         let (status, body) = host.send(request).await?;
         let reason = serde_json::from_slice::<serde_json::Value>(&body)
@@ -702,6 +777,8 @@ impl Pusher {
         let outcome = match (token.provider.as_str(), &self.apns, &self.fcm) {
             ("apns", Some(apns), _) => apns.send(&token.token, false).await,
             ("apns-sandbox", Some(apns), _) => apns.send(&token.token, true).await,
+            ("apns-quiet", Some(apns), _) => apns.send_quiet(&token.token, false).await,
+            ("apns-sandbox-quiet", Some(apns), _) => apns.send_quiet(&token.token, true).await,
             ("fcm", _, Some(fcm)) => fcm.send(&token.token).await,
             // Провайдер не настроен на этой установке — молча: токен
             // не мёртв, просто будить нечем.
@@ -910,6 +987,33 @@ mod tests {
         );
     }
 
+    /// Уведомления выключены: телефон будится, но ничего не показывает —
+    /// и заголовки те, без которых Apple такой пуш отвергает.
+    #[test]
+    fn a_quiet_push_wakes_without_showing_anything() {
+        assert_eq!(
+            Apns::quiet_payload().to_string(),
+            r#"{"aps":{"content-available":1}}"#
+        );
+        let apns = Apns::new(
+            &test_p8(),
+            "ABC123DEFG",
+            "TEAM123456",
+            "org.gasapp.messenger",
+        )
+        .unwrap();
+        let quiet = apns
+            .request("host", "aa", "jwt", &Apns::quiet_payload(), None)
+            .unwrap();
+        assert_eq!(quiet.headers()["apns-push-type"], "background");
+        assert_eq!(quiet.headers()["apns-priority"], "5");
+        let shown = apns
+            .request("host", "aa", "jwt", &Apns::payload(), None)
+            .unwrap();
+        assert_eq!(shown.headers()["apns-push-type"], "alert");
+        assert_eq!(shown.headers()["apns-priority"], "10");
+    }
+
     #[test]
     fn announcements_carry_only_the_announcement() {
         let apns = Apns::announcement("Обновите", "Установите 1.3");
@@ -957,10 +1061,22 @@ mod tests {
     /// одному на сообщение. Объявление — по-прежнему одно.
     #[test]
     fn message_pushes_do_not_collapse_but_announcements_do() {
-        let apns = Apns::new(&test_p8(), "ABC123DEFG", "TEAM123456", "org.gasapp.messenger").unwrap();
+        let apns = Apns::new(
+            &test_p8(),
+            "ABC123DEFG",
+            "TEAM123456",
+            "org.gasapp.messenger",
+        )
+        .unwrap();
 
         let message = apns
-            .request("api.push.apple.com", "tok", "jwt", &Apns::payload(), Apns::MESSAGE_COLLAPSE)
+            .request(
+                "api.push.apple.com",
+                "tok",
+                "jwt",
+                &Apns::payload(),
+                Apns::MESSAGE_COLLAPSE,
+            )
             .unwrap();
         assert!(message.headers().get("apns-collapse-id").is_none());
         assert_eq!(message.headers()["apns-priority"], "10");

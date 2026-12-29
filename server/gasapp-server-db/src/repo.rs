@@ -769,10 +769,12 @@ pub async fn enqueue_envelope(
 const QUEUE_LOCK_SEED: i64 = 0x4741_5351_5545_5545; // "GASQUEUE"
 
 /// Постановка конверта в очередь: время — с точностью до часа, позиция —
-/// следующая в очереди получателя (см. [`enqueue_envelope`]).
+/// следующая в очереди получателя (см. [`enqueue_envelope`]). `$5` —
+/// отметка «дошло до телефона» (миграция 0037): `FALSE` — отправителю её
+/// можно сообщать, `NULL` — нельзя ([`enqueue_sealed`]).
 const INSERT_ENVELOPE: &str = "
     INSERT INTO envelopes
-        (envelope_id, destination_device_id, ciphertext, queued_at, expires_at, queue_position)
+        (envelope_id, destination_device_id, ciphertext, queued_at, expires_at, queue_position, reached)
     VALUES (
         $1, $2, $3,
         date_trunc('hour', now()),
@@ -780,7 +782,8 @@ const INSERT_ENVELOPE: &str = "
         COALESCE(
             (SELECT MAX(queue_position) FROM envelopes WHERE destination_device_id = $2),
             0
-        ) + 1
+        ) + 1,
+        $5
     )
 ";
 
@@ -799,11 +802,16 @@ pub async fn enqueue_envelopes(
     ciphertexts: &[Vec<u8>],
     ttl_seconds: i64,
 ) -> Result<Vec<Uuid>, RepoError> {
-    Ok(
-        enqueue(pool, destination_device_id, ciphertexts, ttl_seconds, false)
-            .await?
-            .ids,
+    Ok(enqueue(
+        pool,
+        destination_device_id,
+        ciphertexts,
+        &[],
+        ttl_seconds,
+        false,
     )
+    .await?
+    .ids)
 }
 
 /// Сколько секунд помнить принятый запечатанный конверт, чтобы узнать
@@ -833,6 +841,11 @@ pub struct Queued {
 /// Порядок, транзакция и потолок очереди — как у [`enqueue_envelopes`];
 /// повторы места в очереди не занимают.
 ///
+/// `reportable` — по позиции: отправитель предъявил ключ доступа
+/// получателя, и ему можно сообщать, что конверт дошёл до телефона
+/// ([`reached_among`], миграция 0037). Нет позиции — нельзя. У повтора
+/// остаётся отметка первого.
+///
 /// # Errors
 ///
 /// Как у [`enqueue_envelope`].
@@ -840,16 +853,27 @@ pub async fn enqueue_sealed(
     pool: &PgPool,
     destination_device_id: Uuid,
     ciphertexts: &[Vec<u8>],
+    reportable: &[bool],
     ttl_seconds: i64,
 ) -> Result<Queued, RepoError> {
-    enqueue(pool, destination_device_id, ciphertexts, ttl_seconds, true).await
+    enqueue(
+        pool,
+        destination_device_id,
+        ciphertexts,
+        reportable,
+        ttl_seconds,
+        true,
+    )
+    .await
 }
 
-/// Постановка серии; `once` — узнавать повтор ([`enqueue_sealed`]).
+/// Постановка серии; `once` — узнавать повтор ([`enqueue_sealed`]),
+/// `reportable` — как там.
 async fn enqueue(
     pool: &PgPool,
     destination_device_id: Uuid,
     ciphertexts: &[Vec<u8>],
+    reportable: &[bool],
     ttl_seconds: i64,
     once: bool,
 ) -> Result<Queued, RepoError> {
@@ -906,7 +930,7 @@ async fn enqueue(
     let mut fresh = 0_usize;
     // Новые конверты этой серии — чтобы и повтор внутри неё узнать.
     let mut this_batch: HashMap<&[u8], Uuid> = HashMap::new();
-    for (ciphertext, known) in ciphertexts.iter().zip(known) {
+    for (position, (ciphertext, known)) in ciphertexts.iter().zip(known).enumerate() {
         let repeat = known.or_else(|| {
             once.then(|| this_batch.get(ciphertext.as_slice()).copied())
                 .flatten()
@@ -916,11 +940,19 @@ async fn enqueue(
             continue;
         }
         let envelope_id = Uuid::new_v4();
+        // 🔐 `NULL` — отметку «дошло» никому не сообщать; `FALSE` — можно,
+        // собеседнику с ключом доступа (миграция 0037).
+        let reached = reportable
+            .get(position)
+            .copied()
+            .unwrap_or(false)
+            .then_some(false);
         sqlx::query(INSERT_ENVELOPE)
             .bind(envelope_id)
             .bind(destination_device_id)
             .bind(ciphertext)
             .bind(ttl_seconds)
+            .bind(reached)
             .execute(&mut *transaction)
             .await?;
         if once {
@@ -1078,6 +1110,67 @@ pub async fn fetch_envelopes_except(
             queued_at_bucketed: bucket_to_hour(queued_at),
         })
         .collect())
+}
+
+/// Сколько номеров конвертов принимает один вопрос «дошло ли»
+/// ([`reached_among`], `POST /v1/sealed/status`).
+pub const MAX_REACHED_QUERY: usize = 64;
+
+/// Отмечает конверты устройства забранными его телефоном — по токену
+/// уведомлений, без расшифровки (`POST /v1/notify/fetch`, миграция 0037).
+/// Отмечаются только те, о которых можно сообщать отправителю
+/// (`reached = FALSE`); прочие остаются `NULL`. Возвращает, сколько
+/// отмечено.
+///
+/// # Errors
+///
+/// [`RepoError::Database`] — сбой базы.
+pub async fn mark_reached(
+    pool: &PgPool,
+    device_id: Uuid,
+    envelope_ids: &[Uuid],
+) -> Result<u64, RepoError> {
+    if envelope_ids.is_empty() {
+        return Ok(0);
+    }
+    let done = sqlx::query(
+        "UPDATE envelopes SET reached = TRUE
+         WHERE destination_device_id = $1 AND envelope_id = ANY($2) AND reached = FALSE",
+    )
+    .bind(device_id)
+    .bind(envelope_ids)
+    .execute(pool)
+    .await?;
+
+    Ok(done.rows_affected())
+}
+
+/// Какие из названных конвертов уже забраны телефоном получателя
+/// ([`mark_reached`]) — для отправителя, анонимно
+/// (`POST /v1/sealed/status`).
+///
+/// 🔐 Ответ — только «забран»: о конверте незнакомца (`reached` `NULL`),
+/// неизвестном номере и уже удалённом после подтверждения он одинаково
+/// молчит. «Удалён» выдавал бы, что получатель открыл приложение, — это
+/// отправитель узнаёт из квитанции, а незнакомец не узнаёт вовсе.
+/// Номеров — не больше [`MAX_REACHED_QUERY`]: лишние не смотрятся.
+///
+/// # Errors
+///
+/// [`RepoError::Database`] — сбой базы.
+pub async fn reached_among(pool: &PgPool, envelope_ids: &[Uuid]) -> Result<Vec<Uuid>, RepoError> {
+    let asked = envelope_ids
+        .get(..envelope_ids.len().min(MAX_REACHED_QUERY))
+        .unwrap_or_default();
+    if asked.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT envelope_id FROM envelopes WHERE envelope_id = ANY($1) AND reached IS TRUE",
+    )
+    .bind(asked)
+    .fetch_all(pool)
+    .await?)
 }
 
 /// Удаляет доставленный конверт.
@@ -1575,7 +1668,16 @@ pub async fn device_subject(pool: &PgPool, device_id: Uuid) -> Result<DeviceSubj
     })
 }
 
+/// Сколько прежних ключей доступа помнится: каждый — одна блокировка
+/// собеседника.
+const MAX_RETIRED_ACCESS: i32 = 16;
+
 /// Сохраняет хеш ключа доступа устройства.
+///
+/// Сменившийся ключ не пропадает, а уходит в прежние: конверт с ним
+/// принимается ([`SealedAccess::Retired`]) — собеседник, ещё не получивший
+/// нового, пишет без сбоя, — но «дошло до телефона» по нему не сообщается
+/// (миграция 0037).
 ///
 /// 🔐 Принимается именно хеш: сам ключ сервер знать не должен, иначе
 /// утечка дампа позволила бы писать анонимно любому пользователю.
@@ -1594,7 +1696,17 @@ pub async fn set_sealed_sender_access(
         INSERT INTO sealed_sender_access (device_id, access_key_hash, allow_from_anyone, updated_at)
         VALUES ($1, $2, $3, now())
         ON CONFLICT (device_id) DO UPDATE
-            SET access_key_hash = EXCLUDED.access_key_hash,
+            SET retired_hashes = CASE
+                    WHEN sealed_sender_access.access_key_hash = EXCLUDED.access_key_hash
+                        THEN sealed_sender_access.retired_hashes
+                    ELSE (
+                        ARRAY[sealed_sender_access.access_key_hash]
+                        || array_remove(
+                            sealed_sender_access.retired_hashes, EXCLUDED.access_key_hash
+                        )
+                    )[1:$4]
+                END,
+                access_key_hash = EXCLUDED.access_key_hash,
                 allow_from_anyone = EXCLUDED.allow_from_anyone,
                 updated_at = now()
         ",
@@ -1602,16 +1714,45 @@ pub async fn set_sealed_sender_access(
     .bind(device_id)
     .bind(access_key_hash)
     .bind(allow_from_anyone)
+    .bind(MAX_RETIRED_ACCESS)
     .execute(pool)
     .await?;
 
     Ok(())
 }
 
+/// Чем разрешена анонимная отправка ([`check_sealed_sender_access`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SealedAccess {
+    /// Не разрешена.
+    Refused,
+    /// Получатель принимает «от всех», а ключ его не предъявлен.
+    Anyone,
+    /// Предъявлен прежний ключ: собеседник, ещё не получивший нового, — или
+    /// заблокированный. Принять, но «дошло до телефона» не сообщать.
+    Retired,
+    /// Предъявлен ключ доступа получателя — это его собеседник.
+    Key,
+}
+
+impl SealedAccess {
+    /// Отправку можно принять.
+    #[must_use]
+    pub const fn allowed(self) -> bool {
+        !matches!(self, Self::Refused)
+    }
+
+    /// Предъявлен ключ доступа: собеседник, а не кто угодно.
+    #[must_use]
+    pub const fn by_key(self) -> bool {
+        matches!(self, Self::Key)
+    }
+}
+
 /// Проверяет предъявленный ключ доступа получателя.
 ///
-/// Возвращает `true`, если анонимную отправку этому устройству
-/// разрешено принять.
+/// Возвращает, разрешено ли принять анонимную отправку этому устройству
+/// и чем: ключом доступа или правилом «от всех» ([`SealedAccess`]).
 ///
 /// # 🔐 Про сравнение
 ///
@@ -1626,9 +1767,10 @@ pub async fn check_sealed_sender_access(
     pool: &PgPool,
     device_id: Uuid,
     presented_key: Option<&[u8]>,
-) -> Result<bool, RepoError> {
-    let row: Option<(Vec<u8>, bool)> = sqlx::query_as(
-        "SELECT access_key_hash, allow_from_anyone FROM sealed_sender_access WHERE device_id = $1",
+) -> Result<SealedAccess, RepoError> {
+    let row: Option<(Vec<u8>, bool, Vec<Vec<u8>>)> = sqlx::query_as(
+        "SELECT access_key_hash, allow_from_anyone, retired_hashes
+         FROM sealed_sender_access WHERE device_id = $1",
     )
     .bind(device_id)
     .fetch_optional(pool)
@@ -1637,21 +1779,33 @@ pub async fn check_sealed_sender_access(
     // Устройство не публиковало ключ доступа — значит, анонимную
     // отправку не включало. Отказ, а не разрешение: умолчание обязано
     // быть в пользу тишины.
-    let Some((stored_hash, allow_from_anyone)) = row else {
-        return Ok(false);
+    let Some((stored_hash, allow_from_anyone, retired)) = row else {
+        return Ok(SealedAccess::Refused);
     };
 
-    if allow_from_anyone {
-        return Ok(true);
-    }
-
-    let Some(presented) = presented_key else {
-        return Ok(false);
+    // Ключ сверяется и при «от всех»: собеседнику с ключом можно сообщать,
+    // что конверт дошёл (миграция 0037), кому угодно — нет.
+    let presented = presented_key.map(Sha256::digest);
+    let same = |stored: &[u8]| {
+        presented
+            .as_ref()
+            .is_some_and(|presented| bool::from(presented.as_slice().ct_eq(stored)))
     };
+    let matched = same(&stored_hash);
+    // Без короткого замыкания: время ответа не говорит, какой из прежних.
+    let was = retired
+        .iter()
+        .fold(false, |found, stored| found | same(stored));
 
-    let presented_hash = Sha256::digest(presented);
-
-    Ok(bool::from(presented_hash.as_slice().ct_eq(&stored_hash)))
+    Ok(if matched {
+        SealedAccess::Key
+    } else if was {
+        SealedAccess::Retired
+    } else if allow_from_anyone {
+        SealedAccess::Anyone
+    } else {
+        SealedAccess::Refused
+    })
 }
 
 /// Записывает жалобу на отправителя.
