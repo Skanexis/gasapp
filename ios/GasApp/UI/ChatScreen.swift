@@ -34,6 +34,11 @@ struct MessageRow: Identifiable, Equatable {
     var reactions: [ReactionCell] = []
     /// Своё вложение, которое ещё уходит: показывается сразу, до сети.
     var upload: PendingUpload?
+    /// Приложены только фото и видео: пузырь — рамкой вокруг снимка.
+    /// Считается при чтении переписки, не при отрисовке.
+    var pictures = false
+
+    var showsPictures: Bool { pictures || upload?.kind == .photo || upload?.kind == .video }
 }
 
 /// Реакция под сообщением.
@@ -1230,7 +1235,10 @@ struct ChatScreen: View {
             let limit = Int(attachmentPreviewLimit())
             let poster = upload.thumbnail
             let (bytes, preview) = try await Background.run {
-                (try Data(contentsOf: url, options: .mappedIfSafe),
+                // Целиком в память, а не отображением: файл защищён, и у
+                // запертого телефона чтение страницы, которой в памяти ещё
+                // нет, закрыло бы приложение.
+                (try Data(contentsOf: url),
                  poster.flatMap(UIImage.init(data:)).flatMap { VideoExporter.preview(from: $0, limit: limit) })
             }
             return FfiAttachmentFile(kind: .video, bytes: bytes, name: "video.mp4", description: nil,
@@ -1461,7 +1469,8 @@ struct ChatScreen: View {
                                        buttons: item.buttons.map { $0.map { ButtonCell(label: $0.label, isLink: $0.isLink, isWebApp: $0.isWebApp) } },
                                        time: formatBubbleTime(message.timestamp), startsDay: startsDay,
                                        replyTo: message.replyTo,
-                                       reactions: message.reactions.map { ReactionCell(emoji: $0.emoji, mine: $0.mine) }))
+                                       reactions: message.reactions.map { ReactionCell(emoji: $0.emoji, mine: $0.mine) },
+                                       pictures: AttachmentLabel.arePictures(item.attachments)))
             }
             // ⚡ В переписке кнопка мини-приложения: Tor заранее прогревает
             // onion-сайты из сборки, и окно откроется на готовой цепочке.
@@ -2258,6 +2267,11 @@ struct MessageBubble: View, Equatable {
     private var bubble: some View {
         // Место на карте — карточкой, а не текстом с адресом сайта.
         let place = LocationMessage(text: message.text)
+        // Снимок — до краёв пузыря, без полей; один, без подписи — и время
+        // поверх него, а не пустой строкой под ним (как в Telegram).
+        let framed = place == nil && message.showsPictures
+        let bare = framed && message.text.isEmpty && message.reactions.isEmpty
+        let inset: CGFloat = framed ? 8 : 0
         return BubbleColumn(spacing: 4) {
             if message.replyTo != nil {
                 QuoteView(quote: quote, peerName: peerName, onOutgoing: message.outgoing)
@@ -2277,29 +2291,49 @@ struct MessageBubble: View, Equatable {
                     LocalUpload(upload: upload, sending: message.status == .pending)
                 }
             }
-            if message.reactions.isEmpty {
+            if bare {
+                EmptyView()
+            } else if message.reactions.isEmpty {
                 if message.text.isEmpty || place != nil {
                     // Только вложение: время — строкой под ним, справа.
                     HStack { Spacer(minLength: 0); meta }
                 } else {
                     textWithMeta
+                        .padding(.horizontal, inset).padding(.bottom, inset / 3)
+                        // Подпись переносится по ширине снимка, а не
+                        // растягивает пузырь шире него.
+                        .layoutValue(key: BubbleColumn.WidthCap.self, value: framed ? 240 : .infinity)
                 }
             } else {
                 // С реакциями: текст, а под ним — реакции слева и время
                 // справа, одной строкой, как в Telegram.
-                if !message.text.isEmpty, place == nil { plainText }
+                if !message.text.isEmpty, place == nil {
+                    plainText
+                        .padding(.horizontal, inset)
+                        .layoutValue(key: BubbleColumn.WidthCap.self, value: framed ? 240 : .infinity)
+                }
                 HStack(alignment: .bottom, spacing: 8) {
                     ReactionChips(reactions: message.reactions, onOutgoing: message.outgoing, onTap: onReaction)
                     Spacer(minLength: 0)
                     meta
                 }
                 .padding(.top, 1)
+                .padding(.horizontal, inset).padding(.bottom, inset / 3)
                 .transition(.opacity)
             }
         }
-        .padding(.horizontal, 11)
-        .padding(.top, 7)
-        .padding(.bottom, 6)
+        .overlay(alignment: .bottomTrailing) {
+            if bare {
+                meta
+                    .padding(.horizontal, 7).padding(.vertical, 3)
+                    .background(Capsule().fill(.black.opacity(0.5)))
+                    .padding(6)
+                    .allowsHitTesting(false)
+            }
+        }
+        .padding(.horizontal, framed ? 3 : 11)
+        .padding(.top, framed && message.replyTo == nil ? 3 : 7)
+        .padding(.bottom, framed ? 3 : 6)
         .background(bubbleShape.fill(message.outgoing ? Self.outgoingFill : AnyShapeStyle(GasAppColor.bgCard)))
         // Входящий — тонкой кромкой: на звёздном фоне край пузыря читается.
         .overlay {
@@ -2398,6 +2432,11 @@ struct MessageBubble: View, Equatable {
         return gap + clock + ticks
     }
 
+    /// Время лежит поверх снимка, а не на пузыре.
+    private var onPicture: Bool {
+        message.showsPictures && message.text.isEmpty && message.reactions.isEmpty
+    }
+
     private var meta: some View {
         HStack(spacing: 3) {
             Text(time)
@@ -2411,7 +2450,7 @@ struct MessageBubble: View, Equatable {
         }
         .animation(.snappy(duration: 0.2), value: message.status)
         .font(GasFont.text(11))
-        .foregroundStyle(metaColor)
+        .foregroundStyle(onPicture ? .white : metaColor)
         .fixedSize()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(message.outgoing
@@ -3066,7 +3105,7 @@ struct LocalUpload: View {
                     .resizable()
                     .scaledToFit()
                     .frame(maxWidth: 260, maxHeight: 320)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .overlay { if sending { UploadRing(ticket: upload.ticket) } }
                     .accessibilityLabel(L10n.t("Фото", "Photo", "Foto"))
             }

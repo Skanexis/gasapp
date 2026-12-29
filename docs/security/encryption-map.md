@@ -73,6 +73,8 @@ Subscriber counts, views and reactions are server statistics, not signed.
 | Messages, contacts, keys, channel keys | SQLCipher database; its key is wrapped by a hardware-backed key (Android Keystore) and unlocked by the PIN | `crates/gasapp-storage`, `crates/gasapp-keystore` |
 | App lock | 6-digit PIN with Argon2id and attempt limits | `crates/gasapp-core/src/lock.rs` |
 | Vault for files | Second factor, separate key | `crates/gasapp-core/src/vault.rs` |
+| Decrypted photos, videos and files you open | Memory only, dropped when the app locks; a received video is played from memory, not from a file | `ios/GasApp/UI/AttachmentView.swift`, `ios/GasApp/Media/MemoryVideo.swift` |
+| A video you shoot or pick, before it is sent (iPhone) | A temporary file, readable only while the phone is unlocked; erased after sending, when the app locks and at the next launch. Not added to Photos | `ios/GasApp/Media/MediaFiles.swift` |
 | Screenshots, recent-apps preview | Blocked by default | `android/.../core/SecureWindow.kt` |
 | System backups | Disabled (`allowBackup=false`, extraction rules exclude everything) | `AndroidManifest.xml` |
 | Backup file you create | Zero-knowledge: Argon2id from a 256-bit recovery key, XChaCha20-Poly1305; without the key it is noise | `crates/gasapp-backup` |

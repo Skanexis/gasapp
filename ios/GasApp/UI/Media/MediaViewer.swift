@@ -25,6 +25,8 @@ struct MediaViewer: View {
     @State private var chrome = true
     @State private var pull: CGFloat = 0
     @State private var note: String?
+    /// Снимок не скачался — сказать, а не крутить колесо вечно.
+    @State private var missing = false
 
     init(descriptor: Data, info: FfiAttachmentInfo, image: UIImage? = nil, onClose: @escaping () -> Void) {
         self.descriptor = descriptor
@@ -99,6 +101,10 @@ struct MediaViewer: View {
             ZoomableImage(image: shown, onTap: { withAnimation(.easeOut(duration: 0.18)) { chrome.toggle() } },
                           onPull: { pull = $0 }, onRelease: release)
                 .ignoresSafeArea()
+        } else if missing {
+            Label(L10n.t("Фото не загрузилось", "The photo did not load", "La foto non si è caricata"),
+                  systemImage: "exclamationmark.triangle")
+                .font(GasFont.callout).foregroundStyle(.white)
         } else {
             ProgressView().tint(.white)
         }
@@ -172,7 +178,15 @@ struct MediaViewer: View {
         guard isVideo else {
             // Снимок в полном размере: в пузыре — уменьшенный до экрана, и
             // при увеличении он был бы мыльным.
-            guard let bytes = AttachmentCache.shared.get(descriptor) else { return }
+            var known = AttachmentCache.shared.get(descriptor)
+            if known == nil {
+                // Открыли раньше, чем снимок скачался (из «Медиа»), либо он
+                // уже вытеснен из памяти.
+                full = await AttachmentImages.image(descriptor)
+                known = AttachmentCache.shared.get(descriptor)
+                if full == nil, image == nil { missing = true }
+            }
+            guard let bytes = known else { return }
             let large = (try? await Background.run { PhotoRenderer.decode(bytes, maxSide: 3400).map { UIImage(cgImage: $0) } }) ?? nil
             if let large { full = large }
             return
@@ -484,7 +498,7 @@ struct VideoPoster<Overlay: View>: View {
     @ViewBuilder let overlay: Overlay
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         // Без кадра (старая версия у собеседника) — обычный лежащий прямоугольник.
         let size = CropState.fit(image?.size ?? CGSize(width: 16, height: 10), in: CGSize(width: 260, height: 320))
         ZStack {
@@ -500,17 +514,20 @@ struct VideoPoster<Overlay: View>: View {
         .frame(width: max(size.width, 140), height: max(size.height, 120))
         .clipShape(shape)
         .overlay(alignment: .topLeading) {
-            Text(label)
-                .font(GasFont.text(11, .semibold)).monospacedDigit().foregroundStyle(.white)
-                .padding(.horizontal, 7).padding(.vertical, 3)
-                .background(Capsule().fill(.black.opacity(0.55)))
-                .padding(7)
+            if !label.isEmpty {
+                Text(label)
+                    .font(GasFont.text(11, .semibold)).monospacedDigit().foregroundStyle(.white)
+                    .padding(.horizontal, 7).padding(.vertical, 3)
+                    .background(Capsule().fill(.black.opacity(0.55)))
+                    .padding(7)
+            }
         }
     }
 
+    /// Длительность и вес; Android длительности не присылает — тогда вес.
     private var label: String {
-        let clock = CameraScreen.clock(Double(duration ?? 0) / 1000)
-        guard let bytes else { return clock }
-        return "\(clock) · \(formatBytes(Int64(clamping: bytes)))"
+        let clock = duration.map { CameraScreen.clock(Double($0) / 1000) }
+        let weight = bytes.map { formatBytes(Int64(clamping: $0)) }
+        return [clock, weight].compactMap { $0 }.joined(separator: " · ")
     }
 }

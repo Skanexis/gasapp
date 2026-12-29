@@ -63,8 +63,8 @@ struct LocationPicker: View {
             }
         }
         .alert(L10n.t("Нет доступа к месту", "No location access", "Nessun accesso alla posizione"),
-               isPresented: Binding(get: { finder.state == .denied && (plainWanted || mapAllowed) && !deniedSeen },
-                                    set: { if !$0 { deniedSeen = true; plainWanted = false } })) {
+               isPresented: Binding(get: { finder.state == .denied },
+                                    set: { if !$0 { finder.dismissDenial(); plainWanted = false } })) {
             Button(L10n.t("Настройки", "Settings", "Impostazioni")) { CameraScreen.openSettings() }
             Button("OK", role: .cancel) {}
         } message: {
@@ -73,8 +73,6 @@ struct LocationPicker: View {
                         "Consenti la posizione a GasApp nelle Impostazioni dell’iPhone. Puoi comunque scegliere un punto sulla mappa."))
         }
     }
-
-    @State private var deniedSeen = false
 
     /// Предупреждение перед картой, когда приложение идёт через Tor.
     private var gate: some View {
@@ -98,7 +96,6 @@ struct LocationPicker: View {
                     GoldButton(title: L10n.t("Моё место, без карты", "My location, no map", "La mia posizione, senza mappa"),
                                isLoading: plainWanted && finder.state == .asking) {
                         plainWanted = true
-                        deniedSeen = false
                         finder.find()
                     }
                     OutlineButton(title: L10n.t("Открыть карту", "Open the map", "Apri la mappa")) {
@@ -156,7 +153,7 @@ private struct LocationMap: View {
             }
         }
         .background(GasAppColor.bgBase.ignoresSafeArea())
-        .task { if finder.here == nil { finder.find() } }
+        .task { if finder.here == nil { finder.find(quietly: true) } }
         .onChange(of: finder.state) { _, state in
             if state == .found, let here = finder.here { fly(to: here.coordinate, span: 600) }
         }

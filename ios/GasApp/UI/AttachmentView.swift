@@ -36,7 +36,7 @@ struct AttachmentView: View {
                     .resizable()
                     .scaledToFit()
                     .frame(maxWidth: 260, maxHeight: 320)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .onTapGesture { fullScreen = true }
                     .accessibilityElement()
                     .accessibilityLabel(L10n.t("Фото", "Photo", "Foto"))
@@ -62,6 +62,7 @@ struct AttachmentView: View {
             } else if failed {
                 Label(L10n.t("Вложение недоступно", "Attachment unavailable", "Allegato non disponibile"), systemImage: "exclamationmark.triangle")
                     .font(GasFont.text(13)).foregroundStyle(GasAppColor.warn)
+                    .padding(10)
             } else {
                 ProgressView().tint(GasAppColor.accent).frame(width: 120, height: 80)
             }
@@ -138,6 +139,14 @@ enum AttachmentLabel {
     static func summary(text: String, kind: FfiAttachmentKind?) -> String {
         if let place = LocationMessage(text: text) { return "📍 " + place.title }
         return text.isEmpty ? Self.text(kind) : text
+    }
+
+    /// Приложены одни фото и видео.
+    static func arePictures(_ descriptors: [Data]) -> Bool {
+        !descriptors.isEmpty && descriptors.allSatisfy { descriptor in
+            let kind = (try? parseAttachmentDescriptor(descriptor: descriptor))?.kind
+            return kind == .image || kind == .video
+        }
     }
 
     static func summary(_ message: MessageRow) -> String {

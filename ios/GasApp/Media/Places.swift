@@ -29,18 +29,29 @@ final class LocationFinder: NSObject {
         manager.authorizationStatus == .authorizedWhenInUse || manager.authorizationStatus == .authorizedAlways
     }
 
-    func find() {
+    /// Искали сами, при открытии карты: отказ — не повод для вопроса, карта
+    /// работает и без него.
+    @ObservationIgnored private var quiet = false
+
+    /// `quietly` — не по нажатию: запрета в этом случае не показываем.
+    func find(quietly: Bool = false) {
+        quiet = quietly
         state = .asking
         switch manager.authorizationStatus {
         case .notDetermined: manager.requestWhenInUseAuthorization()
         case .authorizedWhenInUse, .authorizedAlways: manager.requestLocation()
-        default: state = .denied
+        default: state = quietly ? .idle : .denied
         }
     }
 
     fileprivate func permissionChanged() {
         guard state == .asking else { return }
-        find()
+        find(quietly: quiet)
+    }
+
+    /// Отказ показан — второй раз его показывать незачем.
+    func dismissDenial() {
+        if state == .denied { state = .idle }
     }
 
     fileprivate func got(_ location: CLLocation) {

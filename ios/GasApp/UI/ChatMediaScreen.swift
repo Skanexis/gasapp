@@ -136,8 +136,8 @@ struct MediaThumb: View {
                 }
             }
             .overlay(alignment: .bottomTrailing) {
-                if isVideo {
-                    Text(CameraScreen.clock(Double(info.durationMillis ?? 0) / 1000))
+                if isVideo, let duration = info.durationMillis {
+                    Text(CameraScreen.clock(Double(duration) / 1000))
                         .font(GasFont.text(11, .semibold)).monospacedDigit().foregroundStyle(.white)
                         .padding(.horizontal, 5).padding(.vertical, 2)
                         .background(Capsule().fill(.black.opacity(0.55)))
