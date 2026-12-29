@@ -794,7 +794,7 @@ async fn stored_attachment_times_are_hour_aligned() {
             .await
             .unwrap();
 
-    repo::store_attachment(&pool, &[0xAB; 64], 30 * 24 * 3600)
+    repo::store_attachment(&pool, Uuid::new_v4(), &[0xAB; 64], 30 * 24 * 3600)
         .await
         .unwrap();
 

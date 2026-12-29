@@ -279,8 +279,13 @@ const UPLOAD_BASE_DIFFICULTY: u32 = 16;
 /// ⚠️ Продублирован на другой стороне (разные лицензии); эталон — тест.
 #[must_use]
 pub fn upload_challenge(payload: &[u8]) -> [u8; CHALLENGE_LEN] {
-    let payload_hash = Sha256::digest(payload);
+    upload_challenge_of(&Sha256::digest(payload).into())
+}
 
+/// [`upload_challenge`] по уже посчитанному хешу блоба: узлу он нужен и для
+/// адреса, а считать его по ста мегабайтам дважды незачем.
+#[must_use]
+pub fn upload_challenge_of(payload_hash: &[u8; 32]) -> [u8; CHALLENGE_LEN] {
     let mut hasher = Sha256::new();
     hasher.update(UPLOAD_DOMAIN);
     hasher.update(
@@ -435,6 +440,16 @@ mod tests {
             Some(&[0x88, 0x78, 0x57, 0xc0, 0xd5, 0xf1, 0x65, 0x64][..])
         );
         assert_eq!(upload_difficulty(100 << 20), 23);
+        let place = crate::uploads::PartPlace {
+            upload: [7; 16],
+            index: 1,
+            count: 3,
+            total: 10,
+        };
+        assert_eq!(
+            place.challenge(&[1, 2, 3]).get(..8),
+            Some(&[0xe8, 0xc9, 0xc5, 0xe1, 0x40, 0x3b, 0xfa, 0xdf][..])
+        );
     }
 
     /// Эталон посчитан независимой реализацией (Python, hashlib);

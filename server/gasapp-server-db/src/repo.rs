@@ -1406,11 +1406,18 @@ pub async fn purge_expired(pool: &PgPool) -> Result<u64, RepoError> {
 /// * [`RepoError::AttachmentTooLarge`] — блоб больше предела.
 /// * [`RepoError::QuotaExceeded`] — общий потолок хранилища исчерпан.
 /// * [`RepoError::Database`] — сбой базы.
+///
+/// # 🔐 Адрес называет вызывающий
+///
+/// Выводит его узел — из хеша шифроблоба: одно решение proof-of-work даёт
+/// одну строку, сколько раз его ни предъяви. Строка с таким адресом уже
+/// есть — остаётся она; истёкшая, но ещё не убранная, оживает.
 pub async fn store_attachment(
     pool: &PgPool,
+    attachment_id: Uuid,
     payload: &[u8],
     ttl_seconds: i64,
-) -> Result<Uuid, RepoError> {
+) -> Result<(), RepoError> {
     // Проверка до обращения к базе: ограничение продублировано в схеме,
     // но осмысленная ошибка лучше, чем нарушение CHECK.
     if payload.len() > MAX_ATTACHMENT_BYTES {
@@ -1432,8 +1439,6 @@ pub async fn store_attachment(
         return Err(RepoError::QuotaExceeded);
     }
 
-    let attachment_id = Uuid::new_v4();
-
     sqlx::query(
         "
         INSERT INTO attachments (attachment_id, uploader_device_id, payload, uploaded_at, expires_at)
@@ -1442,6 +1447,8 @@ pub async fn store_attachment(
             date_trunc('hour', now()),
             date_trunc('hour', now()) + ($3 * INTERVAL '1 second')
         )
+        ON CONFLICT (attachment_id) DO UPDATE SET expires_at = EXCLUDED.expires_at
+            WHERE attachments.expires_at <= now()
         ",
     )
     .bind(attachment_id)
@@ -1450,7 +1457,115 @@ pub async fn store_attachment(
     .execute(pool)
     .await?;
 
-    Ok(attachment_id)
+    Ok(())
+}
+
+/// Часть вложения, которое загружают частями.
+#[derive(Debug, Clone, Copy)]
+pub struct AttachmentPart<'a> {
+    /// Адрес готового вложения.
+    pub blob_id: Uuid,
+    /// Адрес, под которым эта часть ждёт остальных.
+    pub part_id: Uuid,
+    /// Адреса всех частей по порядку, вместе с этой.
+    pub parts: &'a [Uuid],
+    /// Длина готового вложения.
+    pub total: i64,
+    /// Содержимое части.
+    pub payload: &'a [u8],
+    /// Сколько часть ждёт остальных.
+    pub part_ttl_seconds: i64,
+    /// Сколько живёт готовое вложение.
+    pub blob_ttl_seconds: i64,
+}
+
+/// Кладёт часть вложения; пришли все — собирает вложение и отдаёт его адрес.
+///
+/// Части приходят одновременно и на разные узлы. Каждая ложится своей
+/// транзакцией и только потом считает соседей, поэтому последняя видит
+/// всех; если последних оказалось две, собирает одна — под консультативной
+/// блокировкой загрузки, — а вторая застаёт готовое.
+///
+/// # Errors
+///
+/// * Как у [`store_attachment`].
+/// * [`RepoError::Conflict`] — вместе части не дают названной длины; они
+///   удаляются.
+pub async fn store_attachment_part(
+    pool: &PgPool,
+    part: &AttachmentPart<'_>,
+) -> Result<Option<Uuid>, RepoError> {
+    // Повтор после потерянного ответа: файл уже собран.
+    if attachment_is_live(pool, part.blob_id).await? {
+        return Ok(Some(part.blob_id));
+    }
+    store_attachment(pool, part.part_id, part.payload, part.part_ttl_seconds).await?;
+
+    let waiting: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM attachments WHERE attachment_id = ANY($1) AND expires_at > now()",
+    )
+    .bind(part.parts)
+    .fetch_one(pool)
+    .await?;
+    if usize::try_from(waiting).unwrap_or(0) < part.parts.len() {
+        // Меньше — ещё не все либо соседняя часть только что собрала файл.
+        let live = attachment_is_live(pool, part.blob_id).await?;
+        return Ok(live.then_some(part.blob_id));
+    }
+
+    let mut transaction = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::TEXT, 0))")
+        .bind(part.blob_id)
+        .execute(&mut *transaction)
+        .await?;
+    if attachment_is_live(&mut *transaction, part.blob_id).await? {
+        return Ok(Some(part.blob_id));
+    }
+    let assembled = sqlx::query(
+        "
+        INSERT INTO attachments (attachment_id, uploader_device_id, payload, uploaded_at, expires_at)
+        SELECT $1, NULL,
+               string_agg(stored.payload, ''::BYTEA ORDER BY place.number),
+               date_trunc('hour', now()),
+               date_trunc('hour', now()) + ($4 * INTERVAL '1 second')
+        FROM unnest($2::UUID[]) WITH ORDINALITY AS place (id, number)
+        JOIN attachments AS stored ON stored.attachment_id = place.id
+        HAVING count(*) = cardinality($2::UUID[])
+           AND sum(octet_length(stored.payload)) = $3
+        ",
+    )
+    .bind(part.blob_id)
+    .bind(part.parts)
+    .bind(part.total)
+    .bind(part.blob_ttl_seconds)
+    .execute(&mut *transaction)
+    .await?;
+    sqlx::query("DELETE FROM attachments WHERE attachment_id = ANY($1)")
+        .bind(part.parts)
+        .execute(&mut *transaction)
+        .await?;
+    transaction.commit().await?;
+
+    if assembled.rows_affected() == 1 {
+        Ok(Some(part.blob_id))
+    } else {
+        Err(RepoError::Conflict)
+    }
+}
+
+/// Лежит ли вложение и не истекло ли оно.
+async fn attachment_is_live<'e, E>(executor: E, attachment_id: Uuid) -> Result<bool, RepoError>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT 1 FROM attachments WHERE attachment_id = $1 AND expires_at > now()
+        )",
+    )
+    .bind(attachment_id)
+    .fetch_one(executor)
+    .await?)
 }
 
 /// Отдаёт вложение по адресу.

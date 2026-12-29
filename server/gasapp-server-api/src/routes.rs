@@ -127,7 +127,8 @@ pub struct AppState {
     /// окружения, а не генерируется при старте.
     pub certificate_key: [u8; 32],
 
-    /// Места для одновременных загрузок вложений (см. `limit_uploads`).
+    /// Бюджет памяти одновременных загрузок (см. `limit_uploads`): место —
+    /// мегабайт тела.
     pub upload_slots: Arc<tokio::sync::Semaphore>,
     /// Бюджет памяти одновременных скачиваний вложений и медиа каналов:
     /// место — мегабайт; блоб целиком занимает `FULL_DOWNLOAD_PERMITS`,
@@ -177,13 +178,38 @@ pub struct AppState {
     pub sealed_status_limiter: Mutex<RateLimiter>,
 }
 
-/// Сколько вложений узел принимает одновременно.
+/// Сколько предельных вложений узел принимает одновременно.
 ///
 /// 🔐 Тело загрузки буферизуется целиком (до 101 МБ): работа считается
 /// над всем блобом. Без предела десяток медленных загрузок через
 /// onion-сервис — где нет ни nginx, ни ограничения по адресу — занимал
 /// бы гигабайт памяти узла (аудит 2026-10-02, S-3).
 pub const MAX_CONCURRENT_UPLOADS: usize = 8;
+
+/// Весь бюджет загрузок: место — мегабайт тела.
+///
+/// ⚡ Прежде место было «на загрузку»: восемь фотографий по полмегабайта
+/// занимали узел так же, как восемь стомегабайтных видео, и девятая
+/// получала `429`. Память та же, а фотографий помещаются сотни.
+const UPLOAD_BUDGET: usize = MAX_CONCURRENT_UPLOADS * FULL_UPLOAD_PERMITS as usize;
+
+/// Мест на вложение предельной длины — и на тело, длина которого не названа.
+const FULL_UPLOAD_PERMITS: u32 = 101;
+
+/// Сколько мест бюджета загрузок занимает тело: по `Content-Length`, больше
+/// которого HTTP-слой не прочитает, и не больше `limit` — предела маршрута.
+pub(crate) fn upload_permits(headers: &axum::http::HeaderMap, limit: usize) -> u32 {
+    const MIB: usize = 1024 * 1024;
+
+    let named = headers
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(limit);
+    u32::try_from(named.min(limit).div_ceil(MIB))
+        .unwrap_or(FULL_UPLOAD_PERMITS)
+        .clamp(1, FULL_UPLOAD_PERMITS)
+}
 
 /// Сколько вложений и медиа каналов узел отдаёт одновременно.
 ///
@@ -295,7 +321,7 @@ impl AppState {
             hub: Arc::new(crate::hub::Hub::new()),
             push: Arc::new(crate::push::NoPush),
             health: Arc::new(crate::health::HealthState::new()),
-            upload_slots: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_UPLOADS)),
+            upload_slots: Arc::new(tokio::sync::Semaphore::new(UPLOAD_BUDGET)),
             download_slots: Arc::new(tokio::sync::Semaphore::new(DOWNLOAD_BUDGET)),
             status_waits: Arc::new(tokio::sync::Semaphore::new(
                 crate::reached::MAX_STATUS_WAITS,
@@ -345,9 +371,30 @@ async fn limit_uploads(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
+    hold_upload(&state, MAX_ATTACHMENT_BYTES, request, next).await
+}
+
+/// Как [`limit_uploads`], но для части вложения (`uploads`).
+async fn limit_part_uploads(
+    State(state): State<Arc<AppState>>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    hold_upload(&state, crate::uploads::MAX_PART_BYTES, request, next).await
+}
+
+/// Держит места бюджета загрузок, пока запрос с телом до `limit` байт не
+/// обработан.
+async fn hold_upload(
+    state: &AppState,
+    limit: usize,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
     use axum::response::IntoResponse as _;
 
-    let Ok(_slot) = Arc::clone(&state.upload_slots).try_acquire_owned() else {
+    let permits = upload_permits(request.headers(), limit);
+    let Ok(_slot) = Arc::clone(&state.upload_slots).try_acquire_many_owned(permits) else {
         return ApiError::TooManyRequests.into_response();
     };
 
@@ -1050,6 +1097,18 @@ pub fn router(state: Arc<AppState>) -> Router {
                 .layer(axum::middleware::from_fn_with_state(
                     state.clone(),
                     limit_uploads,
+                )),
+        )
+        // ⚡ То же вложение частями: каждая — своей цепочкой Tor (`uploads`).
+        .route(
+            "/v1/attachments/part",
+            post(crate::uploads::upload_part)
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    crate::uploads::MAX_PART_BYTES,
+                ))
+                .layer(axum::middleware::from_fn_with_state(
+                    state.clone(),
+                    limit_part_uploads,
                 )),
         )
         .route(
@@ -2254,21 +2313,20 @@ async fn upload_attachment(
     }
 
     // 🔐 Работа над этим блобом — вместо подписи устройства.
-    let nonce: u64 = headers
-        .get(UPLOAD_POW_HEADER)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse().ok())
-        .ok_or(ApiError::Unauthorized)?;
+    let nonce = crate::uploads::nonce_of(&headers)?;
+    let payload_hash: [u8; 32] = <sha2::Sha256 as sha2::Digest>::digest(&payload).into();
 
     crate::pow::verify(
-        &crate::pow::upload_challenge(&payload),
+        &crate::pow::upload_challenge_of(&payload_hash),
         nonce,
         crate::pow::upload_difficulty(payload.len()),
     )
     .map_err(|_| ApiError::Unauthorized)?;
 
-    let attachment_id = repo::store_attachment(
+    let attachment_id = crate::uploads::whole_blob_id(&payload_hash);
+    repo::store_attachment(
         &state.pool,
+        attachment_id,
         &payload,
         i64::try_from(ATTACHMENT_TTL.as_secs()).unwrap_or(i64::MAX),
     )

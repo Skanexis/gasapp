@@ -507,7 +507,6 @@ async fn a_waiting_fetch_outlasts_a_ring_with_an_empty_queue() {
     let state = require_state!();
     let (device_id, private) = register_signing_device(&state, &unique_name("gwen"), 0x26).await;
 
-    let began = std::time::Instant::now();
     let waiting = {
         let state = Arc::clone(&state);
         tokio::spawn(async move {
@@ -515,7 +514,7 @@ async fn a_waiting_fetch_outlasts_a_ring_with_an_empty_queue() {
                 &state,
                 &private,
                 "GET",
-                &format!("/v1/messages/{device_id}?wait=10"),
+                &format!("/v1/messages/{device_id}?wait=25"),
                 None,
             )
             .await
@@ -534,12 +533,15 @@ async fn a_waiting_fetch_outlasts_a_ring_with_an_empty_queue() {
     // Звонок о конверте узлам приходит через NOTIFY базы (`hub::listen`),
     // а здесь слушателя нет — звонок вручную, как дал бы он.
     state.hub.notify(device_id).await;
+    // Отсчёт — от звонка: до него идёт подбор proof-of-work, и под нагрузкой
+    // он один занимал больше, чем проверяется.
+    let rung = std::time::Instant::now();
 
     let (status, body) = waiting.await.unwrap();
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body.as_array().map(Vec::len), Some(1), "конверт не отдан");
     assert!(
-        began.elapsed() < std::time::Duration::from_secs(5),
+        rung.elapsed() < std::time::Duration::from_secs(5),
         "конверт ждал конца ожидания"
     );
 }
@@ -2350,6 +2352,186 @@ async fn attachments_are_anonymous_both_ways() {
             .await
             .unwrap();
     assert_eq!(uploader, None, "сервер записал загрузчика");
+}
+
+/// 🔐 Одно решение proof-of-work — одна строка: повтор той же загрузки
+/// отвечает прежним адресом и места не занимает.
+#[tokio::test]
+async fn a_repeated_upload_takes_no_more_room() {
+    let state = require_state!();
+    let payload = Uuid::new_v4().as_bytes().to_vec();
+
+    let (_, first) = upload_anonymously(&state, payload.clone()).await;
+    let (status, second) = upload_anonymously(&state, payload.clone()).await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(first, second, "повтор получил новый адрес");
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM attachments WHERE payload = $1")
+        .bind(&payload)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 1, "повтор занял место ещё раз");
+}
+
+/// Загрузка вложения частями: содержимое и секрет загрузки.
+struct InParts {
+    upload: [u8; 16],
+    pieces: Vec<Vec<u8>>,
+    total: usize,
+}
+
+impl InParts {
+    fn new(parts: &[&[u8]]) -> Self {
+        Self {
+            upload: *Uuid::new_v4().as_bytes(),
+            total: parts.iter().map(|part| part.len()).sum(),
+            pieces: parts.iter().map(|part| part.to_vec()).collect(),
+        }
+    }
+
+    fn nonce(&self, index: usize) -> u64 {
+        let payload = &self.pieces[index];
+        let challenge = gasapp_server_api::uploads::PartPlace {
+            upload: self.upload,
+            index: u32::try_from(index).unwrap(),
+            count: u32::try_from(self.pieces.len()).unwrap(),
+            total: self.total as u64,
+        }
+        .challenge(payload);
+        let difficulty = pow::upload_difficulty(payload.len());
+        (0u64..1 << 30)
+            .find(|nonce| pow::verify(&challenge, *nonce, difficulty).is_ok())
+            .expect("решение находится")
+    }
+
+    async fn send(&self, state: &Arc<AppState>, index: usize) -> (StatusCode, Option<Uuid>) {
+        self.send_as(state, index, index, self.nonce(index)).await
+    }
+
+    /// Содержимое части `index` под номером `place` с решением `nonce`.
+    async fn send_as(
+        &self,
+        state: &Arc<AppState>,
+        index: usize,
+        place: usize,
+        nonce: u64,
+    ) -> (StatusCode, Option<Uuid>) {
+        let request = Request::builder()
+            .method("POST")
+            .uri("/v1/attachments/part")
+            .header("x-gasapp-upload", hex::encode(self.upload))
+            .header(
+                "x-gasapp-upload-part",
+                format!("{place}/{}/{}", self.pieces.len(), self.total),
+            )
+            .header("x-gasapp-upload-pow", nonce.to_string())
+            .body(Body::from(self.pieces[index].clone()))
+            .unwrap();
+        let response = gasapp_server_api::router(Arc::clone(state))
+            .oneshot(request)
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&body).ok().flatten())
+    }
+}
+
+/// Файл частями: в любом порядке собирается один раз, качается целиком, а
+/// повтор последней части после потерянного ответа отвечает тем же адресом.
+#[tokio::test]
+async fn an_attachment_arrives_in_parts() {
+    let state = require_state!();
+    let parts = InParts::new(&[&[1; 5000], &[2; 7000], &[3; 11]]);
+
+    assert_eq!(parts.send(&state, 2).await, (StatusCode::OK, None));
+    assert_eq!(parts.send(&state, 0).await, (StatusCode::OK, None));
+    // Повтор до сборки ложится на своё же место.
+    assert_eq!(parts.send(&state, 0).await, (StatusCode::OK, None));
+    let (status, location) = parts.send(&state, 1).await;
+    assert_eq!(status, StatusCode::OK);
+    let location = location.expect("с последней частью файл собран");
+
+    let (status, whole) = call_unsigned(
+        &state,
+        "GET",
+        &format!("/v1/attachments/blob/{location}"),
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        whole,
+        parts.pieces.concat(),
+        "части сложились не по порядку"
+    );
+
+    assert_eq!(
+        parts.send(&state, 1).await,
+        (StatusCode::OK, Some(location))
+    );
+    let (left, hours): (i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE attachment_id <> $1),
+                (max(EXTRACT(EPOCH FROM expires_at - now())) FILTER (WHERE attachment_id = $1)
+                    / 3600)::BIGINT
+         FROM attachments WHERE attachment_id = $1 OR payload = ANY($2)",
+    )
+    .bind(location)
+    .bind(&parts.pieces)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(left, 0, "части остались рядом с готовым файлом");
+    assert!(hours > 24 * 28, "готовый файл живёт как часть: {hours} ч");
+}
+
+/// Части приходят разом: файл собирает ровно одна, и её адрес узнают.
+#[tokio::test]
+async fn parts_arriving_together_make_one_attachment() {
+    let state = require_state!();
+    for round in 0..6u8 {
+        let parts = InParts::new(&[&[round; 900], &[round; 800], &[round; 700], &[round; 600]]);
+        let answers = futures_util::future::join_all((0..4).map(|index| {
+            let (state, parts) = (Arc::clone(&state), &parts);
+            async move { parts.send(&state, index).await }
+        }))
+        .await;
+
+        let mut found: Vec<Uuid> = answers
+            .iter()
+            .inspect(|(status, _)| assert_eq!(*status, StatusCode::OK))
+            .filter_map(|(_, location)| *location)
+            .collect();
+        found.dedup();
+        assert_eq!(found.len(), 1, "адрес не узнал никто либо их несколько");
+    }
+}
+
+/// 🔐 Работа над частью привязана к её месту, а длина файла — к сумме частей.
+#[tokio::test]
+async fn a_part_is_paid_for_its_own_place() {
+    let state = require_state!();
+    let parts = InParts::new(&[&[4; 100], &[5; 100]]);
+
+    let (status, _) = parts.send_as(&state, 0, 1, parts.nonce(0)).await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "решение перенеслось на другое место"
+    );
+
+    // Названо больше, чем пришло: собирать нечего, места не остаётся.
+    let mut short = InParts::new(&[&[6; 100], &[7; 100]]);
+    short.total = 300;
+    assert_eq!(short.send(&state, 0).await, (StatusCode::OK, None));
+    assert_eq!(short.send(&state, 1).await.0, StatusCode::CONFLICT);
+
+    let mut huge = InParts::new(&[&[8; 100]]);
+    huge.total = 200 << 20;
+    assert_eq!(huge.send(&state, 0).await.0, StatusCode::PAYLOAD_TOO_LARGE);
 }
 
 /// Пустое вложение отвергается.

@@ -84,8 +84,8 @@ const MAX_SIGNED_BODY_BYTES: usize = 4 * 1024 * 1024;
 ///
 /// Единственный подписанный маршрут с большим телом. Подпись
 /// проверяется **до** чтения тела, и до него же занимается место
-/// загрузки (см. [`verify_signed_request`]): одновременных загрузок —
-/// не больше `MAX_CONCURRENT_UPLOADS`, вместе с вложениями.
+/// загрузки (см. [`verify_signed_request`]): память одновременных
+/// загрузок ограничена общим с вложениями бюджетом (`upload_permits`).
 pub const MAX_CHANNEL_MEDIA_BODY_BYTES: usize = 33 * 1024 * 1024;
 
 /// Предел тела подписанного запроса по его пути.
@@ -260,7 +260,8 @@ pub async fn verify_signed_request(
     // запросами заставил бы узел держать в памяти десятки тел по 33 МБ.
     // Место держится до конца обработки — блоб всё это время в памяти.
     let _slot = if limit > MAX_SIGNED_BODY_BYTES {
-        match Arc::clone(&state.upload_slots).try_acquire_owned() {
+        let permits = crate::routes::upload_permits(&parts.headers, limit);
+        match Arc::clone(&state.upload_slots).try_acquire_many_owned(permits) {
             Ok(slot) => Some(slot),
             Err(_) => return ApiError::TooManyRequests.into_response(),
         }

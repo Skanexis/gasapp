@@ -60,6 +60,7 @@ pub mod retention;
 pub mod routes;
 pub mod tls;
 pub mod upgrade;
+pub mod uploads;
 
 pub use auth::{AuthError, CHALLENGE_TTL_MILLIS};
 pub use pow::{PowError, DEFAULT_DIFFICULTY};
