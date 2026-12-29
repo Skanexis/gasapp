@@ -24,6 +24,28 @@ extension View {
     }
 }
 
+/// Что на обложке: камера, а когда снимок есть — его кадр.
+///
+/// 🔴 2026-12-29: после выбора фото из галереи открывался чёрный экран
+/// без единой кнопки, и помогал только перезапуск. Снимок лежал в
+/// `@State` модификатора, а читало его только содержимое обложки: такое
+/// чтение SwiftUI за зависимость не считает, модификатор не
+/// пересчитывался, и обложка открывалась с прежним «снимка нет» — один
+/// чёрный фон. Теперь обложка получает сам объект и следит за ним сама,
+/// а без снимка на ней камера со своим «закрыть»: пустой она не бывает.
+@MainActor
+@Observable
+private final class AvatarSession: Identifiable {
+    struct Shot {
+        let data: Data
+        let image: UIImage
+    }
+
+    var shot: Shot?
+
+    init(shot: Shot? = nil) { self.shot = shot }
+}
+
 private struct AvatarPicker: ViewModifier {
     @Binding var source: AvatarSource?
     let side: CGFloat
@@ -31,16 +53,9 @@ private struct AvatarPicker: ViewModifier {
     let onFailure: () -> Void
     let onReady: (Data) -> Void
 
-    private struct Draft {
-        let data: Data
-        let image: UIImage
-    }
-
     @State private var item: PhotosPickerItem?
-    @State private var draft: Draft?
-    /// Обложка с камерой или кадром. Снимок забывается, когда она уже
-    /// уехала: раньше — и под конец мелькала бы камера.
-    @State private var shown = false
+    /// Открытая обложка; `nil` — закрыта.
+    @State private var session: AvatarSession?
 
     func body(content: Content) -> some View {
         content
@@ -53,56 +68,54 @@ private struct AvatarPicker: ViewModifier {
                 Task { await load(picked) }
             }
             .onChange(of: source) { _, chosen in
-                if chosen == .camera { shown = true }
+                guard chosen == .camera else { return }
+                source = nil
+                session = AvatarSession()
             }
             // Камера и кадр — в одной обложке: между двумя экран на миг
             // показывал бы то, что под ними.
-            .fullScreenCover(isPresented: $shown, onDismiss: {
-                source = nil
-                draft = nil
-            }) {
-                ZStack {
-                    Color.black.ignoresSafeArea()
-                    if let draft {
-                        CropEditor(image: draft.image, style: .circle, onCancel: { shown = false }) { crop in
-                            finish(draft.data, crop)
-                        }
-                        .transition(.opacity)
-                    } else if source == .camera {
-                        CameraScreen(allowsVideo: false, onShot: { shot in
-                            if case let .photo(data) = shot { Task { await open(data) } }
-                        }, onClose: { shown = false })
-                    }
-                }
-                .preferredColorScheme(.dark)
-                .screenshotProtected()
+            .fullScreenCover(item: $session) { opened in
+                AvatarCover(session: opened,
+                            onShot: { data in Task { await shoot(data, into: opened) } },
+                            onCancel: { session = nil },
+                            onDone: { data, crop in finish(data, crop) })
+                    .screenshotProtected()
             }
     }
 
+    /// Выбрали в галерее.
     private func load(_ picked: PhotosPickerItem) async {
         // Галерея ещё уезжает с экрана: обложка поверх неё не показалась бы.
         async let settled: Void? = try? await Task.sleep(for: .milliseconds(450))
         let data = try? await picked.loadTransferable(type: Data.self)
         _ = await settled
-        guard let data else {
+        guard let data, let shot = await decode(data) else {
             onFailure()
             return
         }
-        await open(data)
+        session = AvatarSession(shot: shot)
     }
 
-    private func open(_ data: Data) async {
-        guard let image = (try? await Background.run { PhotoRenderer.editingCopy(data) }) ?? nil else {
-            shown = false
+    /// Сняли камерой: кадр встаёт на её место в той же обложке.
+    private func shoot(_ data: Data, into opened: AvatarSession) async {
+        let shot = await decode(data)
+        // Пока снимок готовился, камеру закрыли — он уже не нужен.
+        guard session === opened else { return }
+        guard let shot else {
+            session = nil
             onFailure()
             return
         }
-        withAnimation(.easeOut(duration: 0.2)) { draft = Draft(data: data, image: image) }
-        shown = true
+        withAnimation(.easeOut(duration: 0.2)) { opened.shot = shot }
+    }
+
+    private func decode(_ data: Data) async -> AvatarSession.Shot? {
+        guard let image = (try? await Background.run { PhotoRenderer.editingCopy(data) }) ?? nil else { return nil }
+        return AvatarSession.Shot(data: data, image: image)
     }
 
     private func finish(_ data: Data, _ crop: CropState) {
-        shown = false
+        session = nil
         let (side, limit) = (side, limit)
         Task {
             let ready = (try? await Background.run {
@@ -110,6 +123,32 @@ private struct AvatarPicker: ViewModifier {
             }) ?? nil
             if let ready { onReady(ready) } else { onFailure() }
         }
+    }
+}
+
+/// Содержимое обложки — отдельным видом: снимок читает его собственное
+/// тело, и смена камеры на кадр видна сразу.
+private struct AvatarCover: View {
+    let session: AvatarSession
+    let onShot: (Data) -> Void
+    let onCancel: () -> Void
+    let onDone: (Data, CropState) -> Void
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if let shot = session.shot {
+                CropEditor(image: shot.image, style: .circle, onCancel: onCancel) { crop in
+                    onDone(shot.data, crop)
+                }
+                .transition(.opacity)
+            } else {
+                CameraScreen(allowsVideo: false, onShot: { shot in
+                    if case let .photo(data) = shot { onShot(data) }
+                }, onClose: onCancel)
+            }
+        }
+        .preferredColorScheme(.dark)
     }
 }
 
