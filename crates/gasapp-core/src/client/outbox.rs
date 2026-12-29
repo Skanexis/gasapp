@@ -521,9 +521,11 @@ impl<T: Transport> Client<T> {
             rng,
         );
 
-        // ⚡ Итог серии — одной фиксацией, а не двумя на каждое сообщение.
+        // ⚡ Итог серии — одной фиксацией, а не двумя на каждое сообщение, и без
+        // сброса на диск: пропадёт с питанием — серия уйдёт ещё раз, и
+        // собеседник узнает сообщения по номерам.
         if results.iter().any(|result| matches!(result, Some(Ok(_)))) {
-            self.storage.batch(|| {
+            self.storage.batch_relaxed(|| {
                 for (message, result) in series.iter().zip(&results) {
                     if let Some(Ok(numbers)) = result {
                         self.storage

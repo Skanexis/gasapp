@@ -91,7 +91,11 @@ impl<T: Transport> Client<T> {
     ///
     /// [`gasapp_types::GasAppError::Storage`] — запись не удалась.
     pub fn mark_chat_read(&self, chat_id: &ChatId, now: Timestamp) -> Result<()> {
-        self.storage.mark_chat_read(chat_id, now).map(|_| ())
+        // ⚡ Без сброса на диск: зовётся на каждое сообщение в открытом чате,
+        // а пропавшая с питанием отметка — лишь вернувшийся значок.
+        self.storage
+            .batch_relaxed(|| self.storage.mark_chat_read(chat_id, now))
+            .map(|_| ())
     }
 
     /// Закрепляет сообщение чата у обоих (`None` — открепить). Сеть.

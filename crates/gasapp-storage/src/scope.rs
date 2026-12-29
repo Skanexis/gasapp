@@ -104,6 +104,44 @@ impl Storage {
         }
         outcome
     }
+
+    /// Пачка, которой достаточно пережить смерть процесса, а не отключение
+    /// питания: фиксация без сброса на диск (`synchronous = NORMAL`).
+    ///
+    /// ⚡ Сброс на диск — почти вся цена короткой записи, а делается она под
+    /// замком ядра. Записанное видно всем соединениям сразу и переживает
+    /// убитое приложение; пропасть может только с питанием, и только хвостом
+    /// — база остаётся целой, а сделанное раньше неё — на месте.
+    ///
+    /// 🔐 Не для того, что нельзя потерять: состояние сессии (ключ был бы
+    /// использован дважды), принятое сообщение (сервер его уже удалил),
+    /// написанное человеком. Годится отметкам и итогам, которые
+    /// восстановятся сами.
+    ///
+    /// # Errors
+    ///
+    /// Как у [`Storage::batch`].
+    pub fn batch_relaxed<T>(&self, work: impl FnOnce() -> Result<T>) -> Result<T> {
+        {
+            let connection = self.connection.lock().map_err(|_| GasAppError::Storage)?;
+            if connection.is_autocommit() {
+                connection
+                    .execute_batch("PRAGMA synchronous = NORMAL")
+                    .map_err(storage_error)?;
+            } else {
+                // Внутри чужой пачки — её часть и её надёжность.
+                drop(connection);
+                return work();
+            }
+        }
+        let outcome = self.batch(work);
+        self.connection
+            .lock()
+            .map_err(|_| GasAppError::Storage)?
+            .execute_batch("PRAGMA synchronous = FULL")
+            .map_err(storage_error)?;
+        outcome
+    }
 }
 
 #[cfg(test)]
@@ -215,6 +253,46 @@ mod tests {
             })
             .unwrap();
         assert_eq!(other.load_messages(&chat, 10).unwrap().len(), 2);
+    }
+
+    /// ⚡ Лёгкая пачка видна другим соединениям сразу, 🔐 а обычные записи после
+    /// неё снова сбрасываются на диск — и после ошибки посреди неё тоже.
+    #[test]
+    fn a_relaxed_batch_restores_full_durability() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("relaxed.db");
+        let storage = Storage::new(path.to_str().unwrap(), &[7u8; 32]).unwrap();
+        let other = Storage::new(path.to_str().unwrap(), &[7u8; 32]).unwrap();
+        let chat = ChatId::generate();
+        let level = || -> i64 {
+            storage
+                .connection
+                .lock()
+                .unwrap()
+                .query_row("PRAGMA synchronous", [], |row| row.get(0))
+                .unwrap()
+        };
+        assert_eq!(level(), 2, "обычная запись — со сбросом на диск");
+
+        storage
+            .batch_relaxed(|| {
+                assert_eq!(level(), 1);
+                storage.save_message(&message(chat))
+            })
+            .unwrap();
+        assert_eq!(other.load_messages(&chat, 10).unwrap().len(), 1);
+        assert_eq!(level(), 2);
+
+        // Внутри обычной пачки — её часть.
+        storage
+            .batch(|| storage.batch_relaxed(|| storage.save_message(&message(chat))))
+            .unwrap();
+        assert_eq!(other.load_messages(&chat, 10).unwrap().len(), 2);
+        assert_eq!(level(), 2);
+
+        let failed: Result<()> = storage.batch_relaxed(|| Err(GasAppError::Network));
+        assert!(matches!(failed, Err(GasAppError::Network)));
+        assert_eq!(level(), 2, "после ошибки надёжность не вернулась");
     }
 
     /// 🔴 Фиксация не удалась (кончилось место) — пачка отвечает ошибкой, что

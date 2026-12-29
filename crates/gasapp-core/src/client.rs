@@ -1737,8 +1737,9 @@ impl<T: Transport> Client<T> {
             }
         };
 
-        // ⚡ Одной фиксацией.
-        self.storage.batch(|| {
+        // ⚡ Одной фиксацией и без сброса на диск: пропадёт с питанием —
+        // сообщение уйдёт ещё раз, и собеседник узнает его по номеру.
+        self.storage.batch_relaxed(|| {
             self.storage
                 .set_message_status(&message_id, MessageStatus::Sent, now)?;
             self.note_envelopes(&chat_id, &message_id, &numbers, now);
@@ -3877,6 +3878,24 @@ impl<T: Transport> Client<T> {
     /// [`GasAppError::Storage`] — запись не удалась.
     pub fn set_setting_text(&self, key: &str, value: &str) -> Result<()> {
         self.storage.set_setting_text(key, value)
+    }
+
+    /// Отметки мониторинга — одной лёгкой записью, без сброса на диск
+    /// ([`Storage::batch_relaxed`]): им достаточно пережить смерть процесса.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Storage`] — запись не удалась.
+    pub fn set_marks(&self, texts: &[(&str, &str)], numbers: &[(&str, i64)]) -> Result<()> {
+        self.storage.batch_relaxed(|| {
+            for (key, value) in texts {
+                self.storage.set_setting_text(key, value)?;
+            }
+            for (key, value) in numbers {
+                self.storage.set_setting_int(key, *value)?;
+            }
+            Ok(())
+        })
     }
 
     /// Состояние очереди отправки для мониторинга: сколько сообщений

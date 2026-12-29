@@ -90,8 +90,15 @@ pub(crate) fn note_place<T: Transport>(client: &Client<T>, place: &str) {
     }
     PLACE_WRITTEN.store(now, Ordering::Relaxed);
     // Сбой записи не мешает работе: это мониторинг.
-    let _ = client.set_setting_text(PLACE_SETTING, place);
-    let _ = client.set_setting_int(LIVED_SETTING, i64::try_from(now).unwrap_or(i64::MAX));
+    //
+    // ⚡ Одной записью и без сброса на диск: отметка обязана пережить смерть
+    // процесса, а не отключение питания. Прежде это были две записи со
+    // сбросом под замком ядра — перед каждой отправкой и каждым приёмом, и
+    // стоили они столько же, сколько сама отправка.
+    let _ = client.set_marks(
+        &[(PLACE_SETTING, place)],
+        &[(LIVED_SETTING, i64::try_from(now).unwrap_or(i64::MAX))],
+    );
 }
 
 /// База открылась: прошлый прогон кончился чисто или его убили.
@@ -115,9 +122,10 @@ pub(crate) fn opened<T: Transport>(client: &Client<T>) {
             u32::try_from(alive).unwrap_or(u32::MAX),
         );
     }
-    let _ = client.set_setting_int(OPEN_SETTING, 1);
-    let _ = client.set_setting_int(LIVED_SETTING, 0);
-    let _ = client.set_setting_text(PLACE_SETTING, "opened");
+    let _ = client.set_marks(
+        &[(PLACE_SETTING, "opened")],
+        &[(OPEN_SETTING, 1), (LIVED_SETTING, 0)],
+    );
 }
 
 /// Приложение на экране (`true`) или свёрнуто (`false`).
@@ -126,11 +134,17 @@ pub(crate) fn opened<T: Transport>(client: &Client<T>) {
 /// не сбой: отметка снимается, и следующий запуск не считает это
 /// смертью. Вернулось на экран — отметка ставится снова.
 pub(crate) fn active<T: Transport>(client: &Client<T>, active: bool) {
-    let _ = client.set_setting_int(OPEN_SETTING, i64::from(active));
-    if active {
-        let _ = client.set_setting_text(PLACE_SETTING, "foreground");
-        let _ = client.set_setting_int(LIVED_SETTING, i64::try_from(lived()).unwrap_or(i64::MAX));
-    }
+    let _ = if active {
+        client.set_marks(
+            &[(PLACE_SETTING, "foreground")],
+            &[
+                (OPEN_SETTING, 1),
+                (LIVED_SETTING, i64::try_from(lived()).unwrap_or(i64::MAX)),
+            ],
+        )
+    } else {
+        client.set_marks(&[], &[(OPEN_SETTING, 0)])
+    };
 }
 
 /// Сбросить ограничитель записи — для проверок.
