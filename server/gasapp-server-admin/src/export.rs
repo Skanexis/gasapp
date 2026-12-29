@@ -478,7 +478,10 @@ fn digest_speed(out: &mut String, data: &Diagnostics) {
     }
 
     out.push_str("\n  WHERE THE TIME GOES (all routes, by total time spent)\n");
-    for (place, stage) in all.iter().take(TOP_STAGES).enumerate() {
+    let spent = all
+        .iter()
+        .filter(|stage| crate::speed::is_work(stage.stage));
+    for (place, stage) in spent.take(TOP_STAGES).enumerate() {
         let _ = writeln!(
             out,
             "  {:>2}. {} · {} over {} calls ({}/h) · p90 {} · {} {}",
@@ -493,10 +496,11 @@ fn digest_speed(out: &mut String, data: &Diagnostics) {
         );
     }
 
-    // `receive wait` — долгий опрос: узел держит его до конверта нарочно,
-    // и долгое ожидание там — норма, а не медленный этап.
-    let flagged =
-        |stage: &&Stage<'_>| stage.samples >= FLAG_MIN_SAMPLES && stage.stage != "receive wait";
+    // Не работа — не медленная работа: ожидание на узле, мегабайты, срок
+    // фона (`speed::is_work`).
+    let flagged = |stage: &&Stage<'_>| {
+        stage.samples >= FLAG_MIN_SAMPLES && crate::speed::is_work(stage.stage)
+    };
     let slow: Vec<&Stage<'_>> = all
         .iter()
         .filter(|stage| stage.p90 >= SLOW_P90_MS && flagged(stage))
@@ -504,7 +508,7 @@ fn digest_speed(out: &mut String, data: &Diagnostics) {
         .collect();
     let route_spent = |route: &str| {
         all.iter()
-            .filter(|stage| stage.route == route && stage.stage != "receive wait")
+            .filter(|stage| stage.route == route && crate::speed::is_work(stage.stage))
             .fold(0_i64, |sum, stage| sum.saturating_add(stage.total_ms))
     };
     let heavy: Vec<(&Stage<'_>, i64)> = all
@@ -904,9 +908,16 @@ mod tests {
         let mut data = sample();
         data.stages
             .push(stage("tor", "receive wait", 50, 900_000, 13));
+        // Мегабайты и срок фона — не миллисекунды работы.
+        data.stages
+            .push(stage("tor", "app memory left (mb)", 50, 900_000, 13));
+        data.stages
+            .push(stage("tor", "app resumed after (ms)", 50, 900_000, 13));
         let text = digest(&data);
-        let flags = text.split("FLAGS").nth(1).unwrap_or_default();
-        assert!(!flags.contains("receive wait"), "{flags}");
+        let flags = text.split("WHERE THE TIME GOES").nth(1).unwrap_or_default();
+        for idle in ["receive wait", "memory left", "resumed after"] {
+            assert!(!flags.contains(idle), "{idle}: {flags}");
+        }
         assert!(flags.contains("85% of all tor time"), "{flags}");
     }
 

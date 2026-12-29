@@ -80,11 +80,26 @@ fn value(stage: &str, number: u32) -> String {
     }
 }
 
-/// Тон по 90-му перцентилю: медленно — жёлтым, очень — красным. У
-/// мегабайт и штук порога нет — красить нечего. `receive wait` — долгий
-/// опрос: узел держит его до конверта (до 20 с) нарочно, долго — это норма.
+/// Измеряет ли этап работу, которая бывает медленной. Нет — у мегабайт и
+/// штук; у `receive wait` — узел держит долгий опрос до конверта (до 20 с)
+/// нарочно; у срока, что приложение было свёрнуто, и срока прогона, который
+/// убила система: это не задержки.
+///
+/// 🔴 Без этого выгрузка за неделю 2026-12-29 назвала медленным «app memory
+/// left (mb) · p90 3.3 s» — 3347 мегабайт.
+pub(crate) fn is_work(stage: &str) -> bool {
+    !(stage.ends_with("(mb)")
+        || stage.ends_with("(count)")
+        || stage == "receive wait"
+        || stage == "app resumed after (ms)"
+        || stage == "app socket lived (ms)"
+        || stage.starts_with("app died at "))
+}
+
+/// Тон по 90-му перцентилю: медленно — жёлтым, очень — красным. Не работу
+/// ([`is_work`]) красить нечего.
 fn tone(stage: &str, p90: u32) -> &'static str {
-    if stage.ends_with("(mb)") || stage.ends_with("(count)") || stage == "receive wait" {
+    if !is_work(stage) {
         ""
     } else if p90 >= 3_000 {
         "text-danger"
@@ -352,6 +367,8 @@ mod tests {
             "долгий опрос ждёт нарочно"
         );
         assert_eq!(tone("app memory left (mb)", 4_000), "");
+        assert_eq!(tone("app resumed after (ms)", 400_000), "");
+        assert_eq!(tone("app caught up after (ms)", 4_000), "text-danger");
     }
 
     /// Смерти — в своей карточке, первой строкой и красным; в таблицах

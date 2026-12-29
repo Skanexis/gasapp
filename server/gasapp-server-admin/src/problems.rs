@@ -24,6 +24,12 @@ const MIN_RECEIVES: i64 = 5;
 const SLOW_SEND_MS: u32 = 3_000;
 /// Сколько отправок нужно, чтобы судить об их скорости.
 const MIN_SENDS: i64 = 5;
+/// Сообщение долго идёт до телефона собеседника: медиана от сервера до
+/// телефона, мс. Половина и должна быть быстрой: пуш доходит за секунду-две,
+/// а хвост — выключенные телефоны и энергосбережение.
+const SLOW_REACH_MS: u32 = 5_000;
+/// Сколько дошедших нужно, чтобы судить о них.
+const MIN_REACHED: i64 = 10;
 /// Tor подключается долго: медиана от запуска до готовности, мс. Всё это
 /// время человек видит «Подключение к Tor…», и новое не приходит.
 const SLOW_TOR_MS: u32 = 15_000;
@@ -52,6 +58,8 @@ pub enum Kind {
     NoSocket,
     /// Отправка ждёт долго.
     SlowSend,
+    /// Сообщение долго идёт до телефона собеседника.
+    SlowReach,
     /// Tor подключается долго.
     SlowTor,
     /// Новое при входе в приложение появляется долго.
@@ -95,6 +103,7 @@ pub fn find(rows: &[StageSummary]) -> Vec<Problem> {
     let mut found = before_network(rows);
     found.extend(no_socket(rows));
     found.extend(slow_sends(rows));
+    found.extend(slow_reach(rows));
     found.extend(slow_tor(rows));
     found.extend(slow_catch_up(rows));
     found.extend(warm_pool_dry(rows));
@@ -196,6 +205,28 @@ fn no_socket(rows: &[StageSummary]) -> Vec<Problem> {
         });
     }
     found
+}
+
+/// Сообщение долго идёт с сервера до телефона собеседника.
+fn slow_reach(rows: &[StageSummary]) -> Vec<Problem> {
+    rows.iter()
+        .filter(|row| row.stage == "send sent → on their phone" && row.samples >= MIN_REACHED)
+        .filter_map(|row| {
+            let p50 = row.percentile(50);
+            (p50 >= SLOW_REACH_MS).then(|| Problem {
+                kind: Kind::SlowReach,
+                platform: row.platform.clone(),
+                route: row.route.clone(),
+                title: "messages take long to reach the other phone".to_owned(),
+                detail: format!(
+                    "from the server to the recipient's phone: p50 ≤ {p50} ms over {} messages. \
+                     Check that gasapp-push is running; a phone in Low Power Mode or with the app \
+                     swiped away is not woken by iOS and takes messages only when opened.",
+                    row.samples
+                ),
+            })
+        })
+        .collect()
 }
 
 /// Отправка ждёт долго: от «отправить» до «принято».
@@ -446,6 +477,19 @@ mod tests {
     }
 
     /// Долгое «новое при входе» названо; быстрое и редкое — нет.
+    #[test]
+    fn a_long_way_to_the_phone_is_named() {
+        let rows = [
+            row("ios", "tor", "send sent → on their phone", 12, 11),
+            row("ios", "direct", "send sent → on their phone", 40, 4),
+            row("android", "tor", "send sent → on their phone", 3, 13),
+        ];
+        let found = find(&rows);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].kind, Kind::SlowReach);
+        assert_eq!((&*found[0].platform, &*found[0].route), ("ios", "tor"));
+    }
+
     #[test]
     fn slow_catch_up_is_named() {
         let rows = [
