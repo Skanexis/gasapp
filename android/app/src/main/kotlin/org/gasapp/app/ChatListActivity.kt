@@ -422,7 +422,12 @@ class ChatListActivity : AppCompatActivity() {
                         // Две галочки собеседнику и доделки приёма — в фоне.
                         lifecycleScope.launch(Dispatchers.IO) {
                             runCatching { Core.messenger().sendDeliveryReceipts(System.currentTimeMillis()) }
-                            runCatching { Core.messenger().afterReceive(System.currentTimeMillis()) }
+                            val named = runCatching {
+                                Core.messenger().afterReceive(System.currentTimeMillis())
+                            }.getOrDefault(false)
+                            // Имя нового собеседника сверено с сервером: чат в
+                            // списке — с именем сейчас, а не со следующим сообщением.
+                            if (named) withContext(Dispatchers.Main) { showLocal() }
                         }
                     }
 

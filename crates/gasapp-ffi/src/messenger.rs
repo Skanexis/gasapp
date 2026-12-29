@@ -2466,18 +2466,20 @@ impl Messenger {
     /// отправки. Платформа зовёт в фоне, когда новое уже показано. Каждый
     /// шаг идёт в сеть, только если ему есть что делать.
     ///
+    /// `true` — сверено имя нового собеседника: экраны перечитать.
+    ///
     /// # Errors
     ///
     /// [`FfiError::Panic`] — замок ядра отравлен.
-    pub fn after_receive(&self, now_millis: i64) -> Result<(), FfiError> {
+    pub fn after_receive(&self, now_millis: i64) -> Result<bool, FfiError> {
         let now = Timestamp::from_millis(now_millis);
         let client = self.client_background()?;
         let _yield = gasapp_core::client::YieldAllowed::start();
-        let _ = guard(|| client.run_after_receive(now));
+        let named = guard(|| client.run_after_receive(now)).unwrap_or(false);
         let _ = guard(|| client.send_pending_history(now, &mut rand_core::OsRng));
         let _ = guard(|| client.apply_admin_grants(now));
         let _ = guard(|| client.run_post_send(now, &mut rand_core::OsRng));
-        Ok(())
+        Ok(named)
     }
 
     /// Отправляет отложенные подтверждения приёма (после

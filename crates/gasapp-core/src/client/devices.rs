@@ -835,9 +835,9 @@ impl<T: Transport> Client<T> {
             }
         }
         // Чат с именем: имя — заявление, принимается, только если
-        // discovery называет для него тот же ключ.
+        // discovery называет для него тот же ключ (`claimed_names`).
         if let Some(name) = peer_username {
-            let _ = self.accept_claimed_username(peer, name, &chat_id, now);
+            self.note_claimed_name(&chat_id, peer, name, now)?;
         }
         match content {
             Content::Text { body, id, .. } => {

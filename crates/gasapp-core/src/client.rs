@@ -60,6 +60,7 @@ mod blocks;
 mod bots;
 mod channel_closed;
 mod channels;
+mod claimed_names;
 mod devices;
 mod history;
 mod keyboards;
@@ -67,6 +68,7 @@ mod kt;
 mod linking;
 mod network;
 mod notify;
+mod opening;
 mod outbox;
 mod pq;
 mod profile;
@@ -482,6 +484,12 @@ pub struct Client<T: Transport> {
     /// отпускается, и параллельные отправки разным людям забирали бы
     /// отметку друг у друга.
     discovery_stale: Mutex<HashSet<String>>,
+    /// Когда последний раз спрашивали ключ сервера, не сойдясь с сертификатом
+    /// отправителя (`client::opening`).
+    server_key_check: Mutex<Option<opening::ServerKeyCheck>>,
+    /// Когда сверять имена, ждущие в базе (`client::claimed_names`); `None` —
+    /// ждать нечего. После запуска — сразу: могли остаться с прошлого раза.
+    claims_due: Mutex<Option<Timestamp>>,
 }
 
 /// Сколько отправка верит запомненному ответу discovery, когда узел сверяет
@@ -563,6 +571,8 @@ impl<T: Transport> Client<T> {
             linking: linking::LinkState::default(),
             cached_sends: Mutex::new(HashSet::new()),
             discovery_stale: Mutex::new(HashSet::new()),
+            server_key_check: Mutex::new(None),
+            claims_due: Mutex::new(Some(Timestamp::from_millis(0))),
         }
     }
 
@@ -2352,7 +2362,7 @@ impl<T: Transport> Client<T> {
     /// # Errors
     ///
     /// [`GasAppError::Storage`] — сбой базы; сетевые сбои не ошибка.
-    pub fn run_after_receive(&self, now: Timestamp) -> Result<()> {
+    pub fn run_after_receive(&self, now: Timestamp) -> Result<bool> {
         let pending = std::mem::take(
             &mut *self
                 .after_receive
@@ -2360,19 +2370,16 @@ impl<T: Transport> Client<T> {
                 .map_err(|_| GasAppError::Storage)?,
         );
         let _window = yielding::maintenance_window();
+        // Имена — первыми: их ждёт экран.
+        let named = self.accept_claimed_names(now)?;
         for work in pending {
             match work {
-                AfterReceive::ClaimedName {
-                    peer,
-                    name,
-                    chat_id,
-                } => self.accept_claimed_username(&peer, &name, &chat_id, now)?,
                 AfterReceive::PeerHead { epoch, head } => {
                     self.kt_compare_peer_head(epoch, &head, now)?;
                 }
             }
         }
-        Ok(())
+        Ok(named)
     }
 
     /// Обрабатывает конверты пачками по [`RECEIVE_BATCH`] — каждая одной
@@ -2400,10 +2407,13 @@ impl<T: Transport> Client<T> {
             if chunk.is_empty() {
                 break;
             }
+            // 🔐 Внешний слой — до транзакции: ему может понадобиться сеть
+            // (`client::opening`), а запись в базу её не ждёт.
+            let opened = self.open_envelopes(&self.own_identity()?, &chunk, now)?;
             let mut acked = Vec::new();
             let outcome = self
                 .storage
-                .batch(|| self.process_batch(chunk, now, &mut acked));
+                .batch(|| self.process_batch(chunk, opened, now, &mut acked));
             // Пачка зафиксирована (и при ошибке посреди неё — то, что успело,
             // сохранено): подтверждается ровно сохранённое.
             if !acked.is_empty() {
@@ -2430,6 +2440,7 @@ impl<T: Transport> Client<T> {
     fn process_batch(
         &self,
         envelopes: Vec<EnvelopeResponse>,
+        opened: Vec<opening::Opened>,
         now: Timestamp,
         saved: &mut Vec<String>,
     ) -> Result<usize> {
@@ -2454,28 +2465,28 @@ impl<T: Transport> Client<T> {
         // время приём держал ядро (отправка ждала за ним).
         let mut acked: Vec<String> = Vec::new();
 
-        for envelope in envelopes {
-            // Уже обработан (подтверждение тогда не дошло): сервер выдал его
-            // снова — подтвердить молча. Сессия ушла вперёд, и расшифровка
-            // дала бы ложное «нечитаемое» или «повтор» в журнале.
+        for (envelope, opened) in envelopes.into_iter().zip(opened) {
+            let (raw, certificate) = match opened {
+                opening::Opened::Ready {
+                    envelope,
+                    certificate,
+                } => (envelope, certificate),
+                opening::Opened::Repeat => {
+                    acked.push(envelope.envelope_id);
+                    continue;
+                }
+                opening::Opened::Unreadable => {
+                    dropped.push(envelope.envelope_id);
+                    continue;
+                }
+                // Не подтверждается: сервер пришлёт снова.
+                opening::Opened::Undecided => continue,
+            };
+            // Дважды в одной пачке — тоже повтор.
             if self.storage.envelope_processed(&envelope.envelope_id)? {
-                acked.push(envelope.envelope_id.clone());
+                acked.push(envelope.envelope_id);
                 continue;
             }
-            let Ok(wire) = unhex(&envelope.ciphertext) else {
-                dropped.push(envelope.envelope_id.clone());
-                continue;
-            };
-
-            // 🔐 Запечатанный конверт сначала разворачивается (см. модуль
-            // `sealed`); неразворачиваемый пропускается так же, как
-            // нерасшифровываемый обычный.
-            let Some((raw, certificate)) =
-                self.unwrap_wire(&identity, wire, envelope.queued_at_bucketed, now)
-            else {
-                dropped.push(envelope.envelope_id.clone());
-                continue;
-            };
 
             // Сессию ищем по всем известным чатам: конверт сообщения
             // не несёт идентификатора отправителя — это и есть защита
@@ -2652,8 +2663,11 @@ impl<T: Transport> Client<T> {
 
             if let Some(device) = incoming.sender_identity {
                 let peer = self.account_of(&device)?;
-                self.storage
-                    .save_contact_identity(&peer_account(&peer), peer.as_bytes())?;
+                self.storage.save_contact_identity(
+                    &peer_account(&peer),
+                    peer.as_bytes(),
+                    Some(&chat_id),
+                )?;
 
                 // Собеседник начал новую сессию: у него, возможно, новое
                 // устройство или восстановленная копия, и нашего ключа
@@ -2831,11 +2845,7 @@ impl<T: Transport> Client<T> {
                         // раньше отправки, и круг через Tor здесь задержал
                         // бы всё, что человек пишет в это время.
                         if let Some(name) = sender_username {
-                            self.defer_after_receive(AfterReceive::ClaimedName {
-                                peer,
-                                name,
-                                chat_id,
-                            });
+                            self.note_claimed_name(&chat_id, &peer, &name, now)?;
                         }
                     }
                 }
@@ -4338,59 +4348,6 @@ impl<T: Transport> Client<T> {
         }
 
         Err(GasAppError::IdentityChanged)
-    }
-
-    /// Принимает имя, которым назвался собеседник, — если оно его.
-    ///
-    /// 🔐 Заявленное имя сверяется с discovery: сервер обязан отдать
-    /// по нему тот же identity-ключ, что у отправителя. Иначе
-    /// назвавшийся чужим именем получил бы наш ответ — точнее, ответ
-    /// ушёл бы настоящему владельцу имени, в другой чат, и человек
-    /// не понял бы, кому написал.
-    ///
-    /// Сбой сети — не повод падать: имя примется со следующим
-    /// сообщением, несущим ключ доступа.
-    fn accept_claimed_username(
-        &self,
-        peer: &PublicKeyBytes,
-        name: &str,
-        chat_id: &ChatId,
-        now: Timestamp,
-    ) -> Result<()> {
-        // Имя прислал собеседник — неканоничное не ищется вовсе.
-        let Ok(name) = canonical_username(name) else {
-            return Ok(());
-        };
-        let name = name.as_str();
-
-        // Через кеш: квитанция этому собеседнику, которая уходит следом,
-        // возьмёт тот же ответ, а не спросит сервер второй раз.
-        let Ok(found) = self.discover_for_send(name, now) else {
-            return Ok(());
-        };
-
-        let Ok(advertised) = parse_public_key(&found.identity_key) else {
-            return Ok(());
-        };
-
-        if advertised.as_bytes() != peer.as_bytes() {
-            return Ok(());
-        }
-
-        self.storage.save_contact(
-            &peer_account(peer),
-            peer.as_bytes(),
-            Some(name),
-            Some(chat_id),
-            now,
-        )?;
-
-        // Пост-квантовая половина собеседника, начавшего переписку:
-        // без неё safety number не посчитать. Подмена здесь — запись
-        // в журнал и отказ при отправке, но не повод потерять имя.
-        let _ = self.verified_peer_pq(&found, &advertised, now);
-
-        Ok(())
     }
 
     /// Перечисляет контакты, недавно добавленные первыми.
@@ -5993,12 +5950,6 @@ const fn is_bidi_control(c: char) -> bool {
 
 /// Сетевое дело приёма, отложенное до [`Client::run_after_receive`].
 enum AfterReceive {
-    /// Имя, которым назвался собеседник, — сверить с discovery.
-    ClaimedName {
-        peer: PublicKeyBytes,
-        name: String,
-        chat_id: ChatId,
-    },
     /// Вершина журнала собеседника — сверить, догнав свою цепочку.
     PeerHead { epoch: u64, head: [u8; 32] },
 }

@@ -162,6 +162,13 @@ struct ServerState {
     /// Сервер не принимает конверты — как при обрыве сети посреди отправки.
     sends_refused: bool,
 
+    /// Сертификат отправителя не выдаётся — сеть оборвалась на его запросе.
+    certificates_refused: bool,
+    /// До какого времени выдаются сертификаты; `None` — очень надолго.
+    certificate_expires_at: Option<i64>,
+    /// Новый ключ подписи сертификатов (узел сменил его); `None` — прежний.
+    certificate_key: Option<[u8; 32]>,
+
     /// Прежний сервер: серий конвертов не знает (404).
     series_unsupported: bool,
 
@@ -1976,6 +1983,9 @@ impl Transport for FakeServer {
         {
             return Err(GasAppError::Network);
         }
+        if state.certificates_refused && path.starts_with("/v1/sealed/certificate/") {
+            return Err(GasAppError::Network);
+        }
 
         let signed = request
             .headers
@@ -2447,13 +2457,16 @@ impl Transport for FakeServer {
                             .expect("32 байта");
                         let identity_key = PublicKeyBytes::new(identity);
 
+                        let expires_at_millis =
+                            state.certificate_expires_at.unwrap_or(FAR_FUTURE_MILLIS);
                         let payload = SenderCertificate::signed_payload(
                             account.as_bytes(),
                             device.as_bytes(),
                             &identity_key,
-                            FAR_FUTURE_MILLIS,
+                            expires_at_millis,
                         );
-                        let private = PrivateKeyBytes::new(FAKE_SERVER_KEY);
+                        let private =
+                            PrivateKeyBytes::new(state.certificate_key.unwrap_or(FAKE_SERVER_KEY));
                         let signature =
                             xeddsa::montgomery::sign(&private, &payload).expect("подпись");
                         let server_key =
@@ -2463,7 +2476,7 @@ impl Transport for FakeServer {
                             account_id: *account.as_bytes(),
                             device_id: *device.as_bytes(),
                             identity_key,
-                            expires_at_millis: FAR_FUTURE_MILLIS,
+                            expires_at_millis,
                             signature,
                         };
 
@@ -2471,7 +2484,7 @@ impl Transport for FakeServer {
                             200,
                             serde_json::to_string(&CertificateResponse {
                                 certificate: hex::encode(certificate.to_bytes()),
-                                expires_at_millis: FAR_FUTURE_MILLIS,
+                                expires_at_millis,
                                 server_key: hex::encode(server_key.as_bytes()),
                             })
                             .unwrap_or_default(),
@@ -7432,6 +7445,75 @@ fn processing_leaves_the_name_check_for_after_receive() {
     );
 }
 
+/// 🔴 Имя нового собеседника не теряется вместе со связью: сервер не ответил,
+/// приложение закрыли — после следующего запуска имя сверяется снова. Прежде
+/// попытка была одна, и чат оставался безымянным: ответить некому.
+#[test]
+fn a_new_peers_name_survives_a_lost_connection_and_a_restart() {
+    let server = FakeServer::new();
+    let dir = tempfile::tempdir().expect("временный каталог");
+    let (alice, bob) = unconfirmed_pair(&server, &dir);
+    let contact = bob.discover_contact("alice", now()).expect("Алиса");
+    bob.set_contact_verified(&contact.account_id, true, now())
+        .expect("сверена");
+    bob.send_message("alice", "привет", now(), &mut OsRng)
+        .expect("первое");
+    let named = |client: &Client<FakeServer>| {
+        client
+            .contacts()
+            .expect("контакты")
+            .iter()
+            .any(|known| known.username.as_deref() == Some("bob"))
+    };
+
+    let device = alice.own_device_id().expect("устройство").expect("есть");
+    server.state.borrow_mut().discovery_refused = true;
+    let envelopes = alice.fetch_incoming(&device, now()).expect("очередь");
+    alice
+        .process_incoming(&device, envelopes, now())
+        .expect("приём");
+    assert!(!alice.run_after_receive(now()).expect("нет связи"));
+    assert!(!named(&alice));
+    drop(alice);
+
+    server.state.borrow_mut().discovery_refused = false;
+    let alice = Client::new(server.clone(), open_storage(&dir, "alice.db"));
+    assert!(alice.run_after_receive(later(60)).expect("после запуска"));
+    assert!(named(&alice), "имя потеряно");
+
+    // Сверено — больше не спрашивается.
+    let asked = server.discovery_count();
+    assert!(!alice.run_after_receive(later(120)).expect("нечего"));
+    assert_eq!(server.discovery_count(), asked);
+}
+
+/// 🔐 Отклонённая переписка не возвращается именем: ждущая сверка стирается
+/// вместе с ней.
+#[test]
+fn a_declined_chat_forgets_the_claimed_name() {
+    let server = FakeServer::new();
+    let dir = tempfile::tempdir().expect("временный каталог");
+    let (alice, bob) = unconfirmed_pair(&server, &dir);
+    let contact = bob.discover_contact("alice", now()).expect("Алиса");
+    bob.set_contact_verified(&contact.account_id, true, now())
+        .expect("сверена");
+    bob.send_message("alice", "привет", now(), &mut OsRng)
+        .expect("первое");
+
+    let device = alice.own_device_id().expect("устройство").expect("есть");
+    let envelopes = alice.fetch_incoming(&device, now()).expect("очередь");
+    alice
+        .process_incoming(&device, envelopes, now())
+        .expect("приём");
+    let chat = *alice.chats().expect("чаты").first().expect("чат");
+    alice.decline_chat(&chat, later(1)).expect("отклонено");
+
+    let asked = server.discovery_count();
+    assert!(!alice.run_after_receive(later(1)).expect("после приёма"));
+    assert_eq!(server.discovery_count(), asked, "спросили об отклонённом");
+    assert!(alice.contacts().expect("контакты").is_empty());
+}
+
 /// Ключ ML-KEM sealed sender, опубликованный на сервере, в hex.
 fn published_sealed_kem(server: &FakeServer, username: &str) -> String {
     gasapp_net::client::ApiClient::new(server.clone())
@@ -8132,6 +8214,160 @@ fn a_head_is_asked_for_once_an_hour() {
         heads + 1,
         "в новом часе голову не спросили"
     );
+}
+
+/// 🔴 Свой сертификат отправителя истёк (он живёт сутки), а запросить новый
+/// не вышло — приём этого не замечает: чужие сертификаты проверяются ключом
+/// сервера, а он известен. Прежде запрос стоял посреди приёма, и обрыв сети
+/// на нём делал **все** конверты пачки «нечитаемыми»: они подтверждались, и
+/// сервер их удалял — сообщения, пришедшие за ночь, терялись навсегда.
+#[test]
+fn an_expired_own_certificate_does_not_cost_a_message() {
+    let server = FakeServer::new();
+    let dir = tempfile::tempdir().expect("временный каталог");
+    let (alice, bob, _alice_device, bob_device) = alice_and_bob(&server, &dir);
+
+    // У Боба — сертификат на час, у Алисы — обычный.
+    server.state.borrow_mut().certificate_expires_at = Some(later(3600).as_millis());
+    bob.refresh_certificate_early(now()).expect("сертификат");
+    server.state.borrow_mut().certificate_expires_at = None;
+    alice
+        .send_message("bob", "ночное", later(7200), &mut OsRng)
+        .expect("отправка");
+
+    server.state.borrow_mut().certificates_refused = true;
+    let asked = server.requests_to("/v1/sealed/certificate/");
+    assert_eq!(
+        bob.receive_messages(&bob_device, later(10_800))
+            .expect("приём"),
+        1,
+        "сообщение потеряно из-за своего истёкшего сертификата"
+    );
+    assert_eq!(texts_of(&bob), ["ночное"]);
+    assert_eq!(
+        server.requests_to("/v1/sealed/certificate/"),
+        asked,
+        "приём пошёл в сеть за своим сертификатом"
+    );
+}
+
+/// Кладёт в очередь Боба конверт, запечатанный как положено, но с
+/// сертификатом, который сервер не подписывал: собрать такой может любой,
+/// кто знает открытые ключи получателя.
+fn queue_forged_certificate(server: &FakeServer, device_id: &str) {
+    let (identity, kem) = {
+        let state = server.state.borrow();
+        let identity: [u8; 32] = hex::decode(&state.device_identity[device_id])
+            .expect("hex")
+            .try_into()
+            .expect("32 байта");
+        let kem = state.bundles[device_id]
+            .sealed_kem_public
+            .clone()
+            .expect("ключ ML-KEM");
+        (
+            PublicKeyBytes::new(identity),
+            hex::decode(kem).expect("hex"),
+        )
+    };
+    let forged = SenderCertificate {
+        account_id: [9; 16],
+        device_id: [9; 16],
+        identity_key: PublicKeyBytes::new([9; 32]),
+        expires_at_millis: FAR_FUTURE_MILLIS,
+        signature: [9; 64],
+    };
+    let wire = sealed_sender::seal(&identity, &kem, &forged, b"junk", &mut OsRng).expect("конверт");
+    replay_into_queue(
+        server,
+        device_id,
+        &EnvelopeResponse {
+            envelope_id: String::new(),
+            ciphertext: hex::encode(wire),
+            queued_at_bucketed: 0,
+        },
+    );
+}
+
+/// 🔐 Поддельный сертификат — повод спросить у сервера ключ один раз, а не
+/// на каждый конверт: иначе посторонний, засыпая очередь мусором, гонял бы
+/// телефон в сеть, и приём стоял бы за этими кругами через Tor.
+#[test]
+fn forged_certificates_ask_the_server_once() {
+    let server = FakeServer::new();
+    let dir = tempfile::tempdir().expect("временный каталог");
+    let (alice, bob, _alice_device, bob_device) = alice_and_bob(&server, &dir);
+    alice
+        .send_message("bob", "первое", now(), &mut OsRng)
+        .expect("отправка");
+    assert_eq!(bob.receive_messages(&bob_device, now()).expect("приём"), 1);
+
+    for _ in 0..3 {
+        queue_forged_certificate(&server, &bob_device);
+    }
+    let asked = server.requests_to("/v1/sealed/certificate/");
+    bob.receive_messages(&bob_device, later(1)).expect("приём");
+    queue_forged_certificate(&server, &bob_device);
+    alice
+        .send_message("bob", "второе", later(2), &mut OsRng)
+        .expect("отправка");
+    let sent = server.requests_to("/v1/sealed/certificate/");
+    assert_eq!(
+        bob.receive_messages(&bob_device, later(3)).expect("приём"),
+        1
+    );
+    assert_eq!(
+        server.requests_to("/v1/sealed/certificate/"),
+        sent,
+        "мусор снова сводил в сеть"
+    );
+    assert_eq!(sent - asked, 1, "три подделки — один вопрос");
+    assert_eq!(server.queue_len(&bob_device), 0, "мусор остался в очереди");
+}
+
+/// 🔐 Узел сменил ключ подписи сертификатов — новое сообщение читается: ключ
+/// спрашивается заново. А пока спросить не вышло, конверт остаётся на
+/// сервере и приходит снова, вместо того чтобы пропасть.
+#[test]
+fn a_new_server_key_is_learnt_and_nothing_is_lost_meanwhile() {
+    let server = FakeServer::new();
+    let dir = tempfile::tempdir().expect("временный каталог");
+    let (alice, bob, _alice_device, bob_device) = alice_and_bob(&server, &dir);
+    server.state.borrow_mut().certificate_expires_at = Some(later(7200).as_millis());
+    alice
+        .send_message("bob", "старым ключом", now(), &mut OsRng)
+        .expect("отправка");
+    bob.receive_messages(&bob_device, now()).expect("приём");
+
+    {
+        let mut state = server.state.borrow_mut();
+        state.certificate_expires_at = None;
+        state.certificate_key = Some([0x55; 32]);
+    }
+    // Прежний сертификат Алисы кончается — берётся новый, новым ключом.
+    alice
+        .send_message("bob", "новым ключом", later(7000), &mut OsRng)
+        .expect("отправка");
+    server.state.borrow_mut().certificates_refused = true;
+    assert_eq!(
+        bob.receive_messages(&bob_device, later(7001))
+            .expect("приём"),
+        0
+    );
+    assert_eq!(server.queue_len(&bob_device), 1, "непроверенное стёрто");
+
+    server.state.borrow_mut().certificates_refused = false;
+    assert_eq!(
+        bob.receive_messages(&bob_device, later(7100))
+            .expect("приём"),
+        1
+    );
+    assert_eq!(texts_of(&bob), ["старым ключом", "новым ключом"]);
+    assert!(bob
+        .security_events(50)
+        .expect("журнал")
+        .iter()
+        .any(|(kind, _, _)| kind == "sealed_sender_server_key_changed"));
 }
 
 /// 🔐 Сотня нерасшифровываемых конвертов (повторы уже принятого

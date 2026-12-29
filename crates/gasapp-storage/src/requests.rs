@@ -153,14 +153,14 @@ impl Storage {
                 .map_err(storage_error)?;
         }
 
-        // 🔐 Закреп и назначения администратором из этой переписки:
+        // 🔐 Закреп, имя, ждущее сверки, и назначения администратором:
         // назначение от незнакомца, которому отказали, не должно
         // примениться после отказа (аудит 2026-11-28).
         let chat_text = chat_id.to_string();
         transaction
             .execute(
                 "DELETE FROM settings_text
-                 WHERE key = 'pinned_msg:' || ?1
+                 WHERE key IN ('pinned_msg:' || ?1, 'claimed_name:' || ?1)
                     OR (substr(key, 1, 12) = 'admin_grant:'
                         AND substr(value, 1, length(?1) + 1) = ?1 || char(10))",
                 params![chat_text],

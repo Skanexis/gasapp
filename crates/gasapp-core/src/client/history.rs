@@ -279,7 +279,7 @@ impl<T: Transport> Client<T> {
                 // Имя — заявление: принимается, только если discovery
                 // называет для него тот же ключ (раз на собеседника).
                 if named.insert(item.peer) {
-                    let _ = self.accept_claimed_username(&peer, name, &chat_id, now);
+                    self.note_claimed_name(&chat_id, &peer, name, now)?;
                 }
             }
             let message_id = MessageId::from_uuid(uuid::Uuid::from_bytes(item.id));

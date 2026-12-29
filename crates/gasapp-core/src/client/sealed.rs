@@ -66,11 +66,8 @@ use gasapp_protocol::keys::{IdentityKeyPair, SessionState};
 use gasapp_protocol::mlkem::MlKem1024PrivateKey;
 use gasapp_protocol::prekeys::{MAX_RETIRED_SIGNED, RETIRED_SIGNED_KEEP_DAYS};
 use gasapp_protocol::sealed_sender::{self, SenderCertificate};
-use gasapp_protocol::x25519::X25519PrivateKey;
 use gasapp_storage::sealed::StoredCertificate;
-use gasapp_types::{
-    ChatId, GasAppError, Plaintext, PrivateKeyBytes, PublicKeyBytes, Result, Timestamp,
-};
+use gasapp_types::{ChatId, GasAppError, Plaintext, PublicKeyBytes, Result, Timestamp};
 use rand_core::{CryptoRng, RngCore};
 use sha2::{Digest, Sha256};
 
@@ -649,31 +646,6 @@ impl<T: Transport> Client<T> {
         Ok(outgoing.session)
     }
 
-    /// Снимает внешний слой sealed sender, если он есть.
-    ///
-    /// Возвращает внутренний конверт и сертификат отправителя; обычный
-    /// конверт возвращается как есть, без сертификата. `None` —
-    /// запечатанный конверт не разворачивается либо его сертификат
-    /// не проверяется: такой конверт пропускается так же, как
-    /// нерасшифровываемый обычный.
-    pub(super) fn unwrap_wire(
-        &self,
-        identity: &IdentityKeyPair,
-        wire: Vec<u8>,
-        queued_at_seconds: i64,
-        now: Timestamp,
-    ) -> Option<(Vec<u8>, Option<SenderCertificate>)> {
-        if !sealed_sender::is_sealed(&wire) {
-            return Some((wire, None));
-        }
-
-        let (certificate, inner) = self
-            .open_sealed(identity, &wire, queued_at_seconds, now)
-            .ok()?;
-
-        Some((inner, Some(certificate)))
-    }
-
     /// Проверяет, что сертификат привязан к сессии, и записывает несовпадение.
     ///
     /// Обычный конверт сертификата не несёт и привязки не требует.
@@ -706,51 +678,6 @@ impl<T: Transport> Client<T> {
             .log_security_event("sealed_sender_certificate_mismatch", None, now)?;
 
         Ok(false)
-    }
-
-    /// Разворачивает запечатанный конверт и проверяет сертификат.
-    ///
-    /// Возвращает сертификат и внутренний конверт. Привязка сертификата
-    /// к сессии проверяется вызывающим после расшифровки — см.
-    /// [`certificate_matches`].
-    pub(super) fn open_sealed(
-        &self,
-        identity: &IdentityKeyPair,
-        raw: &[u8],
-        queued_at_seconds: i64,
-        now: Timestamp,
-    ) -> Result<(SenderCertificate, Vec<u8>)> {
-        let private = X25519PrivateKey::from_bytes(PrivateKeyBytes::new(
-            *identity.private().expose_secret(),
-        ))?;
-        // 🔐 Действующий ключ, затем выведенные — от новых к старым:
-        // конверт, запечатанный до смены, ещё может лежать в очереди.
-        // Неверный ключ ML-KEM не ломает ничего: неявный отказ даёт
-        // случайный секрет, и AES-GCM отвергает тег.
-        let current = self.own_sealed_kem_key()?;
-        let contents = match sealed_sender::unseal(&private, &current, raw) {
-            Ok(contents) => contents,
-            Err(first) => self
-                .storage
-                .retired_sealed_kems()?
-                .into_iter()
-                .find_map(|seed| {
-                    sealed_sender::unseal(&private, &MlKem1024PrivateKey::from_seed(seed), raw).ok()
-                })
-                .ok_or(first)?,
-        };
-        let moment = validity_moment(queued_at_seconds, now);
-
-        let (_, server_key) = self.ensure_certificate(identity, now, false)?;
-
-        // Не проверился прежним ключом — возможно, сервер сменил ключ.
-        // Один повторный запрос за свежим, и только затем отказ.
-        if contents.certificate.verify(&server_key, moment).is_err() {
-            let (_, fresh_key) = self.ensure_certificate(identity, now, true)?;
-            contents.certificate.verify(&fresh_key, moment)?;
-        }
-
-        Ok((contents.certificate, contents.envelope))
     }
 }
 
@@ -847,7 +774,7 @@ pub(super) fn certificate_matches(
 /// (раздел 15.4). Округление вниз не мешает: сертификат, действовавший
 /// в момент отправки, действовал и в начале того же часа, если выдан
 /// раньше. Будущее время очереди не принимается — берётся «сейчас».
-fn validity_moment(queued_at_seconds: i64, now: Timestamp) -> i64 {
+pub(super) fn validity_moment(queued_at_seconds: i64, now: Timestamp) -> i64 {
     if queued_at_seconds <= 0 {
         return now.as_millis();
     }

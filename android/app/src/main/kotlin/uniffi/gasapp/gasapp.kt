@@ -1939,7 +1939,7 @@ fun uniffi_gasapp_fn_method_messenger_add_contact_from_link_local(`ptr`: Pointer
 fun uniffi_gasapp_fn_method_messenger_add_vault_file(`ptr`: Pointer,`name`: RustBuffer.ByValue,`contents`: RustBuffer.ByValue,`location`: RustBuffer.ByValue,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_gasapp_fn_method_messenger_after_receive(`ptr`: Pointer,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
-): Unit
+): Byte
 fun uniffi_gasapp_fn_method_messenger_answer_channel_join(`ptr`: Pointer,`channelId`: RustBuffer.ByValue,`accountId`: RustBuffer.ByValue,`approve`: Byte,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_gasapp_fn_method_messenger_appoint_channel_admin(`ptr`: Pointer,`channelId`: RustBuffer.ByValue,`peerUsername`: RustBuffer.ByValue,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -2800,7 +2800,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_gasapp_checksum_method_messenger_add_vault_file() != 5245.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_gasapp_checksum_method_messenger_after_receive() != 3119.toShort()) {
+    if (lib.uniffi_gasapp_checksum_method_messenger_after_receive() != 60675.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_method_messenger_answer_channel_join() != 13023.toShort()) {
@@ -4298,11 +4298,13 @@ public interface MessengerInterface {
      * отправки. Платформа зовёт в фоне, когда новое уже показано. Каждый
      * шаг идёт в сеть, только если ему есть что делать.
      *
+     * `true` — сверено имя нового собеседника: экраны перечитать.
+     *
      * # Errors
      *
      * [`FfiError::Panic`] — замок ядра отравлен.
      */
-    fun `afterReceive`(`nowMillis`: kotlin.Long)
+    fun `afterReceive`(`nowMillis`: kotlin.Long): kotlin.Boolean
     
     /**
      * Одобряет заявку — передаёт заявителю ключ чтения шифротекстом
@@ -6847,19 +6849,22 @@ open class Messenger: Disposable, AutoCloseable, MessengerInterface
      * отправки. Платформа зовёт в фоне, когда новое уже показано. Каждый
      * шаг идёт в сеть, только если ему есть что делать.
      *
+     * `true` — сверено имя нового собеседника: экраны перечитать.
+     *
      * # Errors
      *
      * [`FfiError::Panic`] — замок ядра отравлен.
      */
-    @Throws(FfiException::class)override fun `afterReceive`(`nowMillis`: kotlin.Long)
-        = 
+    @Throws(FfiException::class)override fun `afterReceive`(`nowMillis`: kotlin.Long): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
     callWithPointer {
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.INSTANCE.uniffi_gasapp_fn_method_messenger_after_receive(
         it, FfiConverterLong.lower(`nowMillis`),_status)
 }
     }
-    
+    )
+    }
     
 
     

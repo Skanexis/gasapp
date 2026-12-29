@@ -484,14 +484,17 @@ final class Inbox {
                 // Подтверждение — по сокету, без запроса, если сервер так
                 // принимает.
                 if socketAcks { await acknowledgeOverSocket(messenger) }
-                _ = try? await Background.run {
+                let named = (try? await Background.run {
                     // Две галочки собеседнику — раньше подтверждения запросом:
                     // прежде собеседник ждал ещё и его круг (через Tor — секунды).
                     _ = try? messenger.sendDeliveryReceipts(nowMillis: CoreStore.nowMillis)
                     // Что не ушло по сокету (или сервер прежний) — запросом.
                     _ = try? messenger.flushAcknowledgements(deviceId: device, nowMillis: CoreStore.nowMillis)
-                    _ = try? messenger.afterReceive(nowMillis: CoreStore.nowMillis)
-                }
+                    return (try? messenger.afterReceive(nowMillis: CoreStore.nowMillis)) ?? false
+                }) ?? false
+                // Имя нового собеседника сверено с сервером: чат в списке —
+                // с именем сейчас, а не со следующим сообщением.
+                if named { revision += 1 }
             } while postReceiveAgain
             postReceiveRunning = false
         }

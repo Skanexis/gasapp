@@ -247,7 +247,7 @@ mod tests {
         let account = AccountId::generate();
 
         storage
-            .save_contact_identity(&account, &[3; 32])
+            .save_contact_identity(&account, &[3; 32], None)
             .expect("контакт");
         assert_eq!(storage.contact_pq_hash(&account).expect("чтение"), None);
 

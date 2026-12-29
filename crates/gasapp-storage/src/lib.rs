@@ -3279,15 +3279,24 @@ impl Storage {
     /// # Errors
     ///
     /// [`GasAppError::Storage`] — запись не удалась.
-    pub fn save_contact_identity(&self, account: &AccountId, identity: &[u8]) -> Result<()> {
+    ///
+    /// `chat_id` — чат с этим собеседником: по нему отклонённая переписка
+    /// стирает и контакт, чьё имя ещё не сверено ([`Storage::delete_chat`]).
+    pub fn save_contact_identity(
+        &self,
+        account: &AccountId,
+        identity: &[u8],
+        chat_id: Option<&ChatId>,
+    ) -> Result<()> {
         let connection = self.connection.lock().map_err(|_| GasAppError::Storage)?;
 
         connection
             .execute(
                 "
-            INSERT INTO known_contacts (account_id, identity_key)
-            VALUES (?, ?)
+            INSERT INTO known_contacts (account_id, identity_key, chat_id)
+            VALUES (?, ?, ?)
             ON CONFLICT(account_id) DO UPDATE SET
+                chat_id           = COALESCE(chat_id, excluded.chat_id),
                 confirmed_by_link = CASE WHEN identity_key = excluded.identity_key
                                          THEN confirmed_by_link ELSE 0 END,
                 confirmed_by_kt   = CASE WHEN identity_key = excluded.identity_key
@@ -3296,7 +3305,11 @@ impl Storage {
                                          THEN pq_identity_hash ELSE NULL END,
                 identity_key      = excluded.identity_key
             ",
-                params![account.as_bytes(), identity],
+                params![
+                    account.as_bytes(),
+                    identity,
+                    chat_id.map(|id| id.as_uuid().as_bytes().to_vec())
+                ],
             )
             .map_err(storage_error)?;
 
@@ -4707,7 +4720,9 @@ mod tests {
 
         assert!(storage.get_contact_identity(&account).unwrap().is_none());
 
-        storage.save_contact_identity(&account, &[7u8; 32]).unwrap();
+        storage
+            .save_contact_identity(&account, &[7u8; 32], None)
+            .unwrap();
 
         assert_eq!(
             storage.get_contact_identity(&account).unwrap(),
@@ -4725,10 +4740,14 @@ mod tests {
         let (storage, _dir, _path) = open_temp(&test_key());
         let account = AccountId::generate();
 
-        storage.save_contact_identity(&account, &[1u8; 32]).unwrap();
+        storage
+            .save_contact_identity(&account, &[1u8; 32], None)
+            .unwrap();
         let previous = storage.get_contact_identity(&account).unwrap();
 
-        storage.save_contact_identity(&account, &[2u8; 32]).unwrap();
+        storage
+            .save_contact_identity(&account, &[2u8; 32], None)
+            .unwrap();
         let current = storage.get_contact_identity(&account).unwrap();
 
         assert_ne!(previous, current, "смена ключа должна быть различима");
@@ -5742,7 +5761,7 @@ mod tests {
         let account = AccountId::generate();
 
         storage
-            .save_contact_identity(&account, &[0x33; 32])
+            .save_contact_identity(&account, &[0x33; 32], None)
             .expect("ключ сохранён");
 
         let contacts = storage.list_contacts(10).expect("список");
