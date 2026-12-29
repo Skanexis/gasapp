@@ -181,6 +181,7 @@ enum VideoExporter {
             MediaFiles.remove(target)
             throw error
         }
+        MediaFiles.protect(target)
         return target
     }
 }

@@ -83,7 +83,7 @@ final class Outbox {
             guard let messenger = try? CoreStore.shared.current() else { return }
             do {
                 let report = try await Background.run {
-                    try messenger.flushOutbox(nowMillis: CoreStore.nowMillis)
+                    try messenger.flushOutboxReporting(nowMillis: CoreStore.nowMillis, listener: DeliverySignal())
                 }
                 if report.sent > 0 {
                     retryDelay = Self.retrySeconds
@@ -112,6 +112,14 @@ final class Outbox {
         // 🔋 Сети нет вовсе — повторять незачем: вернувшаяся сеть зовёт
         // `kick()` сама (`NetworkController`).
         if needRetry && Inbox.shared.deviceOnline { scheduleRetry(followUp: followUp) }
+    }
+
+    /// ⚡ Пишут в несколько чатов подряд: где ушло — галочка сразу, а не
+    /// когда закончит самая медленная из переписок.
+    private final class DeliverySignal: OutboxListener, @unchecked Sendable {
+        func delivered() {
+            Task { @MainActor in Inbox.shared.outboxChanged() }
+        }
     }
 
     private func scheduleRetry(followUp: Bool) {

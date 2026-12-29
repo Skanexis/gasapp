@@ -232,8 +232,7 @@ struct ChatListScreen: View {
         // перед показом нового сообщения. Отметка «прочитано» — тем же
         // порядком: прежде она перечитывала список прямо во время въезда
         // чата.
-        .onChange(of: inbox.revision) { _, _ in reloads.run { await reloadAfterChat() } }
-        .onChange(of: inbox.readRevision) { _, _ in reloads.run { await reloadAfterChat() } }
+        .background(InboxSignal(reads: true) { reloads.run { await reloadAfterChat() } })
         .confirmationDialog(L10n.t("Удалить переписку?", "Delete this chat?", "Eliminare la chat?"),
                             isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                             titleVisibility: .visible) {
@@ -435,7 +434,7 @@ struct ChatListScreen: View {
                     name: username.isEmpty ? String(chatId.prefix(8)) : username,
                     // Чат без сообщений (добавили по ссылке или QR) — подсказка;
                     // сообщение без текста — фото или файл.
-                    preview: last.map { $0.text.isEmpty ? L10n.t("📎 Вложение", "📎 Attachment", "📎 Allegato") : $0.text }
+                    preview: last.map { AttachmentLabel.summary(text: $0.text, kind: item.attachment) }
                         ?? L10n.t("Напишите первое сообщение", "Say hello", "Scrivi il primo messaggio"),
                     time: last.map { formatChatTime($0.timestamp) } ?? "",
                     verified: contact?.verified == true,

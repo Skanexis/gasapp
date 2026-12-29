@@ -147,6 +147,7 @@ struct ChatScreen: View {
     @State private var flashed: String?
     /// Камера, экран перед отправкой или выбор места.
     @State private var attach: AttachFlow?
+    @State private var videoQuality: VideoQuality = .p720
     /// Отправленное, пузырь которого вот-вот придёт из базы, — по времени.
     @State private var sentMedia: [Int64: SentMedia] = [:]
     /// Выбор файла.
@@ -597,6 +598,7 @@ struct ChatScreen: View {
             perfAppEvent(event: .chatOpened, value: elapsedMillis(since: openedAt))
             await refresh()
             await loadTimer()
+            await loadQuality()
             await inbox.receiveOnce()
             await refresh()
         }
@@ -604,7 +606,7 @@ struct ChatScreen: View {
         // хвост переписки: с тремя-четырьмя живыми чатами это зов на каждое
         // сообщение, и 500 сообщений с вложениями каждый раз стояли перед
         // показом нового — и перед списком чатов (база одна).
-        .onChange(of: inbox.revision) { _, _ in
+        .background(InboxSignal {
             // Срок меняет и собеседник: его сообщение о таймере приходит, как обычное.
             refreshes.run {
                 await refresh(tail: true)
@@ -617,7 +619,7 @@ struct ChatScreen: View {
             // Пришло сообщение — скорее всего, сейчас ответят: discovery и
             // потоки к серверу — заранее (не чаще раза в 12 с).
             prefetch(force: false)
-        }
+        })
         // Снова на экране: пришедшее, пока приложение было свёрнуто, лежит
         // в базе, но прочитанным не отмечено (`refresh`) — отметить сейчас,
         // когда человек его видит.
@@ -1061,13 +1063,17 @@ struct ChatScreen: View {
         }
     }
 
-    /// Качество видео, выбранное в прошлый раз.
-    private var videoQuality: VideoQuality {
-        let saved = (try? CoreStore.shared.current().settingInt(key: "video_quality", fallback: 720)) ?? 720
-        return VideoQuality(rawValue: Int(saved)) ?? .p720
+    /// Качество видео, выбранное в прошлый раз, — из базы, не на главном
+    /// потоке: чтение ждёт своей очереди за остальными.
+    private func loadQuality() async {
+        guard let messenger = try? CoreStore.shared.current(),
+              let saved = try? await Background.run({ try messenger.settingInt(key: "video_quality", fallback: 720) }),
+              let quality = VideoQuality(rawValue: Int(saved)) else { return }
+        videoQuality = quality
     }
 
     private func rememberQuality(_ quality: VideoQuality) {
+        videoQuality = quality
         guard let messenger = try? CoreStore.shared.current() else { return }
         Background.detach { _ = try? messenger.setSettingInt(key: "video_quality", value: Int64(quality.rawValue)) }
     }
@@ -1926,7 +1932,7 @@ struct ChatScreen: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(L10n.t("Закреплённое", "Pinned", "Fissato"))
                     .font(GasFont.text(12, .bold)).foregroundStyle(GasAppColor.accent)
-                Text(message.text.isEmpty ? L10n.t("📎 Вложение", "📎 Attachment", "📎 Allegato") : message.text)
+                Text(AttachmentLabel.summary(message))
                     .font(GasFont.text(14)).foregroundStyle(GasAppColor.textPrimary).lineLimit(1)
             }
             Spacer()
@@ -3142,8 +3148,7 @@ struct QuoteView: View {
         guard let quote else {
             return L10n.t("Сообщение недоступно", "Message unavailable", "Messaggio non disponibile")
         }
-        if !quote.text.isEmpty { return quote.text }
-        return quote.attachments.isEmpty ? "…" : L10n.t("📎 Вложение", "📎 Attachment", "📎 Allegato")
+        return quote.text.isEmpty && quote.attachments.isEmpty ? "…" : AttachmentLabel.summary(quote)
     }
 
     var body: some View {
@@ -3255,7 +3260,7 @@ struct ReplyBar: View {
                 Text(message.outgoing ? L10n.t("Ответ себе", "Replying to yourself", "Rispondi a te")
                                       : L10n.t("Ответ @\(peer)", "Reply to @\(peer)", "Rispondi a @\(peer)"))
                     .font(GasFont.text(13, .bold)).foregroundStyle(GasAppColor.accent)
-                Text(message.text.isEmpty ? L10n.t("📎 Вложение", "📎 Attachment", "📎 Allegato") : message.text)
+                Text(AttachmentLabel.summary(message))
                     .font(GasFont.text(14)).foregroundStyle(GasAppColor.textSecondary).lineLimit(1)
             }
             Spacer()

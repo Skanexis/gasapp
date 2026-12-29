@@ -39,6 +39,18 @@ final class AttachmentLoads {
     private static let maxHeld = 160 * 1024 * 1024
 
     private var loads: [Data: AttachmentLoad] = [:]
+    private var memoryWarning: NSObjectProtocol?
+
+    private init() {
+        // Памяти мало — видео забываются первыми: их можно скачать снова, а
+        // закрытое системой приложение потеряло бы и недописанное сообщение.
+        memoryWarning = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
+        ) { _ in
+            MainActor.assumeIsolated { AttachmentLoads.shared.forgetFinished() }
+        }
+    }
+
     /// Готовые, давние — первыми.
     private var finished: [Data] = []
 
@@ -105,6 +117,14 @@ final class AttachmentLoads {
             loads[oldest]?.data = nil
             loads[oldest]?.state = .idle
         }
+    }
+
+    private func forgetFinished() {
+        for key in finished {
+            loads[key]?.data = nil
+            loads[key]?.state = .idle
+        }
+        finished = []
     }
 
     /// 🔐 Блокировка и стирание: всё обрывается и забывается.

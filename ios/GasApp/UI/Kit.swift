@@ -664,6 +664,30 @@ final class Coalescer {
     }
 }
 
+/// Сигнал «данные изменились» от [`Inbox`] — без перерисовки того, кто его
+/// ждёт.
+///
+/// ⚡ Экран, читающий `inbox.revision` у себя в `body`, собирается заново на
+/// каждое сообщение и каждую квитанцию **любого** чата, ещё до того, как
+/// узнает, есть ли ему что показать: переписка в 500 сообщений заново
+/// строила список строк и сверяла его с прежним — на главном потоке, под
+/// пальцем. Здесь счётчик читает пустой вид, а экран меняется, только когда
+/// изменилось то, что на нём.
+struct InboxSignal: View {
+    /// Слышать и «чат прочитан».
+    var reads = false
+    let action: () -> Void
+    @State private var inbox = Inbox.shared
+
+    var body: some View {
+        Color.clear
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onChange(of: inbox.revision) { _, _ in action() }
+            .onChange(of: reads ? inbox.readRevision : 0) { _, _ in action() }
+    }
+}
+
 /// Размер файла: «0 КБ», а не «Zero KB» (по умолчанию ByteCountFormatter
 /// пишет ноль словом).
 func formatBytes(_ bytes: Int64) -> String {

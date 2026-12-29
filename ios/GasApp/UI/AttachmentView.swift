@@ -121,6 +121,33 @@ struct AttachmentView: View {
     }
 }
 
+/// Вложение словом — в списке чатов, в цитате и в закреплённом: «Фото»
+/// понятнее, чем «Вложение».
+enum AttachmentLabel {
+    static func text(_ kind: FfiAttachmentKind?) -> String {
+        switch kind {
+        case .image: L10n.t("Фото", "Photo", "Foto")
+        case .video: L10n.t("Видео", "Video", "Video")
+        case .voice: L10n.t("Голосовое", "Voice message", "Vocale")
+        case .document: L10n.t("Файл", "File", "File")
+        case nil: L10n.t("Вложение", "Attachment", "Allegato")
+        }
+    }
+
+    /// Строка сообщения: место — названием, вложение без подписи — словом.
+    static func summary(text: String, kind: FfiAttachmentKind?) -> String {
+        if let place = LocationMessage(text: text) { return "📍 " + place.title }
+        return text.isEmpty ? Self.text(kind) : text
+    }
+
+    static func summary(_ message: MessageRow) -> String {
+        guard message.text.isEmpty, let first = message.attachments.first else {
+            return summary(text: message.text, kind: nil)
+        }
+        return text((try? parseAttachmentDescriptor(descriptor: first))?.kind)
+    }
+}
+
 /// Картинка вложения: из памяти, а нет — с сервера.
 enum AttachmentImages {
     static func image(_ descriptor: Data) async -> UIImage? {
@@ -191,13 +218,10 @@ final class AttachmentCache: @unchecked Sendable {
     private static let maxSide: CGFloat = 1600
 
     /// Разворачивает снимок в готовый к показу вид; не картинка — `nil`.
-    /// Зовётся из фонового потока.
+    /// Зовётся из фонового потока. ⚡ Уменьшается сразу при чтении: полный
+    /// кадр в память не раскрывается.
     static func decode(_ bytes: Data) -> UIImage? {
-        guard let source = UIImage(data: bytes) else { return nil }
-        let longest = max(source.size.width, source.size.height)
-        guard longest > 0 else { return nil }
-        let scale = min(1, maxSide / longest)
-        let size = CGSize(width: source.size.width * scale, height: source.size.height * scale)
-        return source.preparingThumbnail(of: size) ?? source
+        guard ImageGuard.allows(bytes) else { return nil }
+        return PhotoRenderer.decode(bytes, maxSide: maxSide).map { UIImage(cgImage: $0) }
     }
 }

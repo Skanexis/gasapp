@@ -5,7 +5,6 @@ import SwiftUI
 /// Контакты — аналог `ContactsActivity` и `ProfileActivity`: свой
 /// профиль (имя, ссылка, QR), контакты с отметкой сверки, заблокированные.
 struct ContactsScreen: View {
-    @State private var inbox = Inbox.shared
     @State private var username = ""
     @State private var contacts: [FfiContact] = []
     @State private var blocked: [FfiBlockedChat] = []
@@ -113,12 +112,12 @@ struct ContactsScreen: View {
         // редко: по одному перечитыванию за раз и после переписки, а не
         // вперёд неё (чтение ядра общее). Прежде вкладка, открытая хоть
         // раз, перечитывала все контакты на каждое входящее.
-        .onChange(of: inbox.revision) { _, _ in
+        .background(InboxSignal {
             reloads.run {
                 try? await Task.sleep(nanoseconds: 800_000_000)
                 await reload()
             }
-        }
+        })
     }
 
     private func reload() async {
