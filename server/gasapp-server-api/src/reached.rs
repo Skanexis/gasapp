@@ -47,27 +47,38 @@ use crate::routes::{now_millis, ApiError, AppState, MAX_FETCH_WAIT};
 /// раз в минуту; запас — на повторы через Tor и разговор, где пишут часто.
 pub const STATUS_PER_MINUTE: u32 = 60;
 
-/// Паузы между взглядами в базу, пока вопрос ждёт: пуш доходит до
-/// телефона за секунду-две, и первые взгляды — частые. Последняя пауза
-/// повторяется до конца ожидания.
+/// Пока вопрос свежий, взгляды в базу частые: телефон получателя отвечает
+/// через секунду-другую после пуша, а через Tor — через две-четыре.
+///
+/// 🔴 Прежде паузы росли до двух секунд уже на третьей секунде вопроса — как
+/// раз когда отвечал телефон с Tor, и вторая галочка опаздывала ещё на секунду
+/// в среднем и на две в худшем случае.
 ///
 /// Взгляд, а не звонок: отметка ставится на другом узле, чем ждёт
 /// отправитель, и звонок об этом шёл бы через базу каждому узлу — на
-/// каждую выборку каждого телефона. Взгляд — чтение по ключу.
-const LOOKS: [Duration; 5] = [
-    Duration::from_millis(500),
-    Duration::from_millis(500),
-    Duration::from_millis(750),
-    Duration::from_secs(1),
-    Duration::from_secs(2),
-];
+/// каждую выборку каждого телефона. Взгляд — чтение по ключу, а сколько их
+/// может быть разом, держит [`MAX_STATUS_WAITS`].
+const FRESH_FOR: Duration = Duration::from_secs(12);
+/// Пауза между взглядами у свежего вопроса.
+const FRESH_PAUSE: Duration = Duration::from_millis(400);
+/// И у давнего: телефон не в сети, спешить некуда.
+const STALE_PAUSE: Duration = Duration::from_secs(2);
+
+/// Сколько ждать до следующего взгляда.
+const fn pause_after(waited: Duration) -> Duration {
+    if waited.as_millis() < FRESH_FOR.as_millis() {
+        FRESH_PAUSE
+    } else {
+        STALE_PAUSE
+    }
+}
 
 /// Сколько вопросов узел держит одновременно.
 ///
 /// 🔐 Вопрос анонимный, а предел [`STATUS_PER_MINUTE`] считается по номеру
 /// конверта, который можно и выдумать: без общего предела тысячи
-/// выдуманных вопросов по 25 секунд каждый спрашивали бы базу раз в две
-/// секунды. Мест нет — ответ сразу, по тому, что известно сейчас: отправитель
+/// выдуманных вопросов по 25 секунд каждый спрашивали бы базу по несколько
+/// раз в секунду. Мест нет — ответ сразу, по тому, что известно сейчас: отправитель
 /// переспросит с растущими паузами, а вторая галочка в худшем случае придёт
 /// квитанцией.
 pub const MAX_STATUS_WAITS: usize = 512;
@@ -137,8 +148,6 @@ pub(crate) async fn status(
         Duration::ZERO
     };
     let began = std::time::Instant::now();
-    let mut looks = LOOKS.iter().copied();
-    let mut pause = Duration::from_secs(2);
     loop {
         // Соединение с базой на время ожидания не занимается.
         let reached = repo::reached_among(&state.pool, &request.ids).await?;
@@ -146,7 +155,21 @@ pub(crate) async fn status(
         if !reached.is_empty() || left.is_zero() {
             return Ok(Json(StatusResponse { reached }));
         }
-        pause = looks.next().unwrap_or(pause);
-        tokio::time::sleep(pause.min(left)).await;
+        tokio::time::sleep(pause_after(began.elapsed()).min(left)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Вторая галочка опаздывает из-за паузы меньше чем на полсекунды всё
+    /// время, за которое успевает ответить и телефон с Tor.
+    #[test]
+    fn a_fresh_question_looks_often_and_an_old_one_does_not() {
+        for seconds in 0..12 {
+            assert!(pause_after(Duration::from_secs(seconds)) < Duration::from_millis(500));
+        }
+        assert_eq!(pause_after(Duration::from_secs(20)), STALE_PAUSE);
     }
 }
