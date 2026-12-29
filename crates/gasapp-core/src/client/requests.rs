@@ -121,7 +121,7 @@ impl<T: Transport> Client<T> {
         };
         // Сообщение из другого чата — до сети: собеседнику незачем знать
         // даже идентификатор чужого сообщения.
-        let (identity, _) = self.load_identity()?;
+        let identity = self.own_identity()?;
         if let (Some(expected), Some(known)) = (
             expected,
             self.known_chat_of(&canonical_username(peer_username)?, &identity)?,
@@ -290,7 +290,7 @@ impl<T: Transport> Client<T> {
         let Ok(peer) = <[u8; 32]>::try_from(peer.as_slice()).map(PublicKeyBytes::new) else {
             return Ok(false);
         };
-        let (identity, _) = self.load_identity()?;
+        let identity = self.own_identity()?;
         let chat_id = derive_chat_id(&self.own_account(&identity)?, &peer);
 
         Ok(self.storage.chat_request_state(&chat_id)? == Some(ChatRequest::Incoming))
@@ -345,7 +345,7 @@ impl<T: Transport> Client<T> {
         let peer_pq = self.verified_peer_pq(&peer, &advertised, now)?;
         let peer_kem = verified_sealed_kem(&peer, &advertised, &peer_pq)?;
         let targets = self.peer_targets(&peer, &advertised, &peer_pq, &peer_kem, now)?;
-        let (identity, _) = self.load_identity()?;
+        let identity = self.own_identity()?;
 
         // Ключ доступа — каждому устройству, с которым уже есть сессия.
         for target in &targets {

@@ -101,7 +101,7 @@ impl<T: Transport> Client<T> {
         // Свои устройства — заодно с приёмом (а не с отправкой: см.
         // `Client::own_targets`).
         if self.setting_bool(super::devices::MULTI_DEVICE_SETTING, false)? {
-            let (identity, _) = self.load_identity()?;
+            let identity = self.own_identity()?;
             let _ = self.refresh_own_targets_if_old(&identity, now);
             // Основное — и переподпись своего списка раз в неделю.
             let _ = self.resign_own_list_if_old(now);
@@ -119,7 +119,7 @@ impl<T: Transport> Client<T> {
             return Ok(0);
         }
 
-        let (identity, _) = self.load_identity()?;
+        let identity = self.own_identity()?;
         let own = self.own_account(&identity)?;
         let self_chat = derive_chat_id(&own, &own);
         let mut sent = 0usize;

@@ -36,7 +36,7 @@ fn sent_key(chat_id: &ChatId) -> String {
 impl<T: Transport> Client<T> {
     /// Свой чат с собой — под ним хранится своё фото.
     fn own_photo_chat(&self) -> Result<ChatId> {
-        let (identity, _) = self.load_identity()?;
+        let identity = self.own_identity()?;
         let own = self.own_account(&identity)?;
         Ok(derive_chat_id(&own, &own))
     }

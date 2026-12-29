@@ -94,7 +94,7 @@ impl<T: Transport> Client<T> {
         now: Timestamp,
     ) -> Result<Option<MessageId>> {
         let peer_username = canonical_username(peer_username)?;
-        let (identity, _) = self.load_identity()?;
+        let identity = self.own_identity()?;
         let Some(chat_id) = self.known_chat_of(&peer_username, &identity)? else {
             return Ok(None);
         };
@@ -189,7 +189,7 @@ impl<T: Transport> Client<T> {
             return Ok(report);
         }
 
-        let (identity, _) = self.load_identity()?;
+        let identity = self.own_identity()?;
         let names = self.chat_usernames(&self.own_account(&identity)?)?;
         let mut stopped: HashSet<ChatId> = HashSet::new();
 
@@ -314,7 +314,7 @@ impl<T: Transport> Client<T> {
         // из запаса новую цепочку и проходило TLS заново, хотя рядом было
         // открыто соединение, которым разговор только что спросил discovery.
         let _group = gasapp_net::client::Grouping::peer(&peer_username);
-        let (identity, _) = self.load_identity()?;
+        let identity = self.own_identity()?;
         let mut report = OutboxReport::default();
         let Some(chat_id) = self.known_chat_of(&peer_username, &identity)? else {
             return Ok(report);
@@ -593,7 +593,7 @@ impl<T: Transport> Client<T> {
         if queue.is_empty() {
             return Ok(Vec::new());
         }
-        let (identity, _) = self.load_identity()?;
+        let identity = self.own_identity()?;
         let names = self.chat_usernames(&self.own_account(&identity)?)?;
         let mut peers: Vec<String> = Vec::new();
         for message in &queue {
@@ -614,7 +614,7 @@ impl<T: Transport> Client<T> {
     /// [`GasAppError::Storage`] — чтение не удалось.
     pub fn outbox_count_for(&self, peer_username: &str) -> Result<u32> {
         let peer_username = canonical_username(peer_username)?;
-        let (identity, _) = self.load_identity()?;
+        let identity = self.own_identity()?;
         let Some(chat_id) = self.known_chat_of(&peer_username, &identity)? else {
             return Ok(0);
         };

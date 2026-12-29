@@ -97,7 +97,7 @@ impl<T: Transport> Client<T> {
         now: Timestamp,
     ) -> Result<Reach> {
         let peer_username = canonical_username(peer_username)?;
-        let (identity, _) = self.load_identity()?;
+        let identity = self.own_identity()?;
         let Some(chat_id) = self.known_chat_of(&peer_username, &identity)? else {
             return Ok(Reach::default());
         };

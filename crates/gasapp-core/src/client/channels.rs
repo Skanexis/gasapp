@@ -2267,7 +2267,7 @@ impl<T: Transport> Client<T> {
             .load_own_keys()?
             .and_then(|keys| keys.device_id)
             .ok_or(GasAppError::SessionNotFound)?;
-        let (identity, _) = self.load_identity()?;
+        let identity = self.own_identity()?;
 
         Ok((device_id, identity))
     }

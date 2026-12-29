@@ -214,7 +214,7 @@ impl<T: Transport> Client<T> {
             .and_then(|keys| keys.device_id)
             .ok_or(GasAppError::SessionNotFound)?;
 
-        let (identity, _) = self.load_identity()?;
+        let identity = self.own_identity()?;
 
         let sealed = if evidence.is_empty() {
             None

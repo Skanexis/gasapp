@@ -617,9 +617,9 @@ impl<T: Transport> Client<T> {
         // Тот же выбор ключа, что у отправки (`seal_for`): свой аккаунт —
         // свой ключ, собеседник — его.
         let own = self
-            .load_identity()
+            .own_identity()
             .ok()
-            .and_then(|(identity, _)| self.own_account(&identity).ok())
+            .and_then(|identity| self.own_account(&identity).ok())
             .is_some_and(|own| own == account);
         let by_key = if own {
             self.storage.own_access_key().ok().flatten().is_some()
@@ -680,7 +680,7 @@ impl<T: Transport> Client<T> {
         if let Ok(mut cached) = self.cached_sends.lock() {
             cached.remove(account.as_bytes());
         }
-        if let Ok((identity, _)) = self.load_identity() {
+        if let Ok(identity) = self.own_identity() {
             if self.own_account(&identity).is_ok_and(|own| own == *account) {
                 if let Ok(mut own) = self.linking.own_targets.lock() {
                     *own = None;
@@ -970,7 +970,7 @@ impl<T: Transport> Client<T> {
         gasapp_protocol::pq_identity::verify_binding(&peer_identity, &peer_pq, &unhex(binding)?)?;
         let peer_kem = verified_sealed_kem(&peer, &peer_identity, &peer_pq)?;
 
-        let (identity, _) = self.load_identity()?;
+        let identity = self.own_identity()?;
         let chat_id = derive_chat_id(&self.own_account(&identity)?, &peer_identity);
 
         for target in self.peer_targets(&peer, &peer_identity, &peer_pq, &peer_kem, now)? {
@@ -1454,7 +1454,7 @@ impl<T: Transport> Client<T> {
             return Ok(());
         };
         let (peer_identity, peer_username) = (*peer_identity, peer_username.clone());
-        let (identity, _) = self.load_identity()?;
+        let identity = self.own_identity()?;
         let own = self.own_account(&identity)?;
         // Своё фото собеседнику — после сообщения, а не перед ним.
         let chat_id = derive_chat_id(&own, &peer_identity);
@@ -1490,7 +1490,7 @@ impl<T: Transport> Client<T> {
 
         // Секреты предключей при отправке не нужны: они участвуют
         // только в приёме, когда нам присылают конверт инициации.
-        let (identity, _) = self.load_identity()?;
+        let identity = self.own_identity()?;
 
         // Идентификатор выбирается до шифрования и уезжает внутри
         // содержимого: по нему собеседник найдёт сообщение, когда придёт
@@ -1993,7 +1993,7 @@ impl<T: Transport> Client<T> {
         // то, что сервер и так связывает, — вместо трёх-четырёх построек
         // по 5–15 с. Разным людям — разные цепочки.
         let _group = gasapp_net::client::Grouping::peer(peer_username);
-        let (identity, _) = self.load_identity()?;
+        let identity = self.own_identity()?;
         let visible = matches!(content, Content::Attachments { .. });
 
         // Вложение — как текст: discovery, запрошенный заранее, годится.
@@ -2170,7 +2170,7 @@ impl<T: Transport> Client<T> {
         // Не ушли — не беда: повторно выданное узнаётся по отметке
         // «обработан» и подтверждается молча; приём не останавливается.
         let _ = self.flush_acknowledgements(device_id, now);
-        let (identity, _) = self.load_identity()?;
+        let identity = self.own_identity()?;
         self.api
             .fetch_envelopes_waiting(device_id, wait_secs, &DeviceSigner::new(&identity, now))
     }
@@ -2292,7 +2292,7 @@ impl<T: Transport> Client<T> {
         if pending.is_empty() {
             return Ok(());
         }
-        let (identity, _) = self.load_identity()?;
+        let identity = self.own_identity()?;
         if let Err(error) =
             self.api
                 .acknowledge_batch(device_id, &pending, &DeviceSigner::new(&identity, now))
@@ -2311,7 +2311,7 @@ impl<T: Transport> Client<T> {
     }
 
     fn receive(&self, device_id: &str, now: Timestamp, defer_acks: bool) -> Result<usize> {
-        let (identity, _) = self.load_identity()?;
+        let identity = self.own_identity()?;
         let envelopes = self
             .api
             .fetch_envelopes(device_id, &DeviceSigner::new(&identity, now))?;
@@ -2404,7 +2404,7 @@ impl<T: Transport> Client<T> {
                         .map_err(|_| GasAppError::Storage)?
                         .extend(acked);
                 } else {
-                    let (identity, _) = self.load_identity()?;
+                    let identity = self.own_identity()?;
                     self.api.acknowledge_batch(
                         device_id,
                         &acked,
@@ -3147,7 +3147,7 @@ impl<T: Transport> Client<T> {
             None => None,
         };
         let account_id = peer_account(&link.identity);
-        let (identity, _) = self.load_identity()?;
+        let identity = self.own_identity()?;
         let chat_id = derive_chat_id(&self.own_account(&identity)?, &link.identity);
 
         self.storage.save_contact(
@@ -3275,7 +3275,7 @@ impl<T: Transport> Client<T> {
             }
         };
 
-        let (identity, _) = self.load_identity()?;
+        let identity = self.own_identity()?;
         let chat_id = derive_chat_id(&self.own_account(&identity)?, &link.identity);
 
         // 🔐 Смена ключа ищется по имени, а не по счёту.
@@ -3530,7 +3530,7 @@ impl<T: Transport> Client<T> {
     /// [`GasAppError::Storage`] — свои ключи не читаются;
     /// [`GasAppError::Malformed`] — имя не подходит для ссылки.
     pub fn own_contact_link(&self) -> Result<String> {
-        let (identity, _) = self.load_identity()?;
+        let identity = self.own_identity()?;
         let username = self.storage.load_own_keys()?.and_then(|keys| keys.username);
 
         ContactLink {
@@ -4010,7 +4010,7 @@ impl<T: Transport> Client<T> {
     /// [`GasAppError::Uninitialized`] — свои ключи не созданы;
     /// [`GasAppError::Storage`] — чтение не удалось.
     pub fn safety_number(&self, contact: &AccountId) -> Result<String> {
-        let (identity, _) = self.load_identity()?;
+        let identity = self.own_identity()?;
         let own = self.own_account(&identity)?;
 
         let peer_bytes = self
@@ -4176,9 +4176,9 @@ impl<T: Transport> Client<T> {
         ) {
             (Some(chat), _) => Some(chat),
             (None, Ok(identity)) => self
-                .load_identity()
+                .own_identity()
                 .ok()
-                .and_then(|(own, _)| self.own_account(&own).ok())
+                .and_then(|own| self.own_account(&own).ok())
                 .map(|own| derive_chat_id(&own, &PublicKeyBytes::new(identity))),
             (None, Err(_)) => None,
         };
@@ -4334,7 +4334,7 @@ impl<T: Transport> Client<T> {
         // (той, что её заменила), поэтому «нет действующих» означает,
         // что имя не известно вовсе.
         if known.is_empty() {
-            let (own, _) = self.load_identity()?;
+            let own = self.own_identity()?;
             let chat_id = derive_chat_id(&self.own_account(&own)?, advertised);
 
             self.storage.save_contact(
@@ -4372,7 +4372,7 @@ impl<T: Transport> Client<T> {
         if !advertised_known {
             // Новый (или вернувшийся) ключ записывается, чтобы смена
             // была видна, а не только отказ.
-            let (own, _) = self.load_identity()?;
+            let own = self.own_identity()?;
             let account = peer_account(advertised);
             let chat_id = derive_chat_id(&self.own_account(&own)?, advertised);
 
@@ -4509,9 +4509,9 @@ impl<T: Transport> Client<T> {
                     Some(chat) => Some(chat),
                     None => own
                         .get_or_insert_with(|| {
-                            self.load_identity()
+                            self.own_identity()
                                 .ok()
-                                .and_then(|(keys, _)| self.own_account(&keys).ok())
+                                .and_then(|keys| self.own_account(&keys).ok())
                         })
                         .as_ref()
                         .map(|own| derive_chat_id(own, &identity)),
@@ -4648,7 +4648,7 @@ impl<T: Transport> Client<T> {
             .load_own_keys()?
             .and_then(|keys| keys.device_id)
             .ok_or(GasAppError::SessionNotFound)?;
-        let (identity, _) = self.load_identity()?;
+        let identity = self.own_identity()?;
         let count = self
             .api
             .count_one_time_prekeys(&device_id, &DeviceSigner::new(&identity, now))?;
@@ -5081,7 +5081,7 @@ impl<T: Transport> Client<T> {
             .and_then(|keys| keys.device_id)
             .ok_or(GasAppError::SessionNotFound)?;
 
-        let (identity, _) = self.load_identity()?;
+        let identity = self.own_identity()?;
 
         let response = self
             .api
@@ -5124,7 +5124,7 @@ impl<T: Transport> Client<T> {
         device_id: &str,
         now: Timestamp,
     ) -> Result<Vec<(String, String)>> {
-        let (identity, _) = self.load_identity()?;
+        let identity = self.own_identity()?;
 
         // Путь обязан совпадать с тем, что клиент поставит в строку
         // запроса, байт в байт: сервер подписывает `parts.uri.path()`.
@@ -5302,7 +5302,7 @@ impl<T: Transport> Client<T> {
     /// Загружает identity-пару и секреты предключей.
     /// Ключ — наш собственный: ключ этого устройства или своего аккаунта.
     fn is_own_identity(&self, key: &PublicKeyBytes) -> Result<bool> {
-        let (identity, _) = self.load_identity()?;
+        let identity = self.own_identity()?;
 
         Ok(identity.public().public() == key || self.own_account(&identity)? == *key)
     }
@@ -5325,6 +5325,8 @@ impl<T: Transport> Client<T> {
         Ok(self.storage.account_of_device(device)?.unwrap_or(*device))
     }
 
+    /// ⚡ Нужен только ключ — [`Client::own_identity`]: склад предключей —
+    /// десятки килобайт секретов, и читать его ради ключа незачем.
     fn load_identity(&self) -> Result<(IdentityKeyPair, PreKeySecrets)> {
         let keys = self
             .storage
@@ -5332,27 +5334,23 @@ impl<T: Transport> Client<T> {
             // Отсутствие ключей означает, что регистрация не проходила.
             // Это не сбой, но и продолжать нечем.
             .ok_or(GasAppError::SessionNotFound)?;
-
-        let private: [u8; 32] = keys
-            .identity_private
-            .as_slice()
-            .try_into()
-            .map_err(|_| GasAppError::Storage)?;
-
-        // Публичная часть выводится из приватной, а не читается из базы:
-        // так расхождение между ними невозможно в принципе. Пара, где
-        // публичный ключ не соответствует приватному, давала бы
-        // необъяснимые отказы расшифровки.
-        let private_key = gasapp_protocol::x25519::X25519PrivateKey::from_bytes(
-            gasapp_types::PrivateKeyBytes::new(private),
-        )?;
-        let identity = IdentityKeyPair::new(
-            IdentityKey::new(private_key.public_key().as_bytes()),
-            gasapp_types::Secret::new(private),
-        );
+        let identity = identity_from(&keys.identity_private)?;
         let secrets = PreKeySecrets::from_bytes(&keys.prekey_secrets)?;
 
         Ok((identity, secrets))
+    }
+
+    /// Identity-пара этого устройства — без склада предключей.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::SessionNotFound`] — регистрация не проходила.
+    pub(crate) fn own_identity(&self) -> Result<IdentityKeyPair> {
+        let private = self
+            .storage
+            .load_identity_private()?
+            .ok_or(GasAppError::SessionNotFound)?;
+        identity_from(&private)
     }
 
     /// Перезаписывает секреты предключей после расходования.
@@ -5809,6 +5807,22 @@ const EMAIL_CODE_ATTEMPTS: u32 = 3;
 /// схемы: расхождение означало бы отказ уже после того, как
 /// стомегабайтный файл ушёл по сети.
 const MAX_ATTACHMENT_BYTES: u64 = 100 * 1024 * 1024;
+
+/// Identity-пара из приватного ключа.
+///
+/// Публичная часть выводится из приватной, а не читается из базы: так
+/// расхождение между ними невозможно в принципе. Пара, где публичный ключ
+/// не соответствует приватному, давала бы необъяснимые отказы расшифровки.
+fn identity_from(private: &[u8]) -> Result<IdentityKeyPair> {
+    let private: [u8; 32] = private.try_into().map_err(|_| GasAppError::Storage)?;
+    let private_key = gasapp_protocol::x25519::X25519PrivateKey::from_bytes(
+        gasapp_types::PrivateKeyBytes::new(private),
+    )?;
+    Ok(IdentityKeyPair::new(
+        IdentityKey::new(private_key.public_key().as_bytes()),
+        gasapp_types::Secret::new(private),
+    ))
+}
 
 /// Зашифрованный файл, готовый к загрузке.
 pub(crate) struct SealedFile {

@@ -116,7 +116,7 @@ impl<T: Transport> Client<T> {
         if !due || self.own_device_id()?.is_none() {
             return Ok(false);
         }
-        let (identity, _) = self.load_identity()?;
+        let identity = self.own_identity()?;
         let device_id = self.own_device_id()?.ok_or(GasAppError::SessionNotFound)?;
         // Запрос — в окне обслуживания: платформа отпускает замок ядра на
         // круг через Tor, и написанное в это время уходит, не дожидаясь.
@@ -317,7 +317,7 @@ impl<T: Transport> Client<T> {
             self.set_setting_bool(ROTATE_ACCESS_SETTING, false)?;
         }
         if !self.sealed_sender_enabled()? {
-            let (identity, _) = self.load_identity()?;
+            let identity = self.own_identity()?;
             let _window = super::yielding::maintenance_window();
             self.ensure_access_key(&identity, now, rng)?;
         }

@@ -801,7 +801,7 @@ impl<T: Transport> Client<T> {
         let Some((peer, username)) = self.chat_peer(chat_id)? else {
             return Ok(());
         };
-        let (identity, _) = self.load_identity()?;
+        let identity = self.own_identity()?;
         self.copy_to_own_devices(
             &identity,
             &peer,

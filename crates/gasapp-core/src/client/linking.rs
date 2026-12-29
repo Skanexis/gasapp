@@ -468,7 +468,7 @@ impl<T: Transport> Client<T> {
             .take()
             .ok_or(GasAppError::Uninitialized)?;
         prepared.code.check_fresh(now.as_millis())?;
-        let (identity, _) = self.load_identity()?;
+        let identity = self.own_identity()?;
         let own = self.own_device_id()?.ok_or(GasAppError::Uninitialized)?;
         self.api.link_grant(
             &own,
@@ -490,7 +490,7 @@ impl<T: Transport> Client<T> {
     ///
     /// [`GasAppError::Network`] — сервер недоступен.
     pub fn own_devices(&self, now: Timestamp) -> Result<Vec<OwnDevice>> {
-        let (identity, _) = self.load_identity()?;
+        let identity = self.own_identity()?;
         let account = self.own_account(&identity)?;
         let own = self.own_device_id()?.unwrap_or_default();
         let devices = if self.storage.own_account_identity()?.is_some() {
@@ -592,7 +592,7 @@ impl<T: Transport> Client<T> {
         if self.storage.own_account_identity()?.is_some() {
             return Err(GasAppError::Forbidden);
         }
-        let (identity, _) = self.load_identity()?;
+        let identity = self.own_identity()?;
         Ok((identity, self.own_pq_identity()?))
     }
 
@@ -754,7 +754,7 @@ impl<T: Transport> Client<T> {
         };
         // С подписью членства этого устройства: без неё получатель не
         // примет его в списке.
-        let (identity, _) = self.load_identity()?;
+        let identity = self.own_identity()?;
         let own = self.own_device_id()?.ok_or(GasAppError::Uninitialized)?;
         let device_id = device_bytes(&own)?;
         let membership = device_list::sign_membership(

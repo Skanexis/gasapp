@@ -176,7 +176,7 @@ impl<T: Transport> Client<T> {
 
         let bot = self.peer_of_chat(&stored.chat_id)?;
         let user = self.own_username()?.ok_or(GasAppError::Uninitialized)?;
-        let (identity, _) = self.load_identity()?;
+        let identity = self.own_identity()?;
         let mut nonce = [0u8; 16];
         rng.fill_bytes(&mut nonce);
 
@@ -339,7 +339,7 @@ impl<T: Transport> Client<T> {
         let message_id = MessageId::from_uuid(
             uuid::Uuid::parse_str(&value_of("chat")).map_err(|_| GasAppError::Malformed)?,
         );
-        let (identity, _) = self.load_identity()?;
+        let identity = self.own_identity()?;
         let chat_id = super::derive_chat_id(&self.own_account(&identity)?, &account);
         let offered = self
             .storage

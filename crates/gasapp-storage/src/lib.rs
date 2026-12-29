@@ -2054,6 +2054,25 @@ impl Storage {
         }))
     }
 
+    /// Приватный identity-ключ — без склада предключей ([`Storage::load_own_keys`]):
+    /// тот — десятки килобайт секретов, а нужен почти всегда только ключ.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Storage`] — чтение не удалось.
+    pub fn load_identity_private(&self) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>> {
+        let conn = self.connection.lock().map_err(|_| GasAppError::Storage)?;
+        let mut statement = conn
+            .prepare_cached("SELECT identity_private FROM own_keys WHERE id = 1")
+            .map_err(storage_error)?;
+        let mut rows = statement.query([]).map_err(storage_error)?;
+        rows.next()
+            .map_err(storage_error)?
+            .map(|row| row.get(0).map(zeroize::Zeroizing::new))
+            .transpose()
+            .map_err(storage_error)
+    }
+
     /// Перечисляет чаты в порядке последней активности.
     ///
     /// Возвращает только идентификаторы и время: превью подставляет

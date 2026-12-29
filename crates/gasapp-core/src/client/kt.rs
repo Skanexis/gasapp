@@ -377,7 +377,7 @@ impl<T: Transport> Client<T> {
         // корнем из базы, прочитанным после ответа.
         let _window = super::yielding::maintenance_window();
         let username = self.own_username()?.ok_or(GasAppError::Uninitialized)?;
-        let (identity, _) = self.load_identity()?;
+        let identity = self.own_identity()?;
         // Под именем в журнале — ключ аккаунта, а не этого устройства.
         let own = Leaf {
             identity_key: *self.own_account(&identity)?.as_bytes(),

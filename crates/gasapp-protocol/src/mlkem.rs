@@ -81,8 +81,16 @@ macro_rules! declare_ml_kem {
         /// Хранится вместе с seed: `ml-kem` 0.3 не отдаёт байты приватного
         /// ключа напрямую, а разворачивает его из seed детерминированно.
         /// Сериализуется поэтому именно seed — он же и есть секрет.
+        ///
+        /// ⚡ Пара разворачивается при первом использовании, а не при разборе.
+        /// Разворот — это полная генерация ключа ML-KEM, а в складе
+        /// предключей их больше сотни: прежде каждое чтение склада (по
+        /// два-три раза на любое сообщение) заново вычисляло все, хотя
+        /// нужен из них один — и то лишь при первом сообщении нового
+        /// собеседника. 🔐 И в памяти теперь только семена, а не сотня
+        /// развёрнутых ключей; развёрнутый — в куче, а не копиями на стеке.
         pub struct $private {
-            decapsulation_key: ml_kem::$module::DecapsulationKey,
+            decapsulation_key: std::sync::OnceLock<Box<ml_kem::$module::DecapsulationKey>>,
             seed: gasapp_types::Secret<[u8; SEED_LEN]>,
         }
 
@@ -151,13 +159,19 @@ macro_rules! declare_ml_kem {
             /// держится сериализация — хранить достаточно seed.
             #[must_use]
             pub fn from_seed(seed: [u8; SEED_LEN]) -> Self {
-                let decapsulation_key =
-                    ml_kem::$module::DecapsulationKey::from_seed(ml_kem::Seed::from(seed));
-
                 Self {
-                    decapsulation_key,
+                    decapsulation_key: std::sync::OnceLock::new(),
                     seed: gasapp_types::Secret::new(seed),
                 }
+            }
+
+            /// Развёрнутый ключ: вычисляется один раз, при первом обращении.
+            fn expanded(&self) -> &ml_kem::$module::DecapsulationKey {
+                self.decapsulation_key.get_or_init(|| {
+                    Box::new(ml_kem::$module::DecapsulationKey::from_seed(
+                        ml_kem::Seed::from(*self.seed.expose_secret()),
+                    ))
+                })
             }
 
             /// Разбирает приватный ключ из сохранённого seed.
@@ -185,7 +199,7 @@ macro_rules! declare_ml_kem {
             /// Публичная часть пары.
             #[must_use]
             pub fn public_key(&self) -> $public {
-                $public(self.decapsulation_key.encapsulation_key().clone())
+                $public(self.expanded().encapsulation_key().clone())
             }
 
             /// Восстанавливает общий секрет из шифротекста.
@@ -207,7 +221,7 @@ macro_rules! declare_ml_kem {
             pub fn decapsulate(&self, ciphertext: &[u8]) -> Result<[u8; SHARED_SECRET_LEN]> {
                 use ml_kem::kem::Decapsulate as _;
 
-                self.decapsulation_key
+                self.expanded()
                     .decapsulate_slice(ciphertext)
                     .map(Into::into)
                     .map_err(|_| GasAppError::Crypto)
@@ -287,6 +301,23 @@ mod tests {
         let key1024 = MlKem1024PrivateKey::generate(&mut rng);
         let (sent, ciphertext) = key1024.public_key().encapsulate(&mut rng);
         assert_eq!(key1024.decapsulate(&ciphertext).unwrap(), sent);
+    }
+
+    /// ⚡ Разбор семени ключ не разворачивает; разворот — один и тот же, когда
+    /// бы он ни случился.
+    #[test]
+    fn a_key_is_expanded_only_when_used() {
+        let key = MlKem1024PrivateKey::generate(&mut OsRng);
+        let restored = MlKem1024PrivateKey::from_bytes(key.expose_secret()).unwrap();
+        assert!(restored.decapsulation_key.get().is_none(), "ещё не нужен");
+
+        let (sent, ciphertext) = key.public_key().encapsulate(&mut OsRng);
+        assert_eq!(restored.decapsulate(&ciphertext).unwrap(), sent);
+        assert!(restored.decapsulation_key.get().is_some());
+        assert_eq!(
+            restored.public_key().as_bytes(),
+            key.public_key().as_bytes()
+        );
     }
 
     /// Публичный ключ переживает сериализацию в байты и обратно.
