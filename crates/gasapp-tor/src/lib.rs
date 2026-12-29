@@ -1710,8 +1710,8 @@ async fn keep_hot<R: tor_rtcompat::Runtime>(
     }
 }
 
-/// Держит общей цепочкой подписанных запросов один поток, открытый
-/// заранее, пока приложение на экране (`shared.rs`). Не открылся — пауза
+/// Держит общей цепочкой подписанных запросов открытый заранее поток —
+/// а к возврату в приложение несколько, — пока оно на экране (`shared.rs`). Не открылся — пауза
 /// растёт (без сети задача не стучится каждую секунду), а смена цепочки и
 /// возврат на экран будят сразу.
 async fn keep_shared<R: tor_rtcompat::Runtime>(
@@ -1725,6 +1725,7 @@ async fn keep_shared<R: tor_rtcompat::Runtime>(
     }
 
     let chain = &paths.shared;
+    chain.expect_many();
     let mut pause = RETRY_FIRST;
     loop {
         match chain.step(Instant::now()) {

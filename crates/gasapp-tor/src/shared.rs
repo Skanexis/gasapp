@@ -25,6 +25,13 @@
 //! Свернули приложение — поток закрывается и не открывается, пока не
 //! вернут.
 //!
+//! Возврату и смене сети одного мало: разом уходят приём очереди, сокет
+//! уведомлений и ожидание на узле — каждому своё соединение. 🔴 С одним
+//! потоком готовый доставался первому, а остальные открывали свой с нуля: в
+//! замерах 2026-12-29 — 4 готовых на 22 построенных, по две секунды каждый.
+//! Поэтому на эти минуты открывается ещё [`BURST`]; забранные, они не
+//! возобновляются.
+//!
 //! # 🔐 Что это меняет
 //!
 //! Для связывания — ничего: поток идёт той же общей цепочкой, что и
@@ -46,7 +53,10 @@ pub(crate) type Target = (String, u16);
 /// заменяется сразу, а не тогда, когда его попробует взять запрос.
 pub(crate) const SHARED_CHECK: Duration = Duration::from_secs(5);
 
-/// Общая цепочка и поток, открытый ею заранее.
+/// Сколько потоков сверх одного открыть к возврату в приложение.
+const BURST: usize = 2;
+
+/// Общая цепочка и потоки, открытые ею заранее.
 pub(crate) struct Shared<S> {
     state: Mutex<State<S>>,
     /// Пора открыть поток: забрали, цепочка сменилась, вернули на экран.
@@ -56,8 +66,10 @@ pub(crate) struct Shared<S> {
 struct State<S> {
     /// Изоляция общей цепочки; `None` — новая при первом запросе.
     token: Option<IsolationToken>,
-    /// Поток, открытый заранее.
-    hot: Option<Opened<S>>,
+    /// Потоки, открытые заранее; старые первыми.
+    hot: Vec<Opened<S>>,
+    /// Сколько ещё держать сверх одного ([`BURST`]).
+    extra: usize,
     /// Приложение свёрнуто: потока не держать.
     background: bool,
     /// Поколение цепочки: поток, открытый прежней, не кладётся.
@@ -90,7 +102,8 @@ impl<S> Default for Shared<S> {
         Self {
             state: Mutex::new(State {
                 token: None,
-                hot: None,
+                hot: Vec::new(),
+                extra: 0,
                 background: false,
                 epoch: 0,
             }),
@@ -120,12 +133,22 @@ impl<S: tokio::io::AsyncRead + Unpin> Shared<S> {
     }
 
     fn renew(&self, token: Option<IsolationToken>) {
-        let old = self.state.lock().ok().and_then(|mut state| {
+        let old = self.state.lock().ok().map(|mut state| {
             state.token = token;
             state.epoch = state.epoch.wrapping_add(1);
-            state.hot.take()
+            state.extra = BURST;
+            std::mem::take(&mut state.hot)
         });
         drop(old);
+        self.wake.notify_one();
+    }
+
+    /// Сейчас соединений понадобится сразу несколько: Tor только запущен,
+    /// приложение открывают.
+    pub(crate) fn expect_many(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.extra = BURST;
+        }
         self.wake.notify_one();
     }
 
@@ -133,18 +156,23 @@ impl<S: tokio::io::AsyncRead + Unpin> Shared<S> {
     /// сервер его не закрыл. Один раз — дальше открывается новый. Поток с
     /// другим назначением или TLS остаётся своему соединению.
     pub(crate) fn take_hot(&self, target: &Target, tls: bool, now: Instant) -> Option<S> {
-        let mut hot = {
-            let mut state = self.state.lock().ok()?;
-            let hot = state.hot.as_ref()?;
-            if hot.target != *target || hot.tls != tls {
-                return None;
+        loop {
+            let mut hot = {
+                let mut state = self.state.lock().ok()?;
+                let index = state
+                    .hot
+                    .iter()
+                    .position(|hot| hot.target == *target && hot.tls == tls)?;
+                state.extra = state.extra.saturating_sub(1);
+                state.hot.remove(index)
+            };
+            // Забран или негоден — открыть новый.
+            self.wake.notify_one();
+            let fresh = now.saturating_duration_since(hot.at) < hot.ttl;
+            if fresh && quiet(&mut hot.stream) {
+                return Some(hot.stream);
             }
-            state.hot.take()?
-        };
-        // Забран или негоден — открыть новый.
-        self.wake.notify_one();
-        let fresh = now.saturating_duration_since(hot.at) < hot.ttl;
-        (fresh && quiet(&mut hot.stream)).then_some(hot.stream)
+        }
     }
 
     /// Следующий шаг задачи, которая держит поток.
@@ -155,18 +183,30 @@ impl<S: tokio::io::AsyncRead + Unpin> Shared<S> {
         if state.background {
             return Step::Idle;
         }
-        if let Some(hot) = state.hot.as_mut() {
+        let mut soonest = SHARED_CHECK;
+        let mut refused = false;
+        let mut lost = 0_usize;
+        state.hot.retain_mut(|hot| {
             let age = now.saturating_duration_since(hot.at);
-            if age < hot.ttl && quiet(&mut hot.stream) {
-                return Step::Wait(hot.ttl.saturating_sub(age).min(SHARED_CHECK));
+            let good = age < hot.ttl && quiet(&mut hot.stream);
+            if good {
+                soonest = soonest.min(hot.ttl.saturating_sub(age));
+            } else {
+                lost = lost.saturating_add(1);
+                refused |= age < SHARED_CHECK;
             }
-            state.hot = None;
-            // Сервер закрыл поток сразу после открытия — новый не тут же:
-            // иначе задача открывала бы их по кругу, рукопожатие за
-            // рукопожатием, пока сервер не в себе.
-            if age < SHARED_CHECK {
-                return Step::Wait(SHARED_CHECK);
-            }
+            good
+        });
+        // Лишний, который никто не забрал, не возобновляется.
+        state.extra = state.extra.saturating_sub(lost);
+        // Сервер закрыл поток сразу после открытия — новый не тут же:
+        // иначе задача открывала бы их по кругу, рукопожатие за
+        // рукопожатием, пока сервер не в себе.
+        if refused {
+            return Step::Wait(SHARED_CHECK);
+        }
+        if state.hot.len() > state.extra {
+            return Step::Wait(soonest);
         }
         let token = *state.token.get_or_insert_with(IsolationToken::new);
         Step::Open(token, state.epoch)
@@ -183,7 +223,10 @@ impl<S: tokio::io::AsyncRead + Unpin> Shared<S> {
             ttl,
         };
         let rejected = match self.state.lock() {
-            Ok(mut state) if state.epoch == epoch && !state.background => state.hot.replace(opened),
+            Ok(mut state) if state.epoch == epoch && !state.background => {
+                state.hot.push(opened);
+                None
+            }
             _ => Some(opened),
         };
         drop(rejected);
@@ -199,15 +242,19 @@ impl<S: tokio::io::AsyncRead + Unpin> Shared<S> {
             .is_ok_and(|state| state.epoch == epoch && !state.background)
     }
 
-    /// 🔋 Свёрнуто (`true`): поток закрывается и не открывается, пока не
+    /// 🔋 Свёрнуто (`true`): потоки закрываются и не открывается, пока не
     /// вернут. Вернули — открывается сразу.
     pub(crate) fn set_background(&self, background: bool) {
-        let old = self.state.lock().ok().and_then(|mut state| {
+        let old = self.state.lock().ok().map(|mut state| {
+            // Подсказка приходит и повторно: возврат — только из фона.
+            if state.background && !background {
+                state.extra = BURST;
+            }
             state.background = background;
             if background {
-                state.hot.take()
+                std::mem::take(&mut state.hot)
             } else {
-                None
+                Vec::new()
             }
         });
         drop(old);
@@ -345,6 +392,41 @@ mod tests {
             panic!("после смены цепочки — новый поток");
         };
         assert_ne!(token, before);
+    }
+
+    /// ⚡ К возврату — три потока: приёму, сокету и ожиданию на узле. Дальше
+    /// держится один, а не забранные лишние не возобновляются.
+    #[test]
+    fn a_return_opens_several_streams_and_then_keeps_one() {
+        let shared = shared();
+        shared.set_background(true);
+        shared.set_background(false);
+        let mut peers: Vec<_> = (0..=BURST).map(|_| open(&shared)).collect();
+        let now = Instant::now();
+        assert!(
+            matches!(shared.step(now), Step::Wait(_)),
+            "четвёртый лишний"
+        );
+        for _ in 0..=BURST {
+            assert!(shared.take_hot(&target(), true, now).is_some());
+        }
+        assert!(shared.take_hot(&target(), true, now).is_none());
+        peers.push(open(&shared));
+        assert!(matches!(shared.step(now), Step::Wait(_)), "дальше — один");
+
+        // Возврат, после которого никто ничего не взял: устарели — остался
+        // один.
+        shared.set_background(true);
+        shared.set_background(false);
+        peers.extend((0..=BURST).map(|_| open(&shared)));
+        let later = Instant::now() + TTL;
+        assert!(matches!(shared.step(later), Step::Open(..)));
+        peers.push(open(&shared));
+        assert!(matches!(shared.step(Instant::now()), Step::Wait(_)));
+
+        // Повторная подсказка «на экране» — не возврат.
+        shared.set_background(false);
+        assert!(matches!(shared.step(Instant::now()), Step::Wait(_)));
     }
 
     #[test]
