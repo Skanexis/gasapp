@@ -1,5 +1,7 @@
 /* Richieste di accesso di iOS in italiano (predefinite in inglese, in Info.plist). */
-"NSCameraUsageDescription" = "La fotocamera serve per scansionare il codice QR di un contatto, un numero di sicurezza o il codice del tuo nuovo telefono: queste immagini non vengono inviate da nessuna parte. Il mini-app del negozio di GasApp può chiederla, con il tuo consenso, per le foto di verifica dell’identità, che vanno solo a quel negozio.";
+"NSCameraUsageDescription" = "La fotocamera scatta foto e video per le tue chat e per la foto del profilo: vengono inviati cifrati end-to-end e non finiscono in Foto. Serve anche per scansionare i codici QR di un contatto, di un numero di sicurezza e del tuo nuovo telefono: queste immagini non vengono inviate da nessuna parte. Il mini-app del negozio di GasApp può chiederla, con il tuo consenso, per le foto di verifica dell’identità, che vanno solo a quel negozio.";
 "NSFaceIDUsageDescription" = "Face ID sblocca i tuoi messaggi al posto del PIN. Si attiva nelle Impostazioni.";
-"NSPhotoLibraryUsageDescription" = "Per inviare la foto che scegli. I metadati (luogo, dispositivo) vengono rimossi prima dell’invio.";
-"NSMicrophoneUsageDescription" = "Il microfono registra i messaggi vocali mentre tieni premuto il pulsante. Le registrazioni sono inviate cifrate end-to-end e non restano sul telefono.";
+"NSPhotoLibraryUsageDescription" = "Per inviare le foto e i video che scegli. I metadati (luogo, dispositivo) vengono rimossi prima dell’invio.";
+"NSMicrophoneUsageDescription" = "Il microfono registra i messaggi vocali mentre tieni premuto il pulsante e l’audio dei video che giri in GasApp. Le registrazioni sono inviate cifrate end-to-end e non restano sul telefono.";
+"NSPhotoLibraryAddUsageDescription" = "Per salvare in Foto una foto o un video della chat quando tocchi Salva.";
+"NSLocationWhenInUseUsageDescription" = "Per inviare la tua posizione in una chat o trovarla sulla mappa quando lo scegli tu. Viene inviata cifrata end-to-end, solo alla persona a cui la mandi, e non viene mai raccolta in background.";

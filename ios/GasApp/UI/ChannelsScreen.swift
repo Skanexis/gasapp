@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import PhotosUI
 import SwiftUI
 import UIKit
 
@@ -527,7 +526,7 @@ struct CreateChannelSheet: View {
     @State private var access: Access = .link
     @State private var handle = ""
     @State private var avatar: Data?
-    @State private var avatarItem: PhotosPickerItem?
+    @State private var avatarSource: AvatarSource?
     @State private var working = false
     @State private var stage = ""
     @State private var error: String?
@@ -548,7 +547,7 @@ struct CreateChannelSheet: View {
 
                 // Аватар и название — в одной строке, как в списке каналов.
                 HStack(alignment: .center, spacing: 14) {
-                    PhotosPicker(selection: $avatarItem, matching: .images) {
+                    AvatarSourceMenu(source: $avatarSource) {
                         ZStack(alignment: .bottomTrailing) {
                             Avatar(name: cleanTitle.isEmpty ? "?" : cleanTitle, size: 64,
                                    image: avatar.flatMap { DataThumbnails.shared.image($0) })
@@ -647,15 +646,9 @@ struct CreateChannelSheet: View {
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button(L10n.t("Отмена", "Cancel", "Annulla")) { dismiss() } } }
         .interactiveDismissDisabled(working)
         .onAppear { focus = .title }
-        .onChange(of: avatarItem) { _, item in
-            guard let item else { return }
-            Task {
-                if let raw = try? await item.loadTransferable(type: Data.self), let clean = PhotoStore.squareJPEG(raw, side: 512, limit: 250_000) {
-                    avatar = clean
-                }
-                avatarItem = nil
-            }
-        }
+        .avatarPicker($avatarSource, side: 512, limit: 250_000, onFailure: {
+            error = L10n.t("Фото не открылось", "Could not open the photo", "Impossibile aprire la foto")
+        }, onReady: { avatar = $0 })
     }
 
     /// Как канал будет выглядеть в списке — пока человек пишет.

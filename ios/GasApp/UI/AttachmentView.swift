@@ -28,6 +28,9 @@ struct AttachmentView: View {
         Group {
             if let info, info.kind == .voice {
                 VoiceBubble(descriptor: descriptor, info: info, audio: file, failed: failed)
+            } else if let info, info.kind == .video {
+                // Само видео — по нажатию: через Tor это минуты и мегабайты.
+                VideoBubble(descriptor: descriptor, info: info) { fullScreen = true }
             } else if let image {
                 Image(uiImage: image)
                     .resizable()
@@ -35,6 +38,9 @@ struct AttachmentView: View {
                     .frame(maxWidth: 260, maxHeight: 320)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                     .onTapGesture { fullScreen = true }
+                    .accessibilityElement()
+                    .accessibilityLabel(L10n.t("Фото", "Photo", "Foto"))
+                    .accessibilityAddTraits(.isButton)
             } else if let file {
                 ShareLink(item: AttachmentFile(data: file),
                           preview: SharePreview(info?.name ?? L10n.t("Файл", "File", "File"))) {
@@ -62,30 +68,17 @@ struct AttachmentView: View {
         }
         .task(id: descriptor) { await load() }
         .fullScreenCover(isPresented: $fullScreen) {
-            ZStack(alignment: .topTrailing) {
-                Color.black.ignoresSafeArea()
-                if let image {
-                    Image(uiImage: image).resizable().scaledToFit()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-                Button { fullScreen = false } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 17, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 44, height: 44)
-                        .background(Circle().fill(.white.opacity(0.18)))
-                }
-                .padding(16)
-                .accessibilityLabel(L10n.t("Закрыть", "Close", "Chiudi"))
+            // 🔐 Фото и видео во весь экран — тоже вне снимков экрана.
+            if let info {
+                MediaViewer(descriptor: descriptor, info: info, image: image) { fullScreen = false }
+                    .screenshotProtected()
             }
-            .onTapGesture { fullScreen = false }
-            // 🔐 Фото во весь экран — тоже вне снимков экрана.
-            .screenshotProtected()
         }
     }
 
     private func load() async {
         if info == nil { info = try? parseAttachmentDescriptor(descriptor: descriptor) }
+        if info?.kind == .video { return }
         // Готовая картинка — сразу, без повторного декодирования: при
         // прокрутке пузырь появляется на экране много раз.
         if let ready = AttachmentCache.shared.image(descriptor) {
@@ -125,6 +118,26 @@ struct AttachmentView: View {
         } else {
             file = bytes
         }
+    }
+}
+
+/// Картинка вложения: из памяти, а нет — с сервера.
+enum AttachmentImages {
+    static func image(_ descriptor: Data) async -> UIImage? {
+        if let ready = AttachmentCache.shared.image(descriptor) { return ready }
+        if let cached = AttachmentCache.shared.get(descriptor) {
+            return await AttachmentCache.shared.prepared(descriptor, from: cached)
+        }
+        let session = await MainActor.run { () -> (Messenger, String)? in
+            guard let messenger = try? CoreStore.shared.current(), let device = CoreStore.shared.deviceId else { return nil }
+            return (messenger, device)
+        }
+        guard let (messenger, device) = session,
+              let bytes = try? await Background.run({
+                  try messenger.fetchAttachment(deviceId: device, descriptor: descriptor, nowMillis: CoreStore.nowMillis)
+              }) else { return nil }
+        AttachmentCache.shared.put(descriptor, bytes)
+        return await AttachmentCache.shared.prepared(descriptor, from: bytes)
     }
 }
 

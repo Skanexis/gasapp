@@ -2,7 +2,7 @@
 
 # GasApp Privacy Policy
 
-**Version:** 2026-12-14. This is a translation of
+**Version:** 2026-12-29. This is a translation of
 [the Russian text](privacy-policy.md); if the two differ, the Russian
 text is the reference and the difference is a bug — please report it.
 
@@ -25,11 +25,18 @@ text is the reference and the difference is a bug — please report it.
   in the app. The app sends only anonymous speed summaries — how long
   sending and server requests took, over Tor or directly — with no
   account, device or content. See [Speed summaries](#speed-summaries).
-* Two things go to third parties: your email address and the
-  confirmation code, to the mail service that delivers the email; and,
-  if notifications are on, a wake-up signal through Apple (iPhone) or
+* Three things go to third parties: your email address and the
+  confirmation code, to the mail service that delivers the email; if
+  notifications are on, a wake-up signal through Apple (iPhone) or
   Google (Android from Google Play) — **without the text, the sender or
-  even the number of messages**. See [Push notifications](#push-notifications).
+  even the number of messages**, see [Push notifications](#push-notifications);
+  and, only if you open the map on iPhone yourself, map requests to Apple,
+  see [Location and the map](#location-and-the-map).
+
+> **What changed on 2026-12-29.** On iPhone the camera can now take photos
+> and videos straight into a chat and for a profile photo; before, this
+> policy said the camera was only for QR codes. Sending a location was
+> added, and with it Apple's map: a new third party, and only when you tap.
 
 > **What changed on 2026-12-05.** The app sends anonymous speed
 > summaries (see "Speed summaries"); before, this policy said there was
@@ -114,11 +121,19 @@ the server at registration and by the mail service in the email.
 convenience but a threat-model decision: a phone number ties the account
 to an identity document and makes contact lists usable for matching.
 
-**The camera — only when you scan a QR code.** The permission is requested
-at the moment of scanning (to add a contact or to verify a safety number).
-Frames are processed on the phone, are not stored and are not sent
-anywhere. The app works without the camera: you can find a contact by
-username.
+**The camera — only when you open it.** The permission is requested at that
+moment, and the camera has two jobs:
+
+* **Shooting (iPhone).** Photos and videos for a chat, and a profile photo.
+  What you shoot is sent end-to-end encrypted like any attachment; it is not
+  added to the phone's gallery, and the temporary video file is erased after
+  sending and when the app locks. The microphone for videos is asked for
+  separately; if you refuse, the video has no sound.
+* **A QR code.** To add a contact or to verify a safety number. Frames are
+  processed on the phone, are not stored and are not sent anywhere.
+
+The app works without the camera: you can pick a photo from the gallery and
+find a contact by username.
 
 One exception is the mini-app of GasApp's own shop (the site whose onion
 address is built into the app). Its window can give it the camera for
@@ -126,6 +141,26 @@ identity-verification photos: video only, no microphone, only to the
 site's main page and only after you tap "Allow". These photos go to the
 shop, not to us: the GasApp server never sees them. Other mini-app sites
 never get the camera.
+
+### Location and the map
+
+Only you send a location, as a single message: the app does not collect it
+in the background or "live". The coordinates, the name and the map picture
+are sent end-to-end encrypted; the server sees an ordinary envelope and does
+not know there is a place in it.
+
+🔐 **On iPhone the map is drawn by Apple.** While the map is open, Apple's
+servers see your phone's IP address, the place you look at and what you
+search for. Apple does not learn who you send it to. These requests go
+**outside Tor**: iOS has no other maps. So if you chose Tor or your own
+proxy, the app warns you every time before opening the map and offers to
+send the coordinates **without the map** — the phone finds them itself, and
+the app contacts no one for them.
+
+The recipient sees a picture made by the sender's phone and does not contact
+Apple. The place can be opened in Apple Maps, Google Maps, Yandex Maps or
+OpenStreetMap with a tap — the service you choose will see the place and
+your IP address, and the app says so before opening it.
 
 **A PIN.** Six digits. We do not know it and cannot learn it: it is not
 sent to the server and not stored on the device. The PIN derives the key
@@ -227,13 +262,14 @@ The full list of what is stored and for how long is in
 * **We do not request access to contacts, the gallery or the microphone
   "just in case".** Files are picked through the system dialog, which gives
   the app exactly the chosen file and nothing else.
-* **We do not hand data to third parties — with two exceptions.** The
+* **We do not hand data to third parties — with three exceptions.** The
   email with the confirmation code is sent by a mail service, which
   receives your email address (see "An email address" above).
   Notifications on iPhone and on Android from Google Play are delivered
   by Apple and Google: they receive a device token and the constant text
-  "New messages" (see "Push notifications"). There is nothing else to
-  hand over.
+  "New messages" (see "Push notifications"). The map, if you open it on
+  iPhone, is drawn by Apple (see "Location and the map"). There is nothing
+  else to hand over.
 
 ### Speed summaries
 
@@ -627,11 +663,12 @@ as our processors or as independent controllers for their own services.
 | Mailjet (Sinch Email, France) | Sends the confirmation code email | Your email address and the code, at registration |
 | Zoho Corporation (EU data centre) | Receives email sent to our `@gasapp.eu` addresses | The emails you send us |
 | Apple (APNs), iPhone only | Delivers the wake-up notification | A device token and the constant text "New messages" |
+| Apple (Apple Maps), iPhone only and only when you open the map | Draws the map, finds places and addresses | The phone's IP address, the place on the map screen, the search text |
 | Google (Firebase Cloud Messaging), Android from Google Play only | Delivers the wake-up notification | An app token and the constant text "New messages" |
 
 Our servers and the providers' services we use are located in the
-European Union, except Apple and Google push delivery, which they operate
-globally. Where data is transferred outside the European Economic Area,
+European Union, except Apple and Google push delivery and Apple's map,
+which are operated globally. Where data is transferred outside the European Economic Area,
 it is protected by the European Commission's adequacy decision for the
 EU–U.S. Data Privacy Framework or by Standard Contractual Clauses, as
 offered by these providers.

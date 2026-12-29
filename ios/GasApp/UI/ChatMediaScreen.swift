@@ -14,7 +14,7 @@ struct ChatMediaScreen: View {
     enum Tab: Hashable { case media, files, voice }
 
     @State private var tab: Tab = .media
-    @State private var opened: Data?
+    @State private var opened: Item?
 
     struct Item: Identifiable {
         let id: String
@@ -67,11 +67,11 @@ struct ChatMediaScreen: View {
                 ScrollView {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 3), spacing: 2) {
                         ForEach(list) { item in
-                            MediaThumb(descriptor: item.descriptor)
+                            MediaThumb(descriptor: item.descriptor, info: item.info)
                                 .aspectRatio(1, contentMode: .fill)
                                 .clipped()
                                 .contentShape(Rectangle())
-                                .onTapGesture { opened = item.descriptor }
+                                .onTapGesture { opened = item }
                         }
                     }
                 }
@@ -91,33 +91,33 @@ struct ChatMediaScreen: View {
         .background(GasAppColor.bgBase.ignoresSafeArea())
         .navigationTitle(L10n.t("Медиа и файлы", "Media and files", "Media e file"))
         .navigationBarTitleDisplayMode(.inline)
-        .sheet(item: Binding(get: { opened.map { Opened(descriptor: $0) } }, set: { opened = $0?.descriptor })) { item in
-            ZStack {
-                Color.black.ignoresSafeArea()
-                AttachmentView(descriptor: item.descriptor)
+        .fullScreenCover(item: $opened) { item in
+            // 🔐 Вне снимков экрана, как и сама переписка.
+            MediaViewer(descriptor: item.descriptor, info: item.info,
+                        image: item.info.kind == .image ? AttachmentCache.shared.image(item.descriptor) : nil) {
+                opened = nil
             }
-            .presentationDragIndicator(.visible)
+            .screenshotProtected()
         }
-    }
-
-    private struct Opened: Identifiable {
-        let descriptor: Data
-        var id: Data { descriptor }
     }
 
     private var emptyText: String {
         switch tab {
-        case .media: L10n.t("Фото пока нет", "No photos yet", "Ancora nessuna foto")
+        case .media: L10n.t("Фото и видео пока нет", "No photos or videos yet", "Ancora nessuna foto o video")
         case .files: L10n.t("Файлов пока нет", "No files yet", "Ancora nessun file")
         case .voice: L10n.t("Голосовых пока нет", "No voice messages yet", "Ancora nessun vocale")
         }
     }
 }
 
-/// Квадратная миниатюра фото — качается, только когда на экране.
+/// Квадратная миниатюра фото или кадр видео — качается, только когда на
+/// экране. Само видео здесь не качается.
 struct MediaThumb: View {
     let descriptor: Data
+    let info: FfiAttachmentInfo
     @State private var image: UIImage?
+
+    private var isVideo: Bool { info.kind == .video }
 
     var body: some View {
         GeometryReader { geometry in
@@ -128,29 +128,32 @@ struct MediaThumb: View {
                         .frame(width: geometry.size.width, height: geometry.size.height)
                         .clipped()
                         .transition(.opacity)
+                } else if isVideo {
+                    // Старая версия собеседника кадра не прикладывала.
+                    Image(systemName: "video.fill").font(.system(size: 22)).foregroundStyle(GasAppColor.textQuaternary)
                 } else {
                     ProgressView().tint(GasAppColor.accent)
                 }
             }
+            .overlay(alignment: .bottomTrailing) {
+                if isVideo {
+                    Text(CameraScreen.clock(Double(info.durationMillis ?? 0) / 1000))
+                        .font(GasFont.text(11, .semibold)).monospacedDigit().foregroundStyle(.white)
+                        .padding(.horizontal, 5).padding(.vertical, 2)
+                        .background(Capsule().fill(.black.opacity(0.55)))
+                        .padding(4)
+                }
+            }
         }
         .task(id: descriptor) { await load() }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(isVideo ? L10n.t("Видео", "Video", "Video") : L10n.t("Фото", "Photo", "Foto"))
+        .accessibilityAddTraits(.isButton)
     }
 
     private func load() async {
-        if let ready = AttachmentCache.shared.image(descriptor) {
-            image = ready
-            return
-        }
-        var bytes = AttachmentCache.shared.get(descriptor)
-        if bytes == nil, let messenger = try? CoreStore.shared.current(), let device = CoreStore.shared.deviceId {
-            let key = descriptor
-            bytes = try? await Background.run {
-                try messenger.fetchAttachment(deviceId: device, descriptor: key, nowMillis: CoreStore.nowMillis)
-            }
-            if let bytes { AttachmentCache.shared.put(descriptor, bytes) }
-        }
-        guard let bytes else { return }
-        let decoded = await AttachmentCache.shared.prepared(descriptor, from: bytes)
-        withAnimation(.easeOut(duration: 0.2)) { image = decoded }
+        if isVideo && !info.hasPreview { return }
+        let ready = isVideo ? await AttachmentPreviews.image(descriptor) : await AttachmentImages.image(descriptor)
+        withAnimation(.easeOut(duration: 0.2)) { image = ready }
     }
 }

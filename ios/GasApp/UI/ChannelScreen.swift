@@ -32,7 +32,10 @@ struct ChannelScreen: View {
     /// Чужая ссылка из записи — откроется в браузере после вопроса.
     @State private var pendingLink: String?
     @State private var deleting: FfiChannelPost?
-    @State private var photos: [PhotosPickerItem] = []
+    @State private var pickingPhotos = false
+    @State private var picked: [PhotosPickerItem] = []
+    /// Камера или правка выбранных фото.
+    @State private var attach: AttachFlow?
     @State private var attached: [Data] = []
     /// Запись, к которой прокрутили (закреплённая): подсвечена на миг.
     @State private var highlighted: UInt64?
@@ -317,7 +320,6 @@ struct ChannelScreen: View {
             Text(L10n.t("Запись и её файлы удалятся с сервера. У тех, кто уже открыл канал, копия может остаться.",
                         "The post and its files are deleted from the server. People who already opened the channel may still have a copy.", "Il post e i suoi file vengono eliminati dal server. Chi ha già aperto il canale potrebbe averne ancora una copia."))
         }
-        .onChange(of: photos) { _, items in attach(items) }
         .sheet(isPresented: $showInfo) {
             NavigationStack {
                 ChannelInfoSheet(channelId: channelId) { left in
@@ -367,10 +369,7 @@ struct ChannelScreen: View {
                                         .frame(width: 64, height: 64)
                                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                                 }
-                                Button {
-                                    attached.remove(at: index)
-                                    if attached.isEmpty { photos = [] }
-                                } label: {
+                                Button { attached.remove(at: index) } label: {
                                     Image(systemName: "xmark")
                                         .font(.system(size: 9, weight: .heavy))
                                         .foregroundStyle(.white)
@@ -387,12 +386,39 @@ struct ChannelScreen: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             HStack(alignment: .bottom, spacing: 8) {
-                PhotosPicker(selection: $photos, maxSelectionCount: Int(channelPostAttachmentLimit()), matching: .images) {
+                Menu {
+                    Button { pickingPhotos = true } label: {
+                        Label(L10n.t("Галерея", "Photo library", "Galleria"), systemImage: "photo.on.rectangle.angled")
+                    }
+                    Button { attach = .camera } label: {
+                        Label(L10n.t("Камера", "Camera", "Fotocamera"), systemImage: "camera")
+                    }
+                } label: {
                     Image(systemName: "photo.on.rectangle.angled")
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(GasAppColor.textSecondary)
                         .frame(width: 40, height: 40)
                         .background(Circle().fill(GasAppColor.bgCard))
+                }
+                .disabled(photoRoom == 0)
+                .photosPicker(isPresented: $pickingPhotos, selection: $picked, maxSelectionCount: max(photoRoom, 1),
+                              selectionBehavior: .ordered, matching: .images, preferredItemEncoding: .current)
+                .onChange(of: picked) { _, items in
+                    guard !items.isEmpty else { return }
+                    picked = []
+                    let drafts = items.map { MediaDraft($0, quality: .p720) }
+                    Task {
+                        // Галерея ещё уезжает: обложка поверх неё не показалась бы.
+                        try? await Task.sleep(for: .milliseconds(450))
+                        attach = .media(drafts)
+                    }
+                }
+                .fullScreenCover(item: $attach) { flow in
+                    MediaFlowScreen(drafts: flow.drafts, purpose: .post(limit: max(photoRoom, 1)), onSend: { uploads in
+                        attach = nil
+                        take(uploads)
+                    }, onClose: { attach = nil })
+                    .screenshotProtected()
                 }
                 .accessibilityLabel(L10n.t("Фото в запись", "Add photos", "Aggiungi foto"))
                 TextField(L10n.t("Новая запись", "New post", "Nuovo post"), text: $draft, axis: .vertical)
@@ -428,23 +454,25 @@ struct ChannelScreen: View {
         .animation(.snappy(duration: 0.25), value: attached.count)
     }
 
-    /// Фото — без метаданных (тот же пересжатый JPEG, что в чате) и не
+    /// Сколько фото ещё помещается в запись.
+    private var photoRoom: Int { max(0, Int(channelPostAttachmentLimit()) - attached.count) }
+
+    /// Готовые фото — без метаданных (рисуются заново, как в чате) и не
     /// больше предела записи (`channelMediaLimit`).
-    private func attach(_ items: [PhotosPickerItem]) {
-        guard !items.isEmpty else { return }
+    private func take(_ uploads: [PendingUpload]) {
         let limit = Int(channelMediaLimit())
         Task {
-            var ready: [Data] = []
-            for item in items {
-                if let raw = try? await item.loadTransferable(type: Data.self), let clean = ChatScreen.strippedJPEG(raw) {
-                    if clean.count <= limit {
-                        ready.append(clean)
-                    } else {
-                        message = L10n.t("Фото больше предела записи — пропущено", "A photo is over the post limit — skipped", "Una foto supera il limite del post: saltata")
-                    }
+            for upload in uploads {
+                guard let job = upload.photo else { continue }
+                let ready = (try? await Background.run {
+                    PhotoRenderer.jpeg(job.data, edits: job.edits, quality: job.quality)
+                }) ?? nil
+                guard let ready, ready.count <= limit else {
+                    message = L10n.t("Фото больше предела записи — пропущено", "A photo is over the post limit — skipped", "Una foto supera il limite del post: saltata")
+                    continue
                 }
+                if photoRoom > 0 { attached.append(ready) }
             }
-            attached = ready
         }
     }
 
@@ -601,7 +629,6 @@ struct ChannelScreen: View {
         // возвращаются в поле, ничего не теряется.
         draft = ""
         attached = []
-        photos = []
         message = nil
         sending = true
         Task {

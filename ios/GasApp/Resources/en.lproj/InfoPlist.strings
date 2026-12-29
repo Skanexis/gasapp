@@ -1,5 +1,7 @@
 /* iOS permission prompts in English (the same as Info.plist). */
-"NSCameraUsageDescription" = "The camera is used to scan a contact’s QR code, a safety number or the code of your new phone; these images are not sent anywhere. A mini-app of GasApp’s own shop can also ask for it, with your consent, to take identity-verification photos that go only to that shop.";
+"NSCameraUsageDescription" = "The camera takes photos and videos for your chats and your profile photo: they are sent end-to-end encrypted and are not added to Photos. It also scans QR codes of contacts, safety numbers and your new phone; those images are not sent anywhere. A mini-app of GasApp’s own shop can also ask for it, with your consent, to take identity-verification photos that go only to that shop.";
 "NSFaceIDUsageDescription" = "Face ID unlocks your messages instead of the PIN. Turn it on in Settings.";
-"NSPhotoLibraryUsageDescription" = "To send the photo you choose. Metadata (location, device) is removed before sending.";
-"NSMicrophoneUsageDescription" = "The microphone records voice messages while you hold the mic button. Recordings are sent end-to-end encrypted and are not kept on the phone.";
+"NSPhotoLibraryUsageDescription" = "To send the photos and videos you choose. Metadata (location, device) is removed before sending.";
+"NSMicrophoneUsageDescription" = "The microphone records voice messages while you hold the mic button, and sound for videos you shoot in GasApp. Recordings are sent end-to-end encrypted and are not kept on the phone.";
+"NSPhotoLibraryAddUsageDescription" = "To save a photo or video from a chat to Photos when you tap Save.";
+"NSLocationWhenInUseUsageDescription" = "To send your location in a chat or find it on the map when you choose it. It is sent end-to-end encrypted, only to the person you send it to, and is never collected in the background.";

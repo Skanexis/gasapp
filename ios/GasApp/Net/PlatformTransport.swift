@@ -47,6 +47,9 @@ final class PlatformTransport: HttpTransport, @unchecked Sendable {
             // а не запрос в обход.
             throw FfiTransportError.Network
         }
+        // Вложение, за которым следит экран: кольцо загрузки и отмена.
+        let sink = TransferSink.of(method: method, path: path)
+        if sink?.isCancelled == true { throw FfiTransportError.Network }
 
         var request = URLRequest(url: url)
         request.httpMethod = method
@@ -68,13 +71,19 @@ final class PlatformTransport: HttpTransport, @unchecked Sendable {
             // Вложение уходит сырыми байтами: hex удвоил бы объём.
             request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
             request.httpBody = binaryBody
+            // Последний мегабайт ещё едет от моста к серверу, когда iOS уже
+            // всё отдала и ждёт ответа: по медленной сети это дольше
+            // обычного срока, и видео обрывалось бы на самом конце.
+            if binaryBody.count > 1 << 20 {
+                config.timeoutIntervalForRequest = max(config.timeoutIntervalForRequest, 120)
+            }
         }
 
         let binary = Self.isBinaryDownload(method: method, path: path)
         let limit = binary ? Self.maxBinaryResponse : Self.maxTextResponse
 
         let host = baseURL.host ?? ""
-        let delegate = TransportDelegate(pins: pins, host: host, limit: limit)
+        let delegate = TransportDelegate(pins: pins, host: host, limit: limit, sink: sink)
 
         #if canImport(Security)
         var lone: UInt64?
@@ -94,6 +103,12 @@ final class PlatformTransport: HttpTransport, @unchecked Sendable {
             let task = session.dataTask(with: request)
             // Числится, пока идёт: обрывается вместе с остальными (`cancelAll`).
             lone = Self.hold(task)
+            guard sink?.begin(task) ?? true else {
+                // Отменили в этот самый миг: незапущенную задачу ждать нечего.
+                if let lone { Self.release(lone) }
+                task.cancel()
+                throw FfiTransportError.Network
+            }
             task.resume()
         } else {
             // Обычные запросы — через одно соединение на маршрут: опрос

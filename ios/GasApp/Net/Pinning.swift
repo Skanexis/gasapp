@@ -87,16 +87,18 @@ final class TransportDelegate: NSObject, URLSessionDataDelegate, @unchecked Send
     private let pins: PinSet
     private let host: String
     private let limit: Int
+    private let sink: TransferSink?
     private let done = DispatchSemaphore(value: 0)
 
     private(set) var data = Data()
     private(set) var response: URLResponse?
     private(set) var failed = false
 
-    init(pins: PinSet, host: String, limit: Int) {
+    init(pins: PinSet, host: String, limit: Int, sink: TransferSink? = nil) {
         self.pins = pins
         self.host = host
         self.limit = limit
+        self.sink = sink
     }
 
     /// Ждёт конца запроса.
@@ -122,10 +124,19 @@ final class TransportDelegate: NSObject, URLSessionDataDelegate, @unchecked Send
             failed = true
             dataTask.cancel()
         }
+        sink?.got(chunk.count)
+    }
+
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
+        totalBytesSent: Int64, totalBytesExpectedToSend: Int64
+    ) {
+        sink?.sent(totalBytesSent, of: totalBytesExpectedToSend)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         if error != nil { failed = true }
+        sink?.end(task)
         done.signal()
     }
 

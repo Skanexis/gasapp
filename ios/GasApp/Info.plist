@@ -64,17 +64,23 @@
 			</array>
 		</dict>
 	</array>
-	<!-- Камера — только для сканирования QR контакта и safety number. -->
+	<!-- Микрофон и камера — голосовые, съёмка в переписку, сканирование QR. -->
 	<key>NSMicrophoneUsageDescription</key>
-	<string>The microphone records voice messages while you hold the mic button. Recordings are sent end-to-end encrypted and are not kept on the phone.</string>
+	<string>The microphone records voice messages while you hold the mic button, and sound for videos you shoot in GasApp. Recordings are sent end-to-end encrypted and are not kept on the phone.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>The camera is used to scan a contact’s QR code, a safety number or the code of your new phone; these images are not sent anywhere. A mini-app of GasApp’s own shop can also ask for it, with your consent, to take identity-verification photos that go only to that shop.</string>
+	<string>The camera takes photos and videos for your chats and your profile photo: they are sent end-to-end encrypted and are not added to Photos. It also scans QR codes of contacts, safety numbers and your new phone; those images are not sent anywhere. A mini-app of GasApp’s own shop can also ask for it, with your consent, to take identity-verification photos that go only to that shop.</string>
 	<!-- Face ID — только чтобы открыть переписку вместо PIN (по желанию). -->
 	<key>NSFaceIDUsageDescription</key>
 	<string>Face ID unlocks your messages instead of the PIN. Turn it on in Settings.</string>
 	<!-- Фото — только то, что вы выбрали для отправки. -->
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>To send the photo you choose. Metadata (location, device) is removed before sending.</string>
+	<string>To send the photos and videos you choose. Metadata (location, device) is removed before sending.</string>
+	<!-- «Сохранить» в просмотре фото и видео: только добавить, без чтения. -->
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>To save a photo or video from a chat to Photos when you tap Save.</string>
+	<!-- Геопозиция — только на экране выбора точки, не в фоне. -->
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>To send your location in a chat or find it on the map when you choose it. It is sent end-to-end encrypted, only to the person you send it to, and is never collected in the background.</string>
 	<!-- Настройки сборки (ios/Config/*.xcconfig) — читает AppConfig.swift. -->
 	<!-- Экспорт шифрования (docs/store/app-store.md, раздел 2): ключа
 	     ITSAppUsesNonExemptEncryption здесь НЕТ намеренно. С YES и без кода

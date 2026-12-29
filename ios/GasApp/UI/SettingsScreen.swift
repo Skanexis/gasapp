@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import PhotosUI
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -56,9 +55,8 @@ struct SettingsScreen: View {
     @State private var confirmExport = false
     @State private var premium = false
     @State private var photos = PhotoStore.shared
-    @State private var photoItem: PhotosPickerItem?
     @State private var photoMenu = false
-    @State private var pickingPhoto = false
+    @State private var photoSource: AvatarSource?
     @State private var savingPhoto = false
     @State private var showProfile = false
 
@@ -99,19 +97,11 @@ struct SettingsScreen: View {
         }
     }
 
-    /// Своё фото: квадрат 384 точки, JPEG до 90 КБ, без EXIF.
-    private func saveOwnPhoto(_ raw: Data?) {
+    /// Своё фото — уже готовый квадрат из редактора; `nil` — убрать.
+    private func saveOwnPhoto(_ jpeg: Data?) {
         savingPhoto = true
         Task {
             defer { savingPhoto = false }
-            var jpeg: Data?
-            if let raw {
-                jpeg = await Task.detached(priority: .userInitiated) { PhotoStore.squareJPEG(raw) }.value
-                guard jpeg != nil else {
-                    error = L10n.t("Фото не открылось", "Could not open the photo", "Impossibile aprire la foto")
-                    return
-                }
-            }
             do {
                 try await photos.setOwn(jpeg)
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -176,7 +166,8 @@ struct SettingsScreen: View {
                     .accessibilityLabel(L10n.t("Фото профиля", "Profile photo", "Foto del profilo"))
                     .confirmationDialog(L10n.t("Фото профиля", "Profile photo", "Foto del profilo"), isPresented: $photoMenu) {
                         Button(photos.own == nil ? L10n.t("Выбрать фото", "Choose photo", "Scegli foto")
-                                                 : L10n.t("Сменить фото", "Change photo", "Cambia foto")) { pickingPhoto = true }
+                                                 : L10n.t("Сменить фото", "Change photo", "Cambia foto")) { photoSource = .library }
+                        Button(L10n.t("Снять фото", "Take photo", "Scatta foto")) { photoSource = .camera }
                         if photos.own != nil {
                             Button(L10n.t("Убрать фото", "Remove photo", "Rimuovi foto"), role: .destructive) { saveOwnPhoto(nil) }
                         }
@@ -554,15 +545,10 @@ struct SettingsScreen: View {
         .task { await load() }
         .task { await photos.reloadOwn() }
         .onAppear { Task { await load() } }
-        .photosPicker(isPresented: $pickingPhoto, selection: $photoItem, matching: .images)
-        .onChange(of: photoItem) { _, item in
-            guard let item else { return }
-            Task {
-                let raw = try? await item.loadTransferable(type: Data.self)
-                photoItem = nil
-                if let raw { saveOwnPhoto(raw) }
-            }
-        }
+        // Ядро принимает до 96 КБ; 90 — с запасом.
+        .avatarPicker($photoSource, side: 512, limit: 90_000, onFailure: {
+            error = L10n.t("Фото не открылось", "Could not open the photo", "Impossibile aprire la foto")
+        }, onReady: { saveOwnPhoto($0) })
         .sheet(isPresented: $askPinForBiometric) {
             PinConfirmSheet(title: L10n.t("PIN для \(Biometric.name)", "PIN for \(Biometric.name)", "PIN per \(Biometric.name)")) { pin in
                 enableBiometric(pin: pin)

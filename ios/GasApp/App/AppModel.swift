@@ -102,6 +102,7 @@ final class AppModel {
         phase = CoreStore.shared.hasAccount ? .locked : .onboarding
         // 🔐 Недописанные голосовые прошлых сеансов (аудит 2026-11-28).
         VoiceRecorder.sweepLeftovers()
+        MediaFiles.wipe()
         watchDevice()
     }
 
@@ -202,6 +203,9 @@ final class AppModel {
         ChatCache.shared.clear()
         PhotoStore.shared.clear()
         DataThumbnails.shared.clear()
+        AttachmentLoads.shared.clear()
+        // 🔐 Видео до отправки: снятое, выбранное и сжатое — файлы.
+        MediaFiles.wipe()
         // 🔐 Голосовое: запись стирается, проигрыватель замолкает — запертое
         // приложение не пишет и не играет (аудит 2026-11-28).
         VoiceRecorder.shared.discard()
@@ -220,6 +224,8 @@ final class AppModel {
         ChatCache.shared.clear()
         PhotoStore.shared.clear()
         DataThumbnails.shared.clear()
+        AttachmentLoads.shared.clear()
+        MediaFiles.wipe()
         VoiceRecorder.shared.discard()
         VoicePlayer.shared.stop()
         Inbox.shared.stop()

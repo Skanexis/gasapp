@@ -134,28 +134,6 @@ final class PhotoStore {
         guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
         return UIImage(cgImage: cg)
     }
-
-    /// Квадрат по центру, `side` точек, JPEG не больше `limit` байт — для
-    /// фото профиля и аватара канала. 🔐 Перерисовка выбрасывает EXIF
-    /// (место съёмки, модель телефона).
-    nonisolated static func squareJPEG(_ data: Data, side: CGFloat = 384, limit: Int = 90_000) -> Data? {
-        guard let image = UIImage(data: data) else { return nil }
-        let size = image.size
-        let crop = min(size.width, size.height)
-        guard crop > 0 else { return nil }
-        let target = CGSize(width: side, height: side)
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        let scale = side / crop
-        let drawn = UIGraphicsImageRenderer(size: target, format: format).image { _ in
-            image.draw(in: CGRect(x: -(size.width - crop) / 2 * scale, y: -(size.height - crop) / 2 * scale,
-                                  width: size.width * scale, height: size.height * scale))
-        }
-        for quality in stride(from: 0.85, through: 0.35, by: -0.1) {
-            if let jpeg = drawn.jpegData(compressionQuality: quality), jpeg.count <= limit { return jpeg }
-        }
-        return nil
-    }
 }
 
 /// Аватар канала — с картинкой, когда она загружена.

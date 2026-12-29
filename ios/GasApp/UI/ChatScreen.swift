@@ -36,16 +36,6 @@ struct MessageRow: Identifiable, Equatable {
     var upload: PendingUpload?
 }
 
-/// Вложение, которое уходит прямо сейчас (или не ушло — для повтора).
-struct PendingUpload: Equatable, Sendable {
-    enum Kind: Sendable { case photo, voice, file }
-    let kind: Kind
-    let data: Data
-    let name: String
-    var duration: UInt32 = 0
-    var waveform: [UInt8] = []
-}
-
 /// Реакция под сообщением.
 struct ReactionCell: Equatable, Hashable {
     let emoji: String
@@ -155,8 +145,10 @@ struct ChatScreen: View {
     @State private var bottomPin = 0
     /// Подсветка сообщения, к которому перешли по цитате или закрепу.
     @State private var flashed: String?
-    @State private var photo: PhotosPickerItem?
-    @State private var sendingPhoto = false
+    /// Камера, экран перед отправкой или выбор места.
+    @State private var attach: AttachFlow?
+    /// Отправленное, пузырь которого вот-вот придёт из базы, — по времени.
+    @State private var sentMedia: [Int64: SentMedia] = [:]
     /// Выбор файла.
     @State private var pickingFile = false
     /// Файл, у которого свойства документа очистить нельзя, — ждёт «да».
@@ -364,8 +356,11 @@ struct ChatScreen: View {
                 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            ChatComposer(draft: Bindable(composer).text, photo: $photo, enabled: mode == .open, sendingPhoto: sendingPhoto,
-                         onSend: { send() }, onPhoto: { sendPhoto($0) },
+            ChatComposer(draft: Bindable(composer).text, enabled: mode == .open,
+                         onSend: { send() },
+                         onMedia: { pickMedia($0) },
+                         onCamera: { attach = .camera },
+                         onLocation: { attach = .location },
                          onVoice: { sendVoice($0, duration: $1, waveform: $2) },
                          onFile: { pickingFile = true },
                          // Печатают — discovery собеседника заранее (и потоки
@@ -540,6 +535,8 @@ struct ChatScreen: View {
         .sheet(isPresented: $showProfile) { profileSheet }
         .navigationDestination(isPresented: $showMedia) { ChatMediaScreen(messages: messages) }
         .fullScreenCover(item: $webApp) { target in WebAppScreen(target: target) }
+        // 🔐 Снимок до отправки — такая же переписка: вне снимков экрана.
+        .fullScreenCover(item: $attach) { flow in attachScreen(flow).screenshotProtected() }
         .sheet(isPresented: $showReport) {
             ReportSheet(username: peerUsername.isEmpty ? title : peerUsername,
                         theirMessages: messages.filter { !$0.outgoing && !$0.text.isEmpty }.suffix(5).map { $0 }) { report in
@@ -865,7 +862,10 @@ struct ChatScreen: View {
                 Button { retry(message) } label: {
                     Label(L10n.t("Отправить ещё раз", "Send again", "Invia di nuovo"), systemImage: "arrow.clockwise")
                 }
-                Button(role: .destructive) { discard(message) } label: {
+                Button(role: .destructive) {
+                    message.upload?.cleanUp()
+                    discard(message)
+                } label: {
                     Label(L10n.t("Убрать", "Remove", "Rimuovi"), systemImage: "trash")
                 }
             }
@@ -897,7 +897,8 @@ struct ChatScreen: View {
                           systemImage: pinnedId == message.id ? "pin.slash" : "pin")
                 }
             }
-            if live && message.outgoing && !message.text.isEmpty {
+            // Правится только текст: место на карте — не слова.
+            if live && message.outgoing && !message.text.isEmpty && LocationMessage(text: message.text) == nil {
                 Button {
                     editing = message
                     editText = message.text
@@ -1046,93 +1047,225 @@ struct ChatScreen: View {
         }
     }
 
-    /// Фото уходит перекодированным: 🔐 перекодирование в JPEG выбрасывает
-    /// EXIF — место съёмки, модель телефона, время. Отправитель не отдаёт
-    /// собеседнику (и тому, кто перехватит телефон собеседника) то, чего
-    /// не видит на самом снимке.
-    private func sendPhoto(_ item: PhotosPickerItem) {
-        photo = nil
-        toast = nil
+    /// Выбрали в галерее: до десяти фото и видео вместе — на экран перед
+    /// отправкой.
+    private func pickMedia(_ items: [PhotosPickerItem]) {
+        guard !items.isEmpty else { return }
+        let quality = videoQuality
+        // Читаются сразу, пока галерея ещё уезжает с экрана: обложка поверх
+        // неё не показалась бы.
+        let drafts = items.map { MediaDraft($0, quality: quality) }
         Task {
-            // Перекодирование — не на главном потоке: большой снимок
-            // иначе подвешивал ленту.
-            guard let raw = try? await item.loadTransferable(type: Data.self),
-                  let clean = (try? await Background.run({ Self.strippedJPEG(raw) })) ?? nil
-            else {
-                toast = L10n.t("Фото не открылось", "Could not open the photo", "Impossibile aprire la foto")
-                return
-            }
-            sendUpload(PendingUpload(kind: .photo, data: clean, name: "photo.jpg"))
+            try? await Task.sleep(for: .milliseconds(450))
+            attach = .media(drafts)
         }
     }
 
-    /// Вложение — в переписке сразу, с кольцом загрузки, как в Telegram;
-    /// в сеть — следом. Не ушло — крест и повтор по нажатию (файл живёт в
-    /// строке, пока экран открыт).
-    private func sendUpload(_ upload: PendingUpload) {
-        guard let messenger = try? CoreStore.shared.current(), let device = CoreStore.shared.deviceId else { return }
-        let peer = peerUsername
+    /// Качество видео, выбранное в прошлый раз.
+    private var videoQuality: VideoQuality {
+        let saved = (try? CoreStore.shared.current().settingInt(key: "video_quality", fallback: 720)) ?? 720
+        return VideoQuality(rawValue: Int(saved)) ?? .p720
+    }
+
+    private func rememberQuality(_ quality: VideoQuality) {
+        guard let messenger = try? CoreStore.shared.current() else { return }
+        Background.detach { _ = try? messenger.setSettingInt(key: "video_quality", value: Int64(quality.rawValue)) }
+    }
+
+    @ViewBuilder
+    private func attachScreen(_ flow: AttachFlow) -> some View {
+        switch flow {
+        case .camera, .media:
+            MediaFlowScreen(drafts: flow.drafts, videoQuality: videoQuality, onSend: { uploads in
+                attach = nil
+                sendUploads(uploads)
+            }, onQuality: rememberQuality, onClose: { attach = nil })
+        case .location:
+            LocationPicker(hidesAddress: NetworkRoute.current != .direct, onSend: { parcel in
+                attach = nil
+                sendLocation(parcel)
+            }, onClose: { attach = nil })
+        }
+    }
+
+    /// Место с картинкой карты — вложением, без неё — обычным сообщением.
+    private func sendLocation(_ parcel: LocationParcel) {
+        guard let picture = parcel.picture else {
+            send(text: parcel.message.text)
+            return
+        }
+        sendUpload(PendingUpload(kind: .photo, data: picture, name: "photo.jpg", caption: parcel.message.text,
+                                 thumbnail: picture))
+    }
+
+    private func sendUpload(_ upload: PendingUpload) { sendUploads([upload]) }
+
+    /// Вложения — в переписке сразу, с кольцом загрузки, как в Telegram; в
+    /// сеть — следом и по одному: так они приходят в том порядке, в каком их
+    /// выбрали, и не делят один канал. Не ушло — крест и повтор по нажатию
+    /// (файл живёт в строке, пока экран открыт).
+    private func sendUploads(_ uploads: [PendingUpload]) {
+        guard !uploads.isEmpty, let messenger = try? CoreStore.shared.current(),
+              let device = CoreStore.shared.deviceId else { return }
         let now = CoreStore.nowMillis
         toast = nil
-        let startsDay = messages.last.map {
+        var startsDay = messages.last.map {
             !Calendar.current.isDate(Self.date(of: $0), inSameDayAs: Date(timeIntervalSince1970: TimeInterval(now) / 1000))
         } ?? true
-        let local = MessageRow(id: "local-\(UUID().uuidString)", text: "", timestamp: now, outgoing: true,
-                               status: .pending, time: formatBubbleTime(now), startsDay: startsDay,
-                               upload: upload)
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        withAnimation(.smooth(duration: 0.25)) { messages.append(local) }
-        inFlight.append(local)
-        Task {
-            let file: FfiAttachmentFile
-            switch upload.kind {
-            case .photo:
-                file = FfiAttachmentFile(kind: .image, bytes: upload.data, name: "photo.jpg", description: nil,
-                                         durationMillis: nil, waveform: nil)
-            case .voice:
-                file = FfiAttachmentFile(kind: .voice, bytes: upload.data, name: "voice.m4a", description: nil,
-                                         durationMillis: upload.duration, waveform: Data(upload.waveform))
-            case .file:
-                file = FfiAttachmentFile(kind: .document, bytes: upload.data, name: upload.name, description: nil,
-                                         durationMillis: nil, waveform: nil)
+        var rows: [MessageRow] = []
+        for upload in uploads {
+            let row = MessageRow(id: "local-\(upload.id.uuidString)", text: upload.caption, timestamp: now, outgoing: true,
+                                 status: .pending, time: formatBubbleTime(now), startsDay: startsDay, upload: upload)
+            startsDay = false
+            rows.append(row)
+            upload.ticket.restart {
+                withAnimation(.snappy(duration: 0.2)) { discard(row) }
+                upload.cleanUp()
             }
-            // Быстрый отказ (цепочка Tor не построилась, узел занят) — ещё
-            // раз, молча: человек видит кольцо загрузки, а не крест. Долгий —
-            // нет: запрос мог дойти, и повтор дал бы собеседнику два фото.
-            // Tor ещё подключается (возврат из фона) — дождаться с кольцом
-            // загрузки, а не показать крест сразу.
-            await NetworkController.shared.awaitRoute(upTo: 30)
-            var attempt = 0
-            while true {
-                attempt += 1
-                let started = Date()
-                do {
-                    try await Background.run {
-                        try messenger.sendAttachment(peerUsername: peer, deviceId: device, file: file, body: "",
-                                                     nowMillis: CoreStore.nowMillis)
+        }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        withAnimation(.smooth(duration: 0.25)) { messages.append(contentsOf: rows) }
+        inFlight.append(contentsOf: rows)
+        Task {
+            for (row, upload) in zip(rows, uploads) {
+                await deliver(upload, row: row.id, messenger: messenger, device: device)
+            }
+        }
+    }
+
+    /// Одно вложение: обработать, загрузить, отправить.
+    private func deliver(_ upload: PendingUpload, row: String, messenger: Messenger, device: String) async {
+        let ticket = upload.ticket
+        guard !ticket.cancelled else { return }
+        let peer = peerUsername
+        let file: FfiAttachmentFile
+        do {
+            file = try await prepared(upload)
+        } catch {
+            if !ticket.cancelled { giveUp(row, unreadable(upload.kind)) }
+            return
+        }
+        guard Int64(file.bytes.count) <= VideoPlan.maxBytes else {
+            giveUp(row, L10n.t("Больше 100 МБ — не отправить", "Over 100 MB — cannot be sent", "Oltre 100 MB: non si può inviare"))
+            return
+        }
+        // Быстрый отказ (цепочка Tor не построилась, узел занят) — ещё
+        // раз, молча: человек видит кольцо загрузки, а не крест. Долгий —
+        // нет: запрос мог дойти, и повтор дал бы собеседнику два фото.
+        // Tor ещё подключается (возврат из фона) — дождаться с кольцом
+        // загрузки, а не показать крест сразу.
+        await NetworkController.shared.awaitRoute(upTo: 30)
+        var attempt = 0
+        while !ticket.cancelled {
+            attempt += 1
+            let started = Date()
+            let now = CoreStore.nowMillis
+            let sink = ticket.startSending(file.bytes.count, at: now)
+            do {
+                try await Background.run {
+                    try sink.uploading {
+                        try messenger.sendAttachment(peerUsername: peer, deviceId: device, file: file,
+                                                     body: upload.caption, nowMillis: now)
                     }
-                    inFlight.removeAll { $0.id == local.id }
-                    // Свой пузырь сменяется записанным в базу тем же
-                    // обновлением: прежде он сначала пропадал, и лента
-                    // дёргалась вверх и обратно.
-                    let sent = local.id
-                    await refresh()
-                    messages.removeAll { $0.id == sent }
-                    inbox.touch()
-                    ReachWatcher.shared.kick()
-                    return
-                } catch {
-                    if attempt == 1, Date().timeIntervalSince(started) < 10, Reach.mayRetry(error) {
-                        try? await Task.sleep(for: .seconds(2))
-                        continue
-                    }
-                    inFlight.removeAll { $0.id == local.id }
-                    if let index = messages.firstIndex(where: { $0.id == local.id }) {
-                        messages[index].status = .failed
-                    }
-                    toast = uploadFailure(upload.kind, error: error)
-                    return
                 }
+                inFlight.removeAll { $0.id == row }
+                // Своё — уже здесь: качать отправленное обратно незачем.
+                sentMedia[now] = SentMedia(kind: upload.kind, bytes: file.bytes, thumbnail: upload.thumbnail)
+                // Свой пузырь сменяется записанным в базу тем же
+                // обновлением: прежде он сначала пропадал, и лента
+                // дёргалась вверх и обратно.
+                await refresh()
+                messages.removeAll { $0.id == row }
+                sentMedia[now] = nil
+                upload.cleanUp()
+                inbox.touch()
+                ReachWatcher.shared.kick()
+                return
+            } catch {
+                guard !ticket.cancelled else { return }
+                if attempt == 1, Date().timeIntervalSince(started) < 10, Reach.mayRetry(error) {
+                    try? await Task.sleep(for: .seconds(2))
+                    continue
+                }
+                giveUp(row, uploadFailure(upload.kind, error: error))
+                return
+            }
+        }
+    }
+
+    /// Не ушло: крест на пузыре и причина.
+    private func giveUp(_ row: String, _ reason: String) {
+        inFlight.removeAll { $0.id == row }
+        if let index = messages.firstIndex(where: { $0.id == row }) { messages[index].status = .failed }
+        toast = reason
+    }
+
+    /// Готовый к шифрованию файл: снимок с правками, сжатое видео или то, что
+    /// уже готово.
+    ///
+    /// 🔐 Снимок и видео пишутся заново — места съёмки, модели телефона и
+    /// времени в них нет: отправитель не отдаёт собеседнику того, чего не
+    /// видит на самом снимке.
+    private func prepared(_ upload: PendingUpload) async throws -> FfiAttachmentFile {
+        switch upload.kind {
+        case .photo:
+            var bytes = upload.data
+            if let job = upload.photo {
+                guard let made = try await Background.run({
+                    PhotoRenderer.jpeg(job.data, edits: job.edits, quality: job.quality)
+                }) else { throw VideoExporter.Failure.unreadable }
+                bytes = made
+            }
+            return FfiAttachmentFile(kind: .image, bytes: bytes, name: "photo.jpg", description: nil,
+                                     durationMillis: nil, waveform: nil)
+        case .video:
+            guard let job = upload.video else { throw VideoExporter.Failure.unreadable }
+            let url = try await upload.ticket.prepare(job)
+            let limit = Int(attachmentPreviewLimit())
+            let poster = upload.thumbnail
+            let (bytes, preview) = try await Background.run {
+                (try Data(contentsOf: url, options: .mappedIfSafe),
+                 poster.flatMap(UIImage.init(data:)).flatMap { VideoExporter.preview(from: $0, limit: limit) })
+            }
+            return FfiAttachmentFile(kind: .video, bytes: bytes, name: "video.mp4", description: nil,
+                                     durationMillis: upload.duration, waveform: nil, preview: preview)
+        case .voice:
+            return FfiAttachmentFile(kind: .voice, bytes: upload.data, name: "voice.m4a", description: nil,
+                                     durationMillis: upload.duration, waveform: Data(upload.waveform))
+        case .file:
+            return FfiAttachmentFile(kind: .document, bytes: upload.data, name: upload.name, description: nil,
+                                     durationMillis: nil, waveform: nil)
+        }
+    }
+
+    private func unreadable(_ kind: PendingUpload.Kind) -> String {
+        kind == .video
+            ? L10n.t("Видео не удалось сжать. Нажмите, чтобы повторить", "Could not compress the video. Tap to retry",
+                     "Impossibile comprimere il video. Tocca per riprovare")
+            : L10n.t("Фото не открылось", "Could not open the photo", "Impossibile aprire la foto")
+    }
+
+    /// Только что отправленное: пузырь из базы покажет его сразу.
+    private struct SentMedia {
+        let kind: PendingUpload.Kind
+        let bytes: Data
+        let thumbnail: Data?
+    }
+
+    /// Положить отправленное в память под описанием, которое дало ему ядро, —
+    /// до того, как пузырь появится и начнёт качать своё же с сервера.
+    private func seedSent(_ rows: [MessageRow]) {
+        guard !sentMedia.isEmpty else { return }
+        for row in rows.suffix(20) where row.outgoing {
+            guard let sent = sentMedia[row.timestamp], let descriptor = row.attachments.first else { continue }
+            switch sent.kind {
+            case .video:
+                AttachmentLoads.shared.put(descriptor, sent.bytes)
+                if let image = sent.thumbnail.flatMap({ DataThumbnails.shared.image($0) }) {
+                    AttachmentCache.shared.putImage(descriptor, image)
+                }
+            case .photo, .voice, .file:
+                AttachmentCache.shared.put(descriptor, sent.bytes)
             }
         }
     }
@@ -1154,6 +1287,14 @@ struct ChatScreen: View {
         }
         let offline = !inbox.deviceOnline
         switch kind {
+        case .video:
+            return offline
+                ? L10n.t("Видео не отправлено — нет сети. Нажмите на него, чтобы повторить",
+                         "Video not sent — no network. Tap it to retry",
+                         "Video non inviato: nessuna rete. Toccalo per riprovare")
+                : L10n.t("Видео не отправлено. Нажмите на него, чтобы повторить",
+                         "Video not sent. Tap it to retry",
+                         "Video non inviato. Toccalo per riprovare")
         case .photo:
             return offline
                 ? L10n.t("Фото не отправлено — нет сети. Нажмите на него, чтобы повторить",
@@ -1259,29 +1400,6 @@ struct ChatScreen: View {
         sendUpload(PendingUpload(kind: .voice, data: audio, name: "voice.m4a", duration: duration, waveform: waveform))
     }
 
-    /// Снимок для отправки фотографией: без метаданных, не больше 1920
-    /// точек по длинной стороне, JPEG 0,8 — как у Telegram и WhatsApp.
-    ///
-    /// Через Tor размер — это время: прежние 2560 точек и 0,85 давали
-    /// 0,6–1,2 МБ, теперь 300–500 КБ. Уменьшение — сразу при чтении
-    /// (ImageIO, миниатюра с поворотом по EXIF): без полноразмерной
-    /// картинки в памяти и в разы быстрее перерисовки. 🔐 Миниатюра
-    /// метаданных исходника (место, камера) не несёт.
-    nonisolated static func strippedJPEG(_ data: Data) -> Data? {
-        let maxSide = 1920
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxSide,
-            kCGImageSourceShouldCacheImmediately: true,
-        ]
-        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
-            return nil
-        }
-        return UIImage(cgImage: image).jpegData(compressionQuality: 0.8)
-    }
-
     // MARK: - Ядро
 
     /// Сколько последних сообщений перечитывается при новом (`tail`).
@@ -1373,8 +1491,12 @@ struct ChatScreen: View {
                 rows = Array(messages[..<start]).filter { !$0.id.hasPrefix("local-") } + rows
             }
         }
-        for local in inFlight where !rows.contains(where: {
-            $0.outgoing && $0.text == local.text && $0.timestamp >= local.timestamp - 5_000
+        // Вложение узнаётся по времени, с которым ушло: у трёх фото подряд
+        // текст один — пустой, и по нему первое дошедшее скрывало бы остальные.
+        for local in inFlight where !rows.contains(where: { row in
+            guard row.outgoing else { return false }
+            if let upload = local.upload { return row.timestamp == upload.ticket.sentAt }
+            return row.text == local.text && row.timestamp >= local.timestamp - 5_000
         }) {
             rows.append(local)
         }
@@ -1393,6 +1515,7 @@ struct ChatScreen: View {
                 rows[index].reactions = cells
             }
         }
+        seedSent(rows)
         if messages != rows {
             // Анимацией — только новое внизу: оно въезжает. Остальное
             // (галочки, правки, подгрузка старого сверху) — без неё:
@@ -2127,7 +2250,9 @@ struct MessageBubble: View, Equatable {
     }
 
     private var bubble: some View {
-        BubbleColumn(spacing: 4) {
+        // Место на карте — карточкой, а не текстом с адресом сайта.
+        let place = LocationMessage(text: message.text)
+        return BubbleColumn(spacing: 4) {
             if message.replyTo != nil {
                 QuoteView(quote: quote, peerName: peerName, onOutgoing: message.outgoing)
                     .contentShape(Rectangle())
@@ -2135,14 +2260,19 @@ struct MessageBubble: View, Equatable {
                     // Последним: значение читает колонка у прямого потомка.
                     .layoutValue(key: BubbleColumn.WidthCap.self, value: 220)
             }
-            ForEach(Array(message.attachments.enumerated()), id: \.offset) { _, descriptor in
-                AttachmentView(descriptor: descriptor)
-            }
-            if let upload = message.upload {
-                LocalUpload(upload: upload, sending: message.status == .pending)
+            if let place {
+                LocationBubble(place: place, outgoing: message.outgoing, descriptor: message.attachments.first,
+                               upload: message.upload, sending: message.status == .pending)
+            } else {
+                ForEach(Array(message.attachments.enumerated()), id: \.offset) { _, descriptor in
+                    AttachmentView(descriptor: descriptor)
+                }
+                if let upload = message.upload {
+                    LocalUpload(upload: upload, sending: message.status == .pending)
+                }
             }
             if message.reactions.isEmpty {
-                if message.text.isEmpty {
+                if message.text.isEmpty || place != nil {
                     // Только вложение: время — строкой под ним, справа.
                     HStack { Spacer(minLength: 0); meta }
                 } else {
@@ -2151,7 +2281,7 @@ struct MessageBubble: View, Equatable {
             } else {
                 // С реакциями: текст, а под ним — реакции слева и время
                 // справа, одной строкой, как в Telegram.
-                if !message.text.isEmpty { plainText }
+                if !message.text.isEmpty, place == nil { plainText }
                 HStack(alignment: .bottom, spacing: 8) {
                     ReactionChips(reactions: message.reactions, onOutgoing: message.outgoing, onTap: onReaction)
                     Spacer(minLength: 0)
@@ -2325,19 +2455,21 @@ final class ComposerDraft {
 
 struct ChatComposer: View {
     @Binding var draft: String
-    @Binding var photo: PhotosPickerItem?
     /// Можно ли писать (решает ядро; экран лишь показывает).
     let enabled: Bool
-    let sendingPhoto: Bool
     let onSend: () -> Void
-    let onPhoto: (PhotosPickerItem) -> Void
+    /// Выбрали фото и видео в галерее.
+    let onMedia: ([PhotosPickerItem]) -> Void
+    let onCamera: () -> Void
+    let onLocation: () -> Void
     /// Записали голосовое: звук, длительность, огибающая.
     var onVoice: (Data, UInt32, [UInt8]) -> Void = { _, _, _ in }
     /// Выбрать файл.
     var onFile: () -> Void = {}
     /// В поле набирают текст (каждое изменение непустого поля).
     var onTyping: () -> Void = {}
-    @State private var pickingPhoto = false
+    @State private var pickingMedia = false
+    @State private var picked: [PhotosPickerItem] = []
 
     @State private var recorder = VoiceRecorder.shared
     /// Поле в фокусе — золотая кромка (DESIGN.md, «Inputs»).
@@ -2392,30 +2524,37 @@ struct ChatComposer: View {
     /// Фото и поле ввода.
     @ViewBuilder
     private var inputs: some View {
-        // «Скрепка»: фото или файл, как в Telegram.
+        // «Скрепка»: всё, что можно приложить, как в Telegram.
         Menu {
-            Button { pickingPhoto = true } label: {
-                Label(L10n.t("Фото", "Photo", "Foto"), systemImage: "photo.on.rectangle.angled")
+            Button { pickingMedia = true } label: {
+                Label(L10n.t("Фото и видео", "Photos and videos", "Foto e video"), systemImage: "photo.on.rectangle.angled")
+            }
+            Button(action: onCamera) {
+                Label(L10n.t("Камера", "Camera", "Fotocamera"), systemImage: "camera")
+            }
+            Button(action: onLocation) {
+                Label(L10n.t("Геопозиция", "Location", "Posizione"), systemImage: "mappin.and.ellipse")
             }
             Button(action: onFile) {
-                Label(L10n.t("Файл", "File", "File"), systemImage: "doc.fill")
+                Label(L10n.t("Файл", "File", "File"), systemImage: "doc")
             }
         } label: {
             // Цель нажатия — 40 точек, как у кнопки справа (прежде 30).
-            if sendingPhoto {
-                ProgressView().tint(GasAppColor.accent).frame(width: 40, height: 40)
-            } else {
-                Image(systemName: "paperclip").font(.system(size: 21, weight: .semibold))
-                    .foregroundStyle(GasAppColor.accent)
-                    .frame(width: 40, height: 40)
-                    .contentShape(Circle())
-            }
+            Image(systemName: "paperclip").font(.system(size: 21, weight: .semibold))
+                .foregroundStyle(GasAppColor.accent)
+                .frame(width: 40, height: 40)
+                .contentShape(Circle())
         }
-        .disabled(sendingPhoto)
         .accessibilityLabel(L10n.t("Вложение", "Attach", "Allega"))
-        .photosPicker(isPresented: $pickingPhoto, selection: $photo, matching: .images)
-        .onChange(of: photo) { _, item in
-            if let item { onPhoto(item) }
+        // Видео — как снято: сожмёт его свой экран, и пересжатие галереей
+        // только отняло бы время и качество.
+        .photosPicker(isPresented: $pickingMedia, selection: $picked, maxSelectionCount: MediaComposer.limit,
+                      selectionBehavior: .ordered, matching: .any(of: [.images, .videos]),
+                      preferredItemEncoding: .current)
+        .onChange(of: picked) { _, items in
+            guard !items.isEmpty else { return }
+            picked = []
+            onMedia(items)
         }
         TextField(L10n.t("Сообщение", "Message", "Messaggio"), text: $draft,
                   prompt: Text(L10n.t("Сообщение", "Message", "Messaggio")).foregroundStyle(GasAppColor.textTertiary),
@@ -2424,8 +2563,23 @@ struct ChatComposer: View {
             .font(GasFont.text(16))
             .tint(GasAppColor.accent)
             .lineLimit(1...6)
-            .padding(.horizontal, 14).padding(.vertical, 10)
+            .padding(.leading, 14).padding(.trailing, draft.isEmpty ? 44 : 14).padding(.vertical, 10)
             .frame(minHeight: 40)
+            // Камера — прямо в пустом поле, как в WhatsApp: снять и отправить
+            // — одно касание, а не меню.
+            .overlay(alignment: .trailing) {
+                if draft.isEmpty {
+                    Button(action: onCamera) {
+                        Image(systemName: "camera").font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(GasAppColor.textTertiary)
+                            .frame(width: 44, height: 40)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressScale())
+                    .transition(.opacity)
+                    .accessibilityLabel(L10n.t("Камера", "Camera", "Fotocamera"))
+                }
+            }
             .background(RoundedRectangle(cornerRadius: GasRadius.composer, style: .continuous).fill(GasAppColor.bgCard))
             .overlay(RoundedRectangle(cornerRadius: GasRadius.composer, style: .continuous)
                 .strokeBorder(typing ? GasAppColor.accent.opacity(0.45) : GasAppColor.line.opacity(0.8),
@@ -2693,7 +2847,7 @@ struct ReportDraft {
 /// писал) и причину. Сообщения и скриншоты — только если человек их
 /// оставил: ядро шифрует их на телефоне ключом админ-центра
 /// (`report_evidence`), узлы и база видят шифр. Метаданные снимков
-/// стираются (`ChatScreen.strippedJPEG`), снимки ужимаются.
+/// стираются (`evidenceJPEG`), снимки ужимаются.
 struct ReportSheet: View {
     let username: String
     let theirMessages: [MessageRow]
@@ -2889,8 +3043,8 @@ struct ReportSheet: View {
 }
 
 
-/// Своё вложение, пока оно уходит: фото — сам снимок, голосовое и файл —
-/// строкой; поверх — кольцо загрузки.
+/// Своё вложение, пока оно уходит: фото и видео — сам снимок с кольцом,
+/// голосовое и файл — строкой.
 struct LocalUpload: View {
     let upload: PendingUpload
     let sending: Bool
@@ -2901,22 +3055,32 @@ struct LocalUpload: View {
             // Эскиз — один раз и из кэша: прежде снимок в несколько мегабайт
             // разворачивался заново на главном потоке при каждой перерисовке
             // чата, пока фото уходит, — лента дёргалась ровно при отправке.
-            if let image = DataThumbnails.shared.image(upload.data) {
+            if let image = DataThumbnails.shared.image(upload.thumbnail ?? upload.data) {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFit()
                     .frame(maxWidth: 260, maxHeight: 320)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .overlay {
-                        if sending {
-                            ProgressView()
-                                .tint(.white)
-                                .padding(12)
-                                .background(Circle().fill(.black.opacity(0.45)))
-                        }
-                    }
+                    .overlay { if sending { UploadRing(ticket: upload.ticket) } }
                     .accessibilityLabel(L10n.t("Фото", "Photo", "Foto"))
             }
+        case .video:
+            VideoPoster(image: upload.thumbnail.flatMap { DataThumbnails.shared.image($0) },
+                        duration: upload.duration, bytes: upload.ticket.bytes > 0 ? UInt64(upload.ticket.bytes) : nil) {
+                if sending { UploadRing(ticket: upload.ticket) }
+            }
+            .overlay(alignment: .bottom) {
+                if sending, upload.ticket.stage == .preparing {
+                    Text(L10n.t("Сжимаем…", "Compressing…", "Compressione…"))
+                        .font(GasFont.text(12, .semibold)).foregroundStyle(.white)
+                        .padding(.horizontal, 9).padding(.vertical, 4)
+                        .background(Capsule().fill(.black.opacity(0.55)))
+                        .padding(8)
+                        .transition(.opacity)
+                }
+            }
+            .animation(.easeOut(duration: 0.2), value: upload.ticket.stage)
+            .accessibilityLabel(L10n.t("Видео", "Video", "Video"))
         case .voice:
             row(icon: "waveform",
                 title: L10n.t("Голосовое", "Voice message", "Vocale"),
@@ -2928,16 +3092,14 @@ struct LocalUpload: View {
 
     private func row(icon: String, title: String, detail: String) -> some View {
         HStack(spacing: 10) {
-            ZStack {
-                Circle().fill(GasAppColor.accent)
-                if sending {
-                    ProgressView().tint(GasAppColor.accentOn)
-                } else {
-                    Image(systemName: icon).font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(GasAppColor.accentOn)
-                }
+            if sending {
+                UploadRing(ticket: upload.ticket, size: 40)
+            } else {
+                Image(systemName: icon).font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(GasAppColor.accentOn)
+                    .frame(width: 40, height: 40)
+                    .background(Circle().fill(GasAppColor.accent))
             }
-            .frame(width: 40, height: 40)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(GasFont.text(15, .semibold)).foregroundStyle(GasAppColor.bubbleOutgoingText)
                     .lineLimit(1)
@@ -2946,6 +3108,20 @@ struct LocalUpload: View {
         }
         .frame(maxWidth: 240, alignment: .leading)
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// Кольцо уходящего вложения. Отдельным видом: ход меняется много раз в
+/// секунду, и перерисовывается только оно, а не пузырь с картинкой.
+struct UploadRing: View {
+    let ticket: UploadTicket
+    var size: CGFloat = 48
+
+    var body: some View {
+        ProgressDisc(fraction: ticket.stage == .waiting || ticket.fraction <= 0 ? nil : ticket.fraction, size: size) {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            ticket.cancel()
+        }
     }
 }
 

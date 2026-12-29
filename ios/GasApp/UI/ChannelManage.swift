@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
@@ -28,7 +27,7 @@ struct ChannelManageScreen: View {
     @State private var banned: [FfiChannelMember] = []
     /// Выбор собеседника в администраторы.
     @State private var choosingAdmin = false
-    @State private var avatarItem: PhotosPickerItem?
+    @State private var avatarSource: AvatarSource?
     @State private var confirmPublic = false
     @State private var confirmClose = false
     @State private var link: String?
@@ -49,7 +48,7 @@ struct ChannelManageScreen: View {
             // Шапка: как канал видят читатели, и главное о нём одной строкой.
             Section {
                 VStack(spacing: 10) {
-                    PhotosPicker(selection: $avatarItem, matching: .images) {
+                    AvatarSourceMenu(source: $avatarSource) {
                         ZStack(alignment: .bottomTrailing) {
                             if let channel {
                                 ChannelAvatar(channel: channel, size: 84)
@@ -376,18 +375,11 @@ struct ChannelManageScreen: View {
             }
             .presentationDetents([.medium, .large])
         }
-        .onChange(of: avatarItem) { _, item in
-            guard let item else { return }
-            Task {
-                // Аватар — квадрат 512 точек: в списке он кружок, а исходный
-                // снимок каждый читатель качал бы целиком.
-                if let raw = try? await item.loadTransferable(type: Data.self),
-                   let clean = PhotoStore.squareJPEG(raw, side: 512, limit: 250_000) {
-                    setAvatar(clean)
-                }
-                avatarItem = nil
-            }
-        }
+        // Аватар — квадрат 512 точек: в списке он кружок, а исходный снимок
+        // каждый читатель качал бы целиком.
+        .avatarPicker($avatarSource, side: 512, limit: 250_000, onFailure: {
+            failure = L10n.t("Фото не открылось", "Could not open the photo", "Impossibile aprire la foto")
+        }, onReady: { setAvatar($0) })
         .task { await load() }
     }
 
