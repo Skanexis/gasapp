@@ -307,6 +307,13 @@ impl<T: Transport> Client<T> {
         rng: &mut R,
     ) -> Result<OutboxReport> {
         let peer_username = canonical_username(peer_username)?;
+        // 🔐⚡ Одна цепочка Tor на этот разговор, как у прямой отправки
+        // (`Client::send_message_with`): discovery собеседника, эти конверты
+        // и прошлые сервер и так связывает получателем. 🔴 Прежде очередь —
+        // то есть почти все тексты — шла без группы: каждое сообщение брало
+        // из запаса новую цепочку и проходило TLS заново, хотя рядом было
+        // открыто соединение, которым разговор только что спросил discovery.
+        let _group = gasapp_net::client::Grouping::peer(&peer_username);
         let (identity, _) = self.load_identity()?;
         let mut report = OutboxReport::default();
         let Some(chat_id) = self.known_chat_of(&peer_username, &identity)? else {
@@ -504,9 +511,10 @@ impl<T: Transport> Client<T> {
         )?;
 
         for ((message, content), result) in series.iter().zip(contents).zip(&results) {
-            if matches!(result, Some(Ok(()))) {
+            if let Some(Ok(numbers)) = result {
                 self.storage
                     .set_message_status(&message.id, MessageStatus::Sent, now)?;
+                self.note_envelopes(&chat_id, &message.id, numbers, now);
                 // Копии своим устройствам, фото, сверка журнала — следом
                 // (`run_post_send`), одной серией на собеседника.
                 self.post_send
@@ -515,7 +523,10 @@ impl<T: Transport> Client<T> {
                     .push((peer_identity, peer_username.to_owned(), content));
             }
         }
-        Ok(results)
+        Ok(results
+            .into_iter()
+            .map(|result| result.map(|sent| sent.map(|_| ())))
+            .collect())
     }
 
     /// Занять место под серию в переписку; `None` — в пути уже

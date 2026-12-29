@@ -110,6 +110,21 @@ struct ServerState {
     /// Тесты сверяют по нему, что переписка действительно пошла
     /// запечатанной, а не только что клиент утверждает это.
     sealed_accepted: usize,
+    /// Прежние ключи доступа устройства: конверт принимается, «дошло» —
+    /// не сообщается (миграция 0037 настоящего сервера).
+    retired_hashes: HashMap<String, Vec<Vec<u8>>>,
+    /// Конверты, поставленные с действующим ключом доступа.
+    reportable: std::collections::HashSet<String>,
+    /// Конверты, забранные телефоном получателя по токену.
+    reached: std::collections::HashSet<String>,
+    /// Вопросы «дошло ли»: анонимно ли, группа, номера.
+    status_asked: Vec<(bool, u32, Vec<String>)>,
+    /// Прежний сервер: вопроса «дошло ли» не знает (404).
+    status_unsupported: bool,
+    /// Публикация предключей принята, а ответ потерялся в пути.
+    publish_answers_lost: bool,
+    /// Группа изоляции каждого запечатанного конверта, по порядку.
+    sealed_groups: Vec<u32>,
     /// Сколько серий конвертов пришло (`/v1/sealed/messages/batch`).
     series_received: usize,
     /// Флаг `quiet` каждого пришедшего запечатанного конверта, по порядку.
@@ -1880,13 +1895,20 @@ fn accept_sealed(state: &mut ServerState, parsed: SealedSendRequest) -> Result<O
 
     // Как настоящий сервер: хеш предъявленного ключа сверяется
     // с опубликованным, отправитель при этом не называется.
+    let presented = presented.map(|key| Sha256::digest(&key).to_vec());
     let by_key = match (
         state.access_hashes.get(&parsed.destination_device_id),
-        presented,
+        presented.as_ref(),
     ) {
-        (Some(stored), Some(key)) => Sha256::digest(&key).as_slice() == stored.as_slice(),
+        (Some(stored), Some(key)) => key == stored,
         _ => false,
     };
+    let by_old_key = presented.is_some_and(|key| {
+        state
+            .retired_hashes
+            .get(&parsed.destination_device_id)
+            .is_some_and(|retired| retired.contains(&key))
+    });
 
     // Первый контакт: вместо ключа доступа — работа над этим
     // конвертом этому получателю, как на настоящем сервере.
@@ -1902,12 +1924,15 @@ fn accept_sealed(state: &mut ServerState, parsed: SealedSendRequest) -> Result<O
                 .contains_key(&parsed.destination_device_id)
     });
 
-    let allowed = by_key || by_work;
+    let allowed = by_key || by_old_key || by_work;
 
     if allowed {
         state.sealed_accepted += 1;
 
         let envelope_id = FakeServer::next_uuid(state);
+        if by_key {
+            state.reportable.insert(envelope_id.clone());
+        }
         state
             .queues
             .entry(parsed.destination_device_id)
@@ -2239,6 +2264,9 @@ impl Transport for FakeServer {
                         state.bundles.insert(device_id, parsed);
                     }
                 }
+                if state.publish_answers_lost {
+                    return Err(GasAppError::Network);
+                }
 
                 (200, String::new())
             }
@@ -2351,7 +2379,13 @@ impl Transport for FakeServer {
 
                 let hash = hex::decode(&parsed.access_key_hash)
                     .map_err(|_| gasapp_types::GasAppError::Malformed)?;
-                state.access_hashes.insert(device_id, hash);
+                if let Some(old) = state
+                    .access_hashes
+                    .insert(device_id.clone(), hash.clone())
+                    .filter(|old| *old != hash)
+                {
+                    state.retired_hashes.entry(device_id).or_default().push(old);
+                }
 
                 (200, String::new())
             }
@@ -2452,6 +2486,7 @@ impl Transport for FakeServer {
                         .map_err(|_| gasapp_types::GasAppError::Malformed)?;
 
                 state.quiet_flags.push(parsed.quiet);
+                state.sealed_groups.push(request.group);
                 if stale_discovery(&state, &parsed) {
                     (409, String::new())
                 } else {
@@ -2461,6 +2496,31 @@ impl Transport for FakeServer {
                         }
                         None => (401, String::new()),
                     }
+                }
+            }
+            // «Дошло ли до телефона»: только о конвертах с ключом доступа.
+            (Method::Post, path) if path.starts_with("/v1/sealed/status") => {
+                if state.status_unsupported {
+                    (404, String::new())
+                } else {
+                    let parsed: gasapp_net::api::SealedStatusRequest =
+                        serde_json::from_str(request.body.as_deref().unwrap_or_default())
+                            .map_err(|_| GasAppError::Malformed)?;
+                    state.status_asked.push((
+                        request.anonymous && !signed,
+                        request.group,
+                        parsed.ids.clone(),
+                    ));
+                    let reached = parsed
+                        .ids
+                        .into_iter()
+                        .filter(|id| state.reached.contains(id) && state.reportable.contains(id))
+                        .collect();
+                    (
+                        200,
+                        serde_json::to_string(&gasapp_net::api::SealedStatusResponse { reached })
+                            .unwrap_or_default(),
+                    )
                 }
             }
             // Серия одному устройству: по порядку, первый отказ её
@@ -2473,6 +2533,7 @@ impl Transport for FakeServer {
                     serde_json::from_str(request.body.as_deref().unwrap_or_default())
                         .map_err(|_| gasapp_types::GasAppError::Malformed)?;
                 state.series_received += 1;
+                state.sealed_groups.push(request.group);
                 let mut ids = Vec::new();
                 let mut refused = None;
                 for entry in parsed.messages {
@@ -5982,6 +6043,272 @@ fn an_exhausted_one_time_pool_is_refilled() {
         server.one_time_left(&device) > 0,
         "сервер по-прежнему отдаёт пустой пул",
     );
+}
+
+/// 🔴 Сервер принял предключи, а ответ потерялся: приватные половины уже
+/// в базе, и первое сообщение по новому ключу расшифровывается. Прежде
+/// секреты писались только после ответа — и такое сообщение не прочёл бы
+/// никто. Неподтверждённая публикация повторяется сама.
+#[test]
+fn a_lost_publish_answer_does_not_lose_the_prekeys() {
+    let server = FakeServer::new();
+    let dir = tempfile::tempdir().expect("временный каталог");
+    let (alice, bob) = unconfirmed_pair(&server, &dir);
+    let device = bob.own_device_id().expect("устройство").expect("есть");
+    while server.one_time_left(&device) > 0 {
+        server.consume_one_time(&device);
+    }
+
+    server.state.borrow_mut().publish_answers_lost = true;
+    assert!(matches!(
+        bob.maintain_prekeys(now(), &mut OsRng),
+        Err(GasAppError::Network)
+    ));
+    assert!(server.one_time_left(&device) > 0, "сервер ключи принял");
+
+    // Алиса начинает переписку по только что опубликованному ключу.
+    confirm_pair(&alice, "alice", &bob, "bob");
+    alice
+        .send_message("bob", "by the new key", now(), &mut OsRng)
+        .expect("отправлено");
+    assert_eq!(
+        bob.receive_messages(&device, now()).expect("приём"),
+        1,
+        "приватной половины опубликованного ключа нет"
+    );
+
+    // Пул полон, ротация не нужна — но публикация не подтверждена.
+    server.state.borrow_mut().publish_answers_lost = false;
+    let before = server.publish_count(&device);
+    bob.maintain_prekeys(now(), &mut OsRng)
+        .expect("обслуживание");
+    assert!(server.publish_count(&device) > before, "повтора не было");
+    bob.maintain_prekeys(now(), &mut OsRng)
+        .expect("обслуживание");
+    let settled = server.publish_count(&device);
+    bob.maintain_prekeys(now(), &mut OsRng)
+        .expect("обслуживание");
+    assert_eq!(server.publish_count(&device), settled, "повтор без конца");
+}
+
+/// Переписка началась с обеих сторон: ключи доступа — у обоих.
+fn talking_pair(
+    server: &FakeServer,
+    dir: &tempfile::TempDir,
+) -> (Client<FakeServer>, Client<FakeServer>) {
+    let (alice, bob) = unconfirmed_pair(server, dir);
+    confirm_pair(&alice, "alice", &bob, "bob");
+    for (from, to, name) in [(&alice, &bob, "bob"), (&bob, &alice, "alice")] {
+        from.send_message(name, "hello", now(), &mut OsRng)
+            .expect("отправлено");
+        let device = to.own_device_id().expect("устройство").expect("есть");
+        to.receive_messages(&device, now()).expect("приём");
+    }
+    (alice, bob)
+}
+
+/// ⚡ Телефон Боба забрал конверты по пушу, не расшифровывая: у Алисы —
+/// вторая галочка, хотя Боб приложения не открывал.
+#[test]
+fn a_phone_that_took_the_envelope_gives_the_second_tick() {
+    let server = FakeServer::new();
+    let dir = tempfile::tempdir().expect("временный каталог");
+    let (alice, bob) = talking_pair(&server, &dir);
+
+    // Серия из очереди и одиночное сообщение.
+    for text in ["one", "two"] {
+        alice
+            .queue_message("bob", text, None, now())
+            .expect("в очереди");
+    }
+    alice
+        .flush_outbox_peer("bob", now(), &mut OsRng)
+        .expect("доставка");
+    alice
+        .queue_message("bob", "three", None, now())
+        .expect("в очереди");
+    alice
+        .flush_outbox_peer("bob", now(), &mut OsRng)
+        .expect("доставка");
+    assert_eq!(alice.reach_peers(now()).expect("чтение"), ["bob"]);
+
+    // Телефон ещё не забрал ничего.
+    let reach = alice.await_reached("bob", 0, now()).expect("вопрос");
+    assert_eq!((reach.delivered, reach.waiting), (0, 3));
+
+    // Забрал первые два.
+    let device = bob.own_device_id().expect("устройство").expect("есть");
+    let queue: Vec<String> = server.state.borrow().queues[&device]
+        .iter()
+        .map(|envelope| envelope.envelope_id.clone())
+        .collect();
+    assert_eq!(queue.len(), 3);
+    server
+        .state
+        .borrow_mut()
+        .reached
+        .extend(queue.iter().take(2).cloned());
+    let reach = alice.await_reached("bob", 20, now()).expect("вопрос");
+    assert_eq!((reach.delivered, reach.waiting), (2, 1));
+    let texts = queued_texts(&alice);
+    for (text, status) in [
+        ("one", MessageStatus::Delivered),
+        ("two", MessageStatus::Delivered),
+        ("three", MessageStatus::Sent),
+    ] {
+        assert!(texts.contains(&(text.to_owned(), status)), "{texts:?}");
+    }
+
+    // 🔐 Вопрос — анонимный, цепочкой этого разговора, той же, что конверты.
+    let group = gasapp_net::client::Grouping::number("bob");
+    {
+        let state = server.state.borrow();
+        assert_eq!(state.status_asked.len(), 2);
+        for (anonymous, asked_by, _) in &state.status_asked {
+            assert!(*anonymous, "вопрос назвал отправителя");
+            assert_eq!(*asked_by, group);
+        }
+        assert!(
+            state
+                .sealed_groups
+                .iter()
+                .rev()
+                .take(2)
+                .all(|sent| *sent == group),
+            "очередь ушла мимо цепочки разговора: {:?}",
+            state.sealed_groups
+        );
+    }
+
+    // Дошёл и последний — спрашивать больше нечего и незачем.
+    server.state.borrow_mut().reached.extend(queue);
+    let reach = alice.await_reached("bob", 0, now()).expect("вопрос");
+    assert_eq!((reach.delivered, reach.waiting), (1, 0));
+    assert!(alice.reach_peers(now()).expect("чтение").is_empty());
+    alice.await_reached("bob", 20, now()).expect("вопрос");
+    assert_eq!(
+        server.state.borrow().status_asked.len(),
+        3,
+        "вопрос ни о чём ушёл в сеть"
+    );
+}
+
+/// 🔐 В одном вопросе — номера одного разговора: чужие связали бы их
+/// одним отправителем. Прежний сервер вопроса не знает — это ошибка, а
+/// не «не дошло».
+#[test]
+fn a_status_question_names_one_conversation_only() {
+    let server = FakeServer::new();
+    let dir = tempfile::tempdir().expect("временный каталог");
+    let (alice, bob) = talking_pair(&server, &dir);
+    let carol = Client::new(server.clone(), open_storage(&dir, "carol.db"));
+    carol
+        .register("carol", TEST_EMAIL, TEST_EMAIL_CODE, now(), &mut OsRng)
+        .expect("Кэрол");
+    confirm_pair(&alice, "alice", &carol, "carol");
+    alice
+        .send_message("carol", "hi", now(), &mut OsRng)
+        .expect("отправлено");
+    let carol_device = carol.own_device_id().expect("устройство").expect("есть");
+    carol.receive_messages(&carol_device, now()).expect("приём");
+    carol
+        .send_message("alice", "hi", now(), &mut OsRng)
+        .expect("отправлено");
+    let alice_device = alice.own_device_id().expect("устройство").expect("есть");
+    alice.receive_messages(&alice_device, now()).expect("приём");
+
+    alice
+        .send_message("bob", "to bob", now(), &mut OsRng)
+        .expect("отправлено");
+    alice
+        .send_message("carol", "to carol", now(), &mut OsRng)
+        .expect("отправлено");
+    let ids = |device: &str| -> Vec<String> {
+        server.state.borrow().queues[device]
+            .iter()
+            .map(|envelope| envelope.envelope_id.clone())
+            .collect()
+    };
+    let bob_device = bob.own_device_id().expect("устройство").expect("есть");
+    let (to_bob, to_carol) = (ids(&bob_device), ids(&carol_device));
+
+    alice.await_reached("bob", 0, now()).expect("вопрос");
+    alice.await_reached("carol", 0, now()).expect("вопрос");
+    {
+        let state = server.state.borrow();
+        let [.., (_, first, asked_bob), (_, second, asked_carol)] = state.status_asked.as_slice()
+        else {
+            panic!("вопросов должно быть два");
+        };
+        assert_ne!(first, second, "разные разговоры — одной цепочкой");
+        assert!(asked_bob.iter().all(|id| to_bob.contains(id)));
+        assert!(asked_carol.iter().all(|id| to_carol.contains(id)));
+        assert!(!asked_bob.is_empty() && !asked_carol.is_empty());
+    }
+
+    server.state.borrow_mut().status_unsupported = true;
+    assert!(matches!(
+        alice.await_reached("bob", 0, now()),
+        Err(GasAppError::SessionNotFound)
+    ));
+}
+
+/// 🔐 Заблокированный не узнаёт «дошло до телефона»: ключ доступа сменился.
+/// Остальные пишут по прежнему без сбоя, а новый получают с ответом.
+#[test]
+fn blocking_changes_the_access_key_without_breaking_friends() {
+    let server = FakeServer::new();
+    let dir = tempfile::tempdir().expect("временный каталог");
+    let (alice, bob) = talking_pair(&server, &dir);
+    let bob_device = bob.own_device_id().expect("устройство").expect("есть");
+    let hash = |server: &FakeServer| server.state.borrow().access_hashes[&bob_device].clone();
+    let original = hash(&server);
+
+    // Узел ещё не показал, что помнит прежние ключи, — менять рано.
+    bob.want_new_access_key().expect("запись");
+    bob.refresh_access_key(now(), &mut OsRng)
+        .expect("обслуживание");
+    assert_eq!(hash(&server), original);
+
+    bob.send_message("alice", "ping", now(), &mut OsRng)
+        .expect("отправлено");
+    bob.await_reached("alice", 0, now()).expect("вопрос");
+    bob.refresh_access_key(now(), &mut OsRng)
+        .expect("обслуживание");
+    let changed = hash(&server);
+    assert_ne!(changed, original, "ключ не сменился");
+    bob.refresh_access_key(now(), &mut OsRng)
+        .expect("обслуживание");
+    assert_eq!(hash(&server), changed, "смена — одна на блокировку");
+
+    // Алиса нового ключа не знает: пишет без сбоя, но отметки ей нет.
+    alice
+        .send_message("bob", "old key", now(), &mut OsRng)
+        .expect("прежний ключ принят");
+    let everything = |server: &FakeServer| {
+        let mut state = server.state.borrow_mut();
+        let ids: Vec<String> = state.queues[&bob_device]
+            .iter()
+            .map(|envelope| envelope.envelope_id.clone())
+            .collect();
+        state.reached.extend(ids);
+    };
+    everything(&server);
+    let reach = alice.await_reached("bob", 0, now()).expect("вопрос");
+    assert_eq!(reach.delivered, 0, "отметка ушла по прежнему ключу");
+
+    // Ответ Боба приносит новый ключ — и вторая галочка снова сразу.
+    bob.receive_messages(&bob_device, now()).expect("приём");
+    bob.send_message("alice", "pong", now(), &mut OsRng)
+        .expect("отправлено");
+    let alice_device = alice.own_device_id().expect("устройство").expect("есть");
+    alice.receive_messages(&alice_device, now()).expect("приём");
+    alice
+        .send_message("bob", "new key", now(), &mut OsRng)
+        .expect("отправлено");
+    everything(&server);
+    let reach = alice.await_reached("bob", 0, now()).expect("вопрос");
+    assert_eq!(reach.delivered, 1);
 }
 
 /// Полный пул не публикуется заново.

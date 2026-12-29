@@ -134,6 +134,7 @@ impl Storage {
              WHERE message_id IN (SELECT message_id FROM messages WHERE chat_id = ?)",
             "DELETE FROM message_replies
              WHERE message_id IN (SELECT message_id FROM messages WHERE chat_id = ?)",
+            "DELETE FROM sent_envelopes WHERE chat_id = ?",
             "DELETE FROM profile_photos WHERE chat_id = ?",
             "DELETE FROM chat_prefs WHERE chat_id = ?",
             "DELETE FROM messages WHERE chat_id = ?",

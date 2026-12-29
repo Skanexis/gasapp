@@ -51,6 +51,30 @@ pub(crate) const ROUTE_PROXY: u8 = 2;
 /// отдельно по нему.
 static ROUTE: AtomicU8 = AtomicU8::new(ROUTE_PROXY);
 
+/// Когда приложение последний раз свернули или вернули на экран.
+static SCREEN_CHANGED: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Приложение свернули или вернули (`crate::tor::tor_app_foreground`).
+pub(crate) fn screen_changed() {
+    *SCREEN_CHANGED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+}
+
+/// Захватил ли замер длиной `elapsed`, кончившийся сейчас, смену экрана.
+///
+/// 🔴 Свёрнутое приложение iOS усыпляет вместе с запросом в пути, а часы
+/// идут: в сводке за неделю 2026-12-29 «приём» длился до семи минут,
+/// «открытие цепочки Tor» — минуту, и по таким хвостам чинить было нечего.
+/// Замер, посреди которого приложение свернули или вернули, — это время
+/// сна, а не скорость, и в сводку не идёт.
+fn spans_a_screen_change(elapsed: Duration) -> bool {
+    SCREEN_CHANGED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .is_some_and(|at| at.elapsed() < elapsed)
+}
+
 /// Маршрут сменился: запущен Tor или мост прямого подключения.
 pub(crate) fn set_route(route: u8) {
     ROUTE.store(route, Ordering::Relaxed);
@@ -188,6 +212,10 @@ impl FfiSocketFailure {
 /// в пределах ±99999, чтобы и он не мог унести ничего, кроме номера.
 #[uniffi::export]
 pub fn perf_app_socket_failed(kind: FfiSocketFailure, code: i64, after_millis: u64) {
+    // Свёрнутому сокет рвёт iOS — это не отказ.
+    if spans_a_screen_change(Duration::from_millis(after_millis)) {
+        return;
+    }
     let code = code.clamp(-99_999, 99_999);
     record_value(
         &format!("app socket failed {} {code}", kind.word()),
@@ -197,7 +225,7 @@ pub fn perf_app_socket_failed(kind: FfiSocketFailure, code: i64, after_millis: u
 
 /// Записать длительность этапа.
 pub(crate) fn record(stage: &str, elapsed: Duration) {
-    if REPORTS_OFF.load(Ordering::Relaxed) {
+    if REPORTS_OFF.load(Ordering::Relaxed) || spans_a_screen_change(elapsed) {
         return;
     }
     record_value(
@@ -208,7 +236,7 @@ pub(crate) fn record(stage: &str, elapsed: Duration) {
 
 /// Записать число этапа: миллисекунды, мегабайты или штуки — единица
 /// названа в имени этапа.
-fn record_value(stage: &str, millis: u32) {
+pub(crate) fn record_value(stage: &str, millis: u32) {
     if REPORTS_OFF.load(Ordering::Relaxed) {
         return;
     }
@@ -721,9 +749,23 @@ mod tests {
         assert!(report_of(&only_app, "1.3.5", true).routes.is_empty());
     }
 
+    /// 🔴 Замер, посреди которого приложение свернули, — время сна, а не
+    /// скорость. Одной проверкой на отметку: она общая на процесс.
+    #[test]
+    fn a_sample_across_a_screen_change_is_dropped() {
+        screen_changed();
+        std::thread::sleep(Duration::from_millis(30));
+        record("test slept", Duration::from_secs(400));
+        assert!(!unsent_has("test slept"), "сон попал в замеры");
+        perf_app_socket_failed(FfiSocketFailure::Posix, 53, 400_000);
+        assert!(!unsent_has("app socket failed posix 53"));
+        record("test awake", Duration::from_millis(1));
+        assert!(unsent_has("test awake"));
+    }
+
     #[test]
     fn a_sample_waits_for_the_report_under_its_route() {
-        record("test record", Duration::from_millis(42));
+        record_value("test record", 42);
         let unsent = UNSENT.lock().unwrap_or_else(PoisonError::into_inner);
         let samples = unsent
             .iter()

@@ -41,6 +41,7 @@ pub mod messenger;
 pub mod network;
 pub mod notify;
 pub mod perf;
+pub mod spool;
 pub mod tor;
 
 /// Длина отпечатка identity-ключа в байтах.

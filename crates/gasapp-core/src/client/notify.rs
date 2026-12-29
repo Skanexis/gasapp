@@ -4,12 +4,14 @@
 //!
 //! В фоне приложение заперто PIN, и подписать запрос ему нечем. Поэтому
 //! устройство заводит отдельный случайный токен: платформа хранит его
-//! вне зашифрованной базы и по нему спрашивает сервер только одно —
-//! непуста ли очередь. Сервер получает SHA-256 токена; регистрация и
+//! вне зашифрованной базы и по нему спрашивает сервер об очереди
+//! устройства. Сервер получает SHA-256 токена; регистрация и
 //! отзыв идут за подписью устройства.
 //!
-//! 🔐 Токен не открывает ничего, кроме «да» или «нет»: забрать или
-//! прочитать очередь по нему нельзя.
+//! 🔐 По токену сервер отвечает «да» или «нет» и отдаёт сами конверты
+//! очереди (`gasapp_ffi::spool`, 2026-12-29) — шифротекст, который без
+//! ключей устройства не читается. Подтвердить приём, то есть удалить их с
+//! сервера, или отправить что-либо токен не даёт.
 
 use gasapp_net::api::{NotifyTokenRequest, PushTokenRequest};
 use gasapp_net::client::Transport;
@@ -226,6 +228,11 @@ pub enum PushProvider {
     Apns,
     /// Apple, отладочная сборка (песочница APNs).
     ApnsSandbox,
+    /// Apple, выпускная сборка, уведомления выключены: телефон будится
+    /// забрать сообщение, но ничего не показывает.
+    ApnsQuiet,
+    /// То же для отладочной сборки.
+    ApnsSandboxQuiet,
     /// Google Firebase Cloud Messaging.
     Fcm,
 }
@@ -237,6 +244,8 @@ impl PushProvider {
         match self {
             Self::Apns => "apns",
             Self::ApnsSandbox => "apns-sandbox",
+            Self::ApnsQuiet => "apns-quiet",
+            Self::ApnsSandboxQuiet => "apns-sandbox-quiet",
             Self::Fcm => "fcm",
         }
     }
@@ -247,7 +256,7 @@ impl PushProvider {
     #[must_use]
     pub fn accepts(self, token: &str) -> bool {
         match self {
-            Self::Apns | Self::ApnsSandbox => {
+            Self::Apns | Self::ApnsSandbox | Self::ApnsQuiet | Self::ApnsSandboxQuiet => {
                 (64..=200).contains(&token.len())
                     && token.len().is_multiple_of(2)
                     && token.bytes().all(|b| b.is_ascii_hexdigit())
@@ -277,6 +286,8 @@ mod tests {
         let apns = "a1".repeat(32);
         assert!(PushProvider::Apns.accepts(&apns));
         assert!(PushProvider::ApnsSandbox.accepts(&apns));
+        assert!(PushProvider::ApnsQuiet.accepts(&apns));
+        assert!(!PushProvider::ApnsSandboxQuiet.accepts("a1b2"));
         assert!(!PushProvider::Apns.accepts("a1b2"));
         assert!(!PushProvider::Apns.accepts(&"zz".repeat(32)));
 

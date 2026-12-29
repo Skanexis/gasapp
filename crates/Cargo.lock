@@ -1780,6 +1780,7 @@ dependencies = [
  "gasapp-tor",
  "gasapp-types",
  "rand_core 0.6.4",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.20",
  "uniffi",

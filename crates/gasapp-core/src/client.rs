@@ -69,6 +69,7 @@ mod notify;
 mod outbox;
 mod pq;
 mod profile;
+mod reached;
 mod requests;
 mod sealed;
 mod signup;
@@ -97,6 +98,7 @@ pub use network::{SecurityReport, BACKUP_MAX_AGE_MILLIS, PROXY_SETTING};
 pub use notify::{new_notify_token, PushProvider, NOTIFY_TOKEN_LEN};
 pub use outbox::OutboxReport;
 use rand_core::{CryptoRng, RngCore};
+pub use reached::Reach;
 pub use signup::PendingRegistration;
 pub use timers::ChatTimer;
 pub use web_app::{WebAppLaunch, WebAppUser, WEB_APP_DATA_TTL_SECS};
@@ -303,6 +305,10 @@ const fn prekeys_pool_size() -> u32 {
 /// Запомненный остаток одноразовых предключей на сервере.
 const PREKEY_COUNT_SETTING: &str = "prekeys.on_server";
 
+/// Набор предключей на устройстве новее, чем на сервере: публикация
+/// начата, а ответа ещё не было (`Client::maintain_prekeys_with`).
+const PREKEY_PENDING_SETTING: &str = "prekeys.publish_pending";
+
 /// Когда сервер его назвал, мс Unix.
 const PREKEY_COUNT_AT_SETTING: &str = "prekeys.on_server.at";
 
@@ -416,6 +422,8 @@ pub struct Client<T: Transport> {
     after_receive: Mutex<Vec<AfterReceive>>,
     /// Идёт проверка своего имени в журнале (`kt_check_self`).
     kt_self_checking: Mutex<()>,
+    /// Идёт публикация предключей ([`Client::maintain_prekeys_with`]).
+    prekeys_running: Mutex<()>,
     /// Подтверждения приёма, отложенные до показа сообщений
     /// ([`Client::receive_messages_deferred`]).
     deferred_acks: Mutex<Vec<String>>,
@@ -533,6 +541,7 @@ impl<T: Transport> Client<T> {
             kt_syncing: Mutex::new(()),
             after_receive: Mutex::new(Vec::new()),
             kt_self_checking: Mutex::new(()),
+            prekeys_running: Mutex::new(()),
             deferred_acks: Mutex::new(Vec::new()),
             post_send: Mutex::new(Vec::new()),
             pending_deliveries: Mutex::new(HashMap::new()),
@@ -1693,15 +1702,19 @@ impl<T: Transport> Client<T> {
                     rng,
                 )
             });
-        if let Err(error) = delivered {
-            let _ = self
-                .storage
-                .set_message_status(&message_id, MessageStatus::Failed, now);
-            return Err(error);
-        }
+        let numbers = match delivered {
+            Ok(numbers) => numbers,
+            Err(error) => {
+                let _ = self
+                    .storage
+                    .set_message_status(&message_id, MessageStatus::Failed, now);
+                return Err(error);
+            }
+        };
 
         self.storage
             .set_message_status(&message_id, MessageStatus::Sent, now)?;
+        self.note_envelopes(&chat_id, &message_id, &numbers, now);
 
         if defer_post_send {
             // Сообщение ушло — остальное следом (`run_post_send`).
@@ -2032,7 +2045,7 @@ impl<T: Transport> Client<T> {
         // Каждому устройству собеседника — своя сессия и доставка
         // (`client::devices`).
         let targets = self.peer_targets(&peer, &peer_identity, &peer_pq, &peer_kem, now)?;
-        self.send_to_devices(
+        let numbers = self.send_to_devices(
             &identity,
             &chat_id,
             &peer_identity,
@@ -2042,6 +2055,11 @@ impl<T: Transport> Client<T> {
             now,
             rng,
         )?;
+        // Галочки есть только у показанного в переписке: вложение.
+        if let Content::Attachments { id, .. } = content {
+            let id = MessageId::from_uuid(uuid::Uuid::from_bytes(*id));
+            self.note_envelopes(&chat_id, &id, &numbers, now);
+        }
 
         // Своё фото — после вложения, а не перед ним.
         if visible {
@@ -4534,9 +4552,8 @@ impl<T: Transport> Client<T> {
     /// # Errors
     ///
     /// * [`GasAppError::SessionNotFound`] — аккаунт не зарегистрирован.
-    /// * [`GasAppError::Network`] — публикация не удалась. Секреты при
-    ///   этом **не сохранены**: иначе клиент считал бы опубликованным
-    ///   то, чего сервер не видел, и пул чинился бы только с виду.
+    /// * [`GasAppError::Network`] — публикация не удалась; следующее
+    ///   обслуживание публикует снова ([`Client::maintain_prekeys_with`]).
     pub fn maintain_prekeys<R: RngCore + CryptoRng>(
         &self,
         now: Timestamp,
@@ -4635,10 +4652,36 @@ impl<T: Transport> Client<T> {
             .load_own_keys()?
             .and_then(|keys| keys.device_id)
             .ok_or(GasAppError::SessionNotFound)?;
+        // Публикация уступает замок ядра: вторая, начатая в это время,
+        // выпустила бы тот же недостаток ещё раз.
+        let Ok(_running) = self.prekeys_running.try_lock() else {
+            return Ok(PreKeyMaintenance {
+                rotated_signed: false,
+                added_one_time: 0,
+                remaining_one_time: on_server
+                    .and_then(|count| u32::try_from(count).ok())
+                    .unwrap_or(0),
+            });
+        };
+
+        // 🔐 Ключ доступа sealed sender — сразу, а не с первым
+        // отправленным сообщением. Прежде аккаунт, ещё никому
+        // не писавший, ключа не публиковал: запечатанными ему писали
+        // и так (proof-of-work первого контакта), но центр безопасности
+        // честно показывал «sealed sender: нет» — у каждого нового
+        // пользователя.
+        //
+        // ⚠️ До чтения секретов: публикация ключа уступает замок ядра, и
+        // приём в это время мог бы израсходовать одноразовый предключ —
+        // копия секретов в памяти вернула бы его назад.
+        self.refresh_access_key(now, rng)?;
 
         let (identity, mut secrets) = self.load_identity()?;
         let pq = self.own_pq_identity()?;
 
+        // Прошлая публикация не получила ответа: подписанный ключ мог
+        // смениться здесь, но не на сервере.
+        let pending = self.setting_int(PREKEY_PENDING_SETTING, 0)? != 0;
         let rotated = secrets.needs_rotation(now);
 
         if rotated {
@@ -4685,16 +4728,6 @@ impl<T: Transport> Client<T> {
 
         let added = u32::try_from(added_one_time.len()).unwrap_or(u32::MAX);
 
-        // 🔐 Ключ доступа sealed sender — сразу, а не с первым
-        // отправленным сообщением. Прежде аккаунт, ещё никому
-        // не писавший, ключа не публиковал: запечатанными ему писали
-        // и так (proof-of-work первого контакта), но центр безопасности
-        // честно показывал «sealed sender: нет» — у каждого нового
-        // пользователя.
-        if !self.sealed_sender_enabled()? {
-            self.ensure_access_key(&identity, now, rng)?;
-        }
-
         // 🔐 Смена ключа ML-KEM sealed sender по сроку. Сменённый ключ
         // не опубликован и уходит на сервер тем же запросом ниже.
         self.rotate_sealed_kem_if_due(now, rng)?;
@@ -4712,7 +4745,7 @@ impl<T: Transport> Client<T> {
         let pq_pending = self.pending_pq_publication(&identity)?;
 
         // Делать нечего — и сети это знать незачем.
-        if !rotated && added == 0 && !kem_unpublished && pq_pending.is_none() {
+        if !rotated && !pending && added == 0 && !kem_unpublished && pq_pending.is_none() {
             self.remember_prekey_count(on_server, now)?;
             return Ok(PreKeyMaintenance {
                 rotated_signed: false,
@@ -4721,10 +4754,77 @@ impl<T: Transport> Client<T> {
             });
         }
 
-        let (signed_pre_key, signed_kem_pre_key) =
-            prekeys::signed_published(&identity, &pq, &secrets)?;
+        let request = self.publish_keys_request(
+            &identity,
+            &pq,
+            &secrets,
+            (&added_one_time, &added_kem),
+            pq_pending.as_ref(),
+            rng,
+        )?;
 
-        let request = PublishKeysRequest {
+        // ⚠️ Секреты — до публикации, и отметка «не подтверждено» — с ними.
+        //
+        // 🔴 Прежде было наоборот: сначала сервер, потом база. Ответ
+        // терялся (обрыв сети, приложение выгрузили) — и сервер раздавал
+        // предключи, приватных половин которых нет ни у кого: первое
+        // сообщение по такому ключу не расшифровалось бы никогда. А
+        // замок ядра держался весь запрос — до двух секунд напрямую, и
+        // сообщение, написанное сразу после входа, ждало его.
+        //
+        // Считать пул пополненным раньше времени это не даёт: остаток
+        // спрашивается у сервера, а неподтверждённая публикация
+        // повторяется следующим обслуживанием. Не дошедшие до сервера
+        // одноразовые ключи остаются здесь лишними и ничему не мешают.
+        self.persist_secrets(&secrets, now)?;
+        self.set_setting_int(PREKEY_PENDING_SETTING, 1)?;
+        // В памяти через запрос не переносится ничего — на его время
+        // замок ядра уступается отправке и приёму (`client::yielding`).
+        drop(secrets);
+        {
+            let _window = yielding::maintenance_window();
+            self.api
+                .publish_keys(&device_id, &request, &DeviceSigner::new(&identity, now))?;
+        }
+        self.set_setting_int(PREKEY_PENDING_SETTING, 0)?;
+
+        // Ключ ML-KEM sealed sender ушёл на сервер этим запросом.
+        //
+        // ⚠️ Прежде отметка не ставилась: после смены ключа он
+        // переотправлялся при каждом обслуживании, а срок следующей
+        // смены (он считается от публикации) не наступал никогда.
+        self.storage.mark_own_sealed_kem_published(now)?;
+        if pq_pending.is_some() {
+            self.storage.mark_own_pq_identity_published(now)?;
+        }
+
+        let remaining = on_server.saturating_add(i64::from(added));
+        self.remember_prekey_count(remaining, now)?;
+
+        Ok(PreKeyMaintenance {
+            rotated_signed: rotated,
+            added_one_time: added,
+            remaining_one_time: u32::try_from(remaining).unwrap_or(u32::MAX),
+        })
+    }
+
+    /// Запрос публикации: действующий подписанный предключ, новые
+    /// одноразовые (`added`: классические и пост-квантовые) и ключ ML-KEM
+    /// sealed sender ([`Client::maintain_prekeys_with`]).
+    fn publish_keys_request<R: RngCore + CryptoRng>(
+        &self,
+        identity: &IdentityKeyPair,
+        pq: &PqIdentityKeyPair,
+        secrets: &PreKeySecrets,
+        added: (&[(PreKeyId, PublicKeyBytes)], &[SignedKemPreKey]),
+        pq_pending: Option<&(String, String)>,
+        rng: &mut R,
+    ) -> Result<PublishKeysRequest> {
+        let (added_one_time, added_kem) = added;
+        let (signed_pre_key, signed_kem_pre_key) =
+            prekeys::signed_published(identity, pq, secrets)?;
+
+        let mut request = PublishKeysRequest {
             signed_key_id: i32::try_from(signed_pre_key.id.as_u32()).unwrap_or(i32::MAX),
             signed_public: hex(signed_pre_key.public.as_bytes()),
             signed_signature: hex(&signed_pre_key.signature),
@@ -4757,44 +4857,15 @@ impl<T: Transport> Client<T> {
                 .collect(),
             sealed_kem_public: None,
             sealed_kem_signature: None,
-            pq_identity_key: pq_pending.as_ref().map(|(public, _)| public.clone()),
-            identity_binding: pq_pending.as_ref().map(|(_, binding)| binding.clone()),
+            pq_identity_key: pq_pending.map(|(public, _)| public.clone()),
+            identity_binding: pq_pending.map(|(_, binding)| binding.clone()),
         };
 
-        let mut request = request;
-        let (kem_public, kem_signature) = self.sealed_kem_publication(&identity, rng)?;
+        let (kem_public, kem_signature) = self.sealed_kem_publication(identity, rng)?;
         request.sealed_kem_public = Some(kem_public);
         request.sealed_kem_signature = Some(kem_signature);
 
-        // ⚠️ Публикация до сохранения.
-        //
-        // Порядок обязателен: сохранив секреты первыми и не дойдя
-        // до сервера, клиент считал бы пул пополненным, а сервер
-        // продолжал бы выдавать пустые bundle. Пул чинился бы
-        // только с виду — то есть не чинился бы вовсе.
-        self.api
-            .publish_keys(&device_id, &request, &DeviceSigner::new(&identity, now))?;
-
-        // Ключ ML-KEM sealed sender ушёл на сервер этим запросом.
-        //
-        // ⚠️ Прежде отметка не ставилась: после смены ключа он
-        // переотправлялся при каждом обслуживании, а срок следующей
-        // смены (он считается от публикации) не наступал никогда.
-        self.storage.mark_own_sealed_kem_published(now)?;
-        if pq_pending.is_some() {
-            self.storage.mark_own_pq_identity_published(now)?;
-        }
-
-        self.persist_secrets(&secrets, now)?;
-
-        let remaining = on_server.saturating_add(i64::from(added));
-        self.remember_prekey_count(remaining, now)?;
-
-        Ok(PreKeyMaintenance {
-            rotated_signed: rotated,
-            added_one_time: added,
-            remaining_one_time: u32::try_from(remaining).unwrap_or(u32::MAX),
-        })
+        Ok(request)
     }
 
     /// 🔐 Собирает выгрузку данных пользователя (MASVS PRIVACY-3.1).

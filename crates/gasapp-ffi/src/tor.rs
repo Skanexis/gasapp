@@ -104,6 +104,7 @@ static FOREGROUND: AtomicBool = AtomicBool::new(true);
 #[uniffi::export]
 pub fn tor_app_foreground(foreground: bool) {
     FOREGROUND.store(foreground, Ordering::SeqCst);
+    crate::perf::screen_changed();
     if let Ok(running) = TOR.try_lock() {
         if let Some(tor) = running.as_ref() {
             tor.set_foreground(foreground);

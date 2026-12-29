@@ -108,9 +108,11 @@ pub(crate) fn opened<T: Transport>(client: &Client<T>) {
             .flatten()
             .unwrap_or_else(|| "unknown".to_owned());
         let alive = client.setting_int(LIVED_SETTING, 0).unwrap_or(0).max(0);
-        crate::perf::record(
+        // Не `record`: это срок прошлого прогона, а не замер этого, и
+        // смена экрана здесь ни при чём.
+        crate::perf::record_value(
             &format!("app died at {place}"),
-            Duration::from_millis(u64::try_from(alive).unwrap_or(0)),
+            u32::try_from(alive).unwrap_or(u32::MAX),
         );
     }
     let _ = client.set_setting_int(OPEN_SETTING, 1);

@@ -3,8 +3,9 @@
 //! Токен уведомлений на границе с платформой (ADR-040).
 //!
 //! Платформа хранит токен вне зашифрованной базы и в фоне, без PIN,
-//! спрашивает по нему сервер, непуста ли очередь. Здесь — только
-//! создание токена и его регистрация за подписью устройства.
+//! спрашивает по нему сервер, непуста ли очередь, или забирает её
+//! нерасшифрованной (`crate::spool`). Здесь — только создание токена и его
+//! регистрация за подписью устройства.
 
 use gasapp_core::client::PushProvider;
 use gasapp_types::Timestamp;
@@ -94,6 +95,10 @@ pub enum FfiPushProvider {
     Apns,
     /// Apple, отладочная сборка (песочница APNs).
     ApnsSandbox,
+    /// Apple, выпускная сборка, уведомления выключены: пуш без показа.
+    ApnsQuiet,
+    /// То же для отладочной сборки.
+    ApnsSandboxQuiet,
     /// Google Firebase Cloud Messaging.
     Fcm,
 }
@@ -103,6 +108,8 @@ impl From<FfiPushProvider> for PushProvider {
         match provider {
             FfiPushProvider::Apns => Self::Apns,
             FfiPushProvider::ApnsSandbox => Self::ApnsSandbox,
+            FfiPushProvider::ApnsQuiet => Self::ApnsQuiet,
+            FfiPushProvider::ApnsSandboxQuiet => Self::ApnsSandboxQuiet,
             FfiPushProvider::Fcm => Self::Fcm,
         }
     }

@@ -118,27 +118,71 @@ impl Storage {
         Ok(())
     }
 
+    /// Меняет собственный ключ доступа: собеседник заблокирован и больше
+    /// не должен видеть «дошло до телефона» (сервер, миграция 0037).
+    ///
+    /// Новый ключ ещё не опубликован, и о нём не знает никто: каждому
+    /// собеседнику он уйдёт перед следующим конвертом, как при первой
+    /// отправке. До того их конверты принимаются по прежнему ключу.
+    /// Ключа ещё не было — не заводится: менять нечего.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Storage`] — запись не удалась.
+    pub fn rotate_own_access_key(&self, key: &[u8; ACCESS_KEY_LEN]) -> Result<bool> {
+        let connection = self.connection.lock().map_err(|_| GasAppError::Storage)?;
+        let transaction = crate::scope::Scope::begin(&connection).map_err(storage_error)?;
+        let changed = transaction
+            .execute(
+                "UPDATE own_access_key SET access_key = ?, published_at = NULL WHERE id = 1",
+                params![key.as_slice()],
+            )
+            .map_err(storage_error)?;
+        if changed > 0 {
+            transaction
+                .execute("DELETE FROM access_key_shares", [])
+                .map_err(storage_error)?;
+        }
+        transaction.commit().map_err(storage_error)?;
+
+        Ok(changed > 0)
+    }
+
     /// Отмечает, что хеш ключа доступа опубликован на сервере.
     ///
     /// # Errors
     ///
     /// [`GasAppError::Uninitialized`] — ключ ещё не заведён;
     /// [`GasAppError::Storage`] — запись не удалась.
-    pub fn mark_own_access_key_published(&self, now: Timestamp) -> Result<()> {
+    ///
+    /// `key` — тот, что опубликован: сменившийся за время запроса ключ
+    /// остаётся неопубликованным.
+    pub fn mark_own_access_key_published(
+        &self,
+        key: &[u8; ACCESS_KEY_LEN],
+        now: Timestamp,
+    ) -> Result<()> {
         let connection = self.connection.lock().map_err(|_| GasAppError::Storage)?;
 
-        let changed = connection
+        connection
             .execute(
-                "UPDATE own_access_key SET published_at = ? WHERE id = 1",
-                params![now.as_millis()],
+                "UPDATE own_access_key SET published_at = ? WHERE id = 1 AND access_key = ?",
+                params![now.as_millis(), key.as_slice()],
+            )
+            .map_err(storage_error)?;
+        let exists: bool = connection
+            .query_row(
+                "SELECT count(*) > 0 FROM own_access_key WHERE id = 1",
+                [],
+                |row| row.get(0),
             )
             .map_err(storage_error)?;
 
-        if changed == 0 {
-            return Err(GasAppError::Uninitialized);
+        if exists {
+            Ok(())
+        } else {
+            Err(GasAppError::Uninitialized)
         }
-
-        Ok(())
     }
 
     /// Seed собственного ключа ML-KEM sealed sender и момент публикации.
@@ -604,6 +648,39 @@ mod tests {
         (storage, directory)
     }
 
+    /// 🔐 Сменённый ключ — неопубликованный и никому не розданный.
+    #[test]
+    fn a_rotated_access_key_starts_unpublished_and_unshared() {
+        let (storage, _dir) = open_temp();
+        assert!(
+            !storage.rotate_own_access_key(&[9u8; 32]).expect("смена"),
+            "ключа не было — и не завелось"
+        );
+        assert!(storage.own_access_key().expect("чтение").is_none());
+
+        let friend = AccountId::generate();
+        storage.init_own_access_key(&[1u8; 32]).expect("запись");
+        storage
+            .mark_own_access_key_published(&[1u8; 32], now())
+            .expect("отметка");
+        storage
+            .mark_access_key_shared(&friend, now())
+            .expect("отметка");
+
+        assert!(storage.rotate_own_access_key(&[2u8; 32]).expect("смена"));
+        let own = storage.own_access_key().expect("чтение").expect("ключ");
+        assert_eq!(own.key, [2u8; 32]);
+        assert!(own.published_at.is_none());
+        assert!(!storage.access_key_shared_with(&friend).expect("чтение"));
+
+        // Ответ на публикацию прежнего ключа новому отметки не ставит.
+        storage
+            .mark_own_access_key_published(&[1u8; 32], now())
+            .expect("отметка");
+        let own = storage.own_access_key().expect("чтение").expect("ключ");
+        assert!(own.published_at.is_none());
+    }
+
     /// Ключ доступа заводится один раз и не перезаписывается.
     ///
     /// Его хеш уже мог уйти на сервер, а сам ключ — собеседникам:
@@ -635,7 +712,7 @@ mod tests {
         storage.init_own_access_key(&[1u8; 32]).expect("запись");
 
         storage
-            .mark_own_access_key_published(now())
+            .mark_own_access_key_published(&[1u8; 32], now())
             .expect("отметка");
 
         assert_eq!(
@@ -654,7 +731,7 @@ mod tests {
         let (storage, _dir) = open_temp();
 
         assert!(matches!(
-            storage.mark_own_access_key_published(now()),
+            storage.mark_own_access_key_published(&[1u8; 32], now()),
             Err(GasAppError::Uninitialized)
         ));
     }

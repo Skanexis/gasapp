@@ -242,6 +242,10 @@ impl<T: Transport> Client<T> {
     ///
     /// `quiet` — служебное содержимое ([`Content::is_quiet`]): получателя
     /// будит сокет, но не пуш.
+    ///
+    /// Возвращает номера принятых конвертов, о которых можно спросить
+    /// «дошло ли до телефона» (`client::reached`): ушедших с ключом
+    /// доступа. О первом контакте по работе сервер не отвечает.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn send_to_devices<R: RngCore + CryptoRng>(
         &self,
@@ -253,7 +257,7 @@ impl<T: Transport> Client<T> {
         quiet: bool,
         now: Timestamp,
         rng: &mut R,
-    ) -> Result<()> {
+    ) -> Result<Vec<String>> {
         let (sealed, mut first_error) = self.seal_to_devices(
             identity, chat_id, account, targets, plaintext, quiet, now, rng,
         )?;
@@ -270,9 +274,16 @@ impl<T: Transport> Client<T> {
         };
 
         let mut delivered = 0usize;
-        for outcome in outcomes {
+        let mut numbers = Vec::new();
+        for (request, outcome) in ready.iter().zip(outcomes) {
+            let number = outcome.as_ref().ok().cloned();
             match self.delivered(account, outcome, now) {
-                Ok(()) => delivered = delivered.saturating_add(1),
+                Ok(()) => {
+                    delivered = delivered.saturating_add(1);
+                    if request.access_key.is_some() {
+                        numbers.extend(number);
+                    }
+                }
                 Err(error) => {
                     first_error.get_or_insert(error);
                 }
@@ -280,7 +291,7 @@ impl<T: Transport> Client<T> {
         }
 
         if delivered > 0 {
-            Ok(())
+            Ok(numbers)
         } else {
             Err(first_error.unwrap_or(GasAppError::SessionNotFound))
         }
@@ -366,8 +377,9 @@ impl<T: Transport> Client<T> {
     /// одному: порядок требовал дождаться каждого. Теперь — одним.
     ///
     /// Итог — по каждому содержимому на его месте: доставлено ли хотя бы
-    /// одному устройству (как у одиночной отправки), иначе первая ошибка;
-    /// `None` — не отправлялось (серия устройства остановилась раньше).
+    /// одному устройству (как у одиночной отправки) и под какими номерами
+    /// ([`Client::send_to_devices`]), иначе первая ошибка; `None` — не
+    /// отправлялось (серия устройства остановилась раньше).
     ///
     /// # Errors
     ///
@@ -382,11 +394,12 @@ impl<T: Transport> Client<T> {
         plaintexts: &[Plaintext],
         now: Timestamp,
         rng: &mut R,
-    ) -> Result<Vec<Option<Result<()>>>> {
+    ) -> Result<Vec<Option<Result<Vec<String>>>>> {
         // Серия каждого устройства: номер содержимого и конверт.
         let mut series: Vec<Vec<(usize, SealedSendRequest)>> =
             targets.iter().map(|_| Vec::new()).collect();
-        let mut results: Vec<Option<Result<()>>> = plaintexts.iter().map(|_| None).collect();
+        let mut results: Vec<Option<Result<Vec<String>>>> =
+            plaintexts.iter().map(|_| None).collect();
         for (position, plaintext) in plaintexts.iter().enumerate() {
             let (sealed, error) = self.seal_to_devices(
                 identity, chat_id, account, targets, plaintext, false, now, rng,
@@ -418,12 +431,21 @@ impl<T: Transport> Client<T> {
         };
 
         for (device, outcome) in series.iter().zip(outcomes) {
-            for (sent, (position, _)) in device.iter().enumerate() {
+            for (sent, (position, request)) in device.iter().enumerate() {
                 let Some(slot) = results.get_mut(*position) else {
                     continue;
                 };
                 if sent < outcome.accepted {
-                    *slot = Some(Ok(()));
+                    if !matches!(slot, Some(Ok(_))) {
+                        *slot = Some(Ok(Vec::new()));
+                    }
+                    if let (Some(Ok(numbers)), Some(number), true) = (
+                        slot.as_mut(),
+                        outcome.ids.get(sent),
+                        request.access_key.is_some(),
+                    ) {
+                        numbers.push(number.clone());
+                    }
                 } else if sent == outcome.accepted {
                     // Отказ этому конверту: отвергнутый ключ доступа
                     // забывается (`delivered`). Доставленное другому
@@ -433,8 +455,8 @@ impl<T: Transport> Client<T> {
                         .as_ref()
                         .map_or(GasAppError::Network, copy_error);
                     let refused = self.delivered(account, Err(error), now);
-                    if !matches!(slot, Some(Ok(()))) {
-                        *slot = Some(refused);
+                    if !matches!(slot, Some(Ok(_))) {
+                        *slot = Some(refused.map(|()| Vec::new()));
                     }
                 }
             }
@@ -501,6 +523,7 @@ impl<T: Transport> Client<T> {
         self.send_to_devices(
             identity, &self_chat, &own, &targets, &plaintext, true, now, rng,
         )
+        .map(|_| ())
     }
 
     /// Копии серии отправленного одному собеседнику — своим устройствам

@@ -608,6 +608,45 @@ pub struct NotifyTokenRequest {
     pub token_hash: String,
 }
 
+/// Выборка конвертов по токену уведомлений — без подписи устройства
+/// (`/v1/notify/fetch`): запертое приложение забирает пришедшее, не
+/// расшифровывая.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NotifyFetchRequest {
+    /// Устройство.
+    pub device_id: String,
+    /// Токен уведомлений, hex.
+    pub token: String,
+    /// Уже забранные и ещё не подтверждённые — не присылать снова.
+    pub except: Vec<String>,
+}
+
+/// Ответ выборки. Подтвердить приём токеном нельзя: конверты остаются на
+/// сервере до подписанного подтверждения после входа.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NotifyFetchResponse {
+    /// Конверты по порядку очереди.
+    pub envelopes: Vec<EnvelopeResponse>,
+    /// В очереди есть ещё.
+    #[serde(default)]
+    pub more: bool,
+}
+
+/// Вопрос отправителя «дошло ли до телефона» — по номерам своих конвертов
+/// одного разговора (`/v1/sealed/status`), анонимно.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SealedStatusRequest {
+    /// Номера конвертов, до [`crate::client::MAX_STATUS_IDS`].
+    pub ids: Vec<String>,
+}
+
+/// Какие из названных уже забраны телефоном получателя.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SealedStatusResponse {
+    /// Номера забранных.
+    pub reached: Vec<String>,
+}
+
 /// Токен пуш-уведомлений платформы (APNs или FCM).
 ///
 /// 🔐 Пуш — пустой: сервер просит Apple или Google показать «Новое

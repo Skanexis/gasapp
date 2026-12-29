@@ -92,6 +92,10 @@ const CERTIFICATE_REFRESH_MARGIN_MILLIS: i64 = 60 * 60 * 1000;
 /// ([`Client::refresh_certificate_early`]), а не посреди отправки.
 const CERTIFICATE_EARLY_MILLIS: i64 = 6 * 60 * 60 * 1000;
 
+/// Собеседник заблокирован, а ключ доступа ещё прежний
+/// ([`Client::want_new_access_key`]).
+const ROTATE_ACCESS_SETTING: &str = "access_key.rotate";
+
 impl<T: Transport> Client<T> {
     /// Обновить сертификат отправителя заранее — если ему осталось меньше
     /// шести часов. Прежде он обновлялся только при отправке, за час до
@@ -256,9 +260,68 @@ impl<T: Transport> Client<T> {
         // Отметка ставится после ответа сервера: ключ, отмеченный
         // опубликованным, но не дошедший до сервера, раздавался бы
         // собеседникам, и их запечатанные сообщения отвергались бы.
-        self.storage.mark_own_access_key_published(now)?;
+        // Пока шёл запрос, ключ мог смениться (`refresh_access_key`) — тогда
+        // опубликован прежний, и отметка новому не ставится.
+        self.storage.mark_own_access_key_published(&own.key, now)?;
 
         Ok(own.key)
+    }
+
+    /// Собеседник заблокирован: собственный ключ доступа пора сменить.
+    /// Без сети; меняет и публикует [`Client::refresh_access_key`].
+    ///
+    /// 🔐 Заблокированный знает прежний ключ. По нему сервер сообщил бы ему
+    /// «дошло до телефона» (`client::reached`) — то есть что телефон в сети.
+    /// Со сменённым ключом его конверты принимаются как прежде (о
+    /// блокировке он не узнаёт), но отметки по ним нет. Остальным новый
+    /// ключ уходит перед следующим конвертом, а до того они пишут по
+    /// прежнему без сбоя.
+    ///
+    /// С подключёнными устройствами не меняется: ключ у них общий, и смена
+    /// на одном сломала бы доставку на другие.
+    ///
+    /// # Errors
+    ///
+    /// [`GasAppError::Storage`] — запись не удалась.
+    pub fn want_new_access_key(&self) -> Result<()> {
+        self.set_setting_bool(ROTATE_ACCESS_SETTING, true)
+    }
+
+    /// Публикует ключ доступа, если он не опубликован, и меняет его, если
+    /// пора ([`Client::want_new_access_key`]). Нечего делать — без сети.
+    ///
+    /// ⚠️ Смена — только когда узел уже отвечал на вопрос «дошло ли»: такой
+    /// узел помнит прежние ключи. Прежняя версия узла отвергла бы всех, кто
+    /// нового ещё не получил, — а «дошло» она и не сообщает, и менять ключ
+    /// рано.
+    ///
+    /// Ключ записан до запроса, а отметка — после ответа и только тому же
+    /// ключу: замок ядра на круг уступается (`client::yielding`).
+    ///
+    /// # Errors
+    ///
+    /// * [`GasAppError::SessionNotFound`] — аккаунт не зарегистрирован;
+    /// * [`GasAppError::Network`] — сервер недоступен.
+    pub fn refresh_access_key<R: RngCore + CryptoRng>(
+        &self,
+        now: Timestamp,
+        rng: &mut R,
+    ) -> Result<()> {
+        if self.setting_bool(ROTATE_ACCESS_SETTING, false)?
+            && self.setting_bool(super::reached::SERVER_KNOWS_REACH, false)?
+            && !self.setting_bool(super::devices::MULTI_DEVICE_SETTING, false)?
+        {
+            let mut fresh = [0u8; ACCESS_KEY_LEN];
+            rng.fill_bytes(&mut fresh);
+            self.storage.rotate_own_access_key(&fresh)?;
+            self.set_setting_bool(ROTATE_ACCESS_SETTING, false)?;
+        }
+        if !self.sealed_sender_enabled()? {
+            let (identity, _) = self.load_identity()?;
+            let _window = super::yielding::maintenance_window();
+            self.ensure_access_key(&identity, now, rng)?;
+        }
+        Ok(())
     }
 
     /// Возвращает действующий сертификат и ключ сервера, обновляя при нужде.

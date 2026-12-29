@@ -210,6 +210,14 @@ impl Transport for ForeignTransport {
 }
 
 impl ForeignTransport {
+    /// Транспорт платформы под замком `lock`.
+    pub(crate) fn new(
+        inner: std::sync::Arc<dyn HttpTransport>,
+        lock: std::sync::Arc<CoreLock>,
+    ) -> Self {
+        Self { inner, lock }
+    }
+
     fn execute_now(&self, request: &HttpRequest) -> gasapp_types::Result<HttpResponse> {
         let started = std::time::Instant::now();
         let result = self.execute_platform(request);
@@ -587,6 +595,15 @@ pub struct FfiReceived {
     pub envelopes: u32,
 }
 
+/// Итог вопроса «дошло ли до телефона» ([`Messenger::await_reached`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct FfiReach {
+    /// Сколько сообщений стало «доставлено»: экрану есть что перечитать.
+    pub delivered: u32,
+    /// Сколько конвертов переписки ещё ждёт; `0` — спрашивать нечего.
+    pub waiting: u32,
+}
+
 /// Итог приёма конвертов из сокета ([`Messenger::receive_pushed`]).
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct FfiPushed {
@@ -858,10 +875,7 @@ impl Messenger {
         let core = std::sync::Arc::new(CoreLock::default());
         let messenger = Self {
             client: Client::new(
-                ForeignTransport {
-                    inner: transport,
-                    lock: std::sync::Arc::clone(&core),
-                },
+                ForeignTransport::new(transport, std::sync::Arc::clone(&core)),
                 storage,
             ),
             core,
@@ -1558,8 +1572,16 @@ impl Messenger {
         {
             let client = self.writer()?;
             guard(|| client.block_chat(&chat, username.as_deref(), now))?;
+            // 🔐 «Дошло до телефона» — не заблокированному: свой ключ
+            // доступа меняется (`Client::refresh_access_key`).
+            let _ = guard(|| client.want_new_access_key());
         }
         self.sync_block(&chat, true, now);
+        if let Ok(client) = self.client_background() {
+            let _yield = gasapp_core::client::YieldAllowed::start();
+            // Не вышло сейчас — выйдет при следующем обслуживании.
+            let _ = guard(|| client.refresh_access_key(now, &mut rand_core::OsRng));
+        }
         Ok(())
     }
 
@@ -2215,14 +2237,14 @@ impl Messenger {
         };
         let client = self.client_background()?;
 
-        // Публикация предключей — без уступки замка: её секреты пишутся
-        // только после ответа сервера и до него живут в памяти.
+        // Все запросы здесь — в окне обслуживания (предключи, сертификат,
+        // журнал ключей): на их круг замок ядра отпускается, и сообщение,
+        // написанное в эти секунды, уходит сразу, а не ждёт их. 🔴 Публикация
+        // предключей прежде держала замок весь запрос: в замерах 2026-12-29 —
+        // до 1,9 с сразу после входа, и столько же ждала отправка.
+        let _allowed = gasapp_core::client::YieldAllowed::start();
         let report =
             guard(|| client.maintain_prekeys_with(now, Some(on_server), &mut rand_core::OsRng))?;
-        // Дальше — запросы в окне обслуживания (сертификат, журнал ключей):
-        // на их круг через Tor замок ядра отпускается, и сообщение,
-        // написанное в эти секунды, уходит сразу, а не ждёт их.
-        let _allowed = gasapp_core::client::YieldAllowed::start();
         // Сертификат отправителя — заранее, а не посреди отправки. Сбой не
         // страшен: отправка обновит сама.
         let _ = guard(|| client.refresh_certificate_early(now));
@@ -2491,6 +2513,64 @@ impl Messenger {
                 Timestamp::from_millis(now_millis),
                 &mut rand_core::OsRng,
             )
+        })
+    }
+
+    /// Собеседники, чьи телефоны ещё не подтвердили наши сообщения (одна
+    /// галочка), — где сообщение свежее, тот первым. Без сети: платформа
+    /// зовёт после отправки и при возврате на экран, а по каждому —
+    /// [`Messenger::await_reached`].
+    ///
+    /// # Errors
+    ///
+    /// [`FfiError::Core`] — чтение не удалось.
+    pub fn reach_peers(&self, now_millis: i64) -> Result<Vec<String>, FfiError> {
+        let client = self.reader()?;
+        guard(|| client.reach_peers(Timestamp::from_millis(now_millis)))
+    }
+
+    /// Дошли ли сообщения до телефона собеседника: он мог забрать их по
+    /// пушу, не открывая приложения, — тогда вторая галочка ставится
+    /// сейчас, а не когда он войдёт. Узел держит вопрос до `wait_secs`
+    /// секунд, пока не дошло ни одно. Сеть, без замка ядра.
+    ///
+    /// # Errors
+    ///
+    /// [`FfiError::Core`] — сервер недоступен либо такого вопроса ещё не
+    /// знает: спросить позже.
+    pub fn await_reached(
+        &self,
+        peer_username: String,
+        wait_secs: u32,
+        now_millis: i64,
+    ) -> Result<FfiReach, FfiError> {
+        let wait = wait_secs.min(MAX_RECEIVE_WAIT_SECS);
+        let reach = guard(|| {
+            self.client
+                .await_reached(&peer_username, wait, Timestamp::from_millis(now_millis))
+        })?;
+        // ⚡ То, что чувствует человек: сколько прошло от сервера до телефона
+        // собеседника. Только свежие — телефон, лежавший выключенным,
+        // скорости не говорит.
+        let clock = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())
+            .unwrap_or(now_millis);
+        for sent in &reach.sent_at {
+            let took = clock.saturating_sub(sent.as_millis());
+            if let Ok(took) = u64::try_from(took) {
+                if took < 10 * 60 * 1000 {
+                    crate::perf::record(
+                        "send sent → on their phone",
+                        std::time::Duration::from_millis(took),
+                    );
+                }
+            }
+        }
+        Ok(FfiReach {
+            delivered: u32::try_from(reach.delivered).unwrap_or(u32::MAX),
+            waiting: u32::try_from(reach.waiting).unwrap_or(u32::MAX),
         })
     }
 

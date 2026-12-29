@@ -53,6 +53,8 @@ gasapp-storage.workspace = true
 gasapp-tor.workspace = true
 # Пины TLS (base64 SHA-256 SPKI, как в конфиге сборки) — для TLS моста Tor.
 base64 = "0.22"
+# Конверты в копилке запертого приложения (`spool`) — тем же JSON, что от узла.
+serde_json = "1"
 uuid.workspace = true
 rand_core = { version = "=0.6.4", features = ["getrandom"] }
 thiserror.workspace = true

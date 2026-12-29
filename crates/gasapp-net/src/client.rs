@@ -1267,6 +1267,67 @@ impl<T: Transport> ApiClient<T> {
         Ok(())
     }
 
+    /// Забирает конверты очереди по токену уведомлений — без подписи
+    /// устройства и без базы: приложение заперто PIN, и подписывать нечем.
+    ///
+    /// ⚡ Общей цепочкой подписанных запросов, а не отдельной анонимной:
+    /// её и строит заранее пуш, а токен и так называет устройство — скрывать
+    /// здесь нечего.
+    ///
+    /// # Errors
+    ///
+    /// * [`GasAppError::Malformed`] — устройство не UUID;
+    /// * [`GasAppError::InvalidSignature`] — токен серверу не известен;
+    /// * [`GasAppError::Network`] — сбой соединения.
+    pub fn notify_fetch(
+        &self,
+        request: &crate::api::NotifyFetchRequest,
+    ) -> Result<crate::api::NotifyFetchResponse> {
+        canonical_uuid(&request.device_id)?;
+        let response = self.execute(
+            Method::Post,
+            "/v1/notify/fetch".to_owned(),
+            Some(to_json(request)?),
+            Vec::new(),
+            false,
+        )?;
+
+        parse(&response)
+    }
+
+    /// Какие из своих конвертов уже у телефона получателя. Узел держит
+    /// вопрос до `wait_secs` секунд, пока не дошёл ни один.
+    ///
+    /// 🔐 Анонимно и одним разговором за раз: вопрос идёт той же цепочкой,
+    /// что и сами конверты ([`Grouping`]), и сервер не узнаёт ничего, чего
+    /// не знал по отправке. Номера разных разговоров в одном вопросе
+    /// связали бы их одним отправителем — вызывающий их не смешивает.
+    ///
+    /// # Errors
+    ///
+    /// * [`GasAppError::SessionNotFound`] — узел такого вопроса не знает
+    ///   (прежняя версия);
+    /// * [`GasAppError::Network`] — сбой соединения.
+    pub fn sealed_status(&self, ids: &[String], wait_secs: u32) -> Result<Vec<String>> {
+        let ids = ids.get(..ids.len().min(MAX_STATUS_IDS)).unwrap_or_default();
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let response = self.send(
+            Method::Post,
+            if wait_secs == 0 {
+                STATUS_PATH.to_owned()
+            } else {
+                format!("{STATUS_PATH}?wait={wait_secs}")
+            },
+            Some(to_json(&crate::api::SealedStatusRequest {
+                ids: ids.to_vec(),
+            })?),
+        )?;
+
+        parse::<crate::api::SealedStatusResponse>(&response).map(|answer| answer.reached)
+    }
+
     /// Называет серверу токен пуш-уведомлений устройства (APNs или FCM).
     ///
     /// # Errors
@@ -1638,6 +1699,7 @@ impl<T: Transport> ApiClient<T> {
             .iter()
             .map(|_| SeriesOutcome {
                 accepted: 0,
+                ids: Vec::new(),
                 error: None,
             })
             .collect();
@@ -1749,6 +1811,8 @@ impl<T: Transport> ApiClient<T> {
                 {
                     Ok(batch) => {
                         outcome.accepted = batch.ids.len().min(total);
+                        outcome.ids = batch.ids;
+                        outcome.ids.truncate(total);
                         if outcome.accepted < total {
                             outcome.error =
                                 Some(batch.refused.map_or(GasAppError::Malformed, status_error));
@@ -1765,8 +1829,9 @@ impl<T: Transport> ApiClient<T> {
                     parse::<String>(&response)
                 });
                 match sent {
-                    Ok(_) => {
+                    Ok(id) => {
                         outcome.accepted = outcome.accepted.saturating_add(1);
+                        outcome.ids.push(id);
                         let following = position.saturating_add(1);
                         *cursor = (following < total).then_some(following);
                     }
@@ -2591,6 +2656,12 @@ const SEALED_PATH: &str = "/v1/sealed/messages";
 /// Путь серии конвертов одному устройству.
 const SERIES_PATH: &str = "/v1/sealed/messages/batch";
 
+/// Путь вопроса «дошло ли до телефона».
+const STATUS_PATH: &str = "/v1/sealed/status";
+
+/// Сколько номеров принимает один вопрос «дошло ли» (предел сервера).
+pub const MAX_STATUS_IDS: usize = 64;
+
 /// Сколько конвертов уходит одной серией (предел сервера — 32).
 pub const MAX_SERIES: usize = 16;
 
@@ -2603,6 +2674,8 @@ pub const SERIES_RETRY_AFTER: std::time::Duration = std::time::Duration::from_mi
 pub struct SeriesOutcome {
     /// Сколько первых конвертов серии принято.
     pub accepted: usize,
+    /// Номера принятых на сервере, по порядку.
+    pub ids: Vec<String>,
     /// Отказ первому непринятому; `None` — приняты все.
     pub error: Option<GasAppError>,
 }

@@ -34,6 +34,7 @@ pub mod kt;
 pub mod outbox;
 pub mod pq;
 pub mod profile;
+pub mod reached;
 pub mod reactions;
 pub mod requests;
 mod scope;
@@ -423,7 +424,7 @@ pub struct Storage {
 
 impl Storage {
     /// Текущая версия схемы базы данных.
-    const SCHEMA_VERSION: i32 = 29;
+    const SCHEMA_VERSION: i32 = 30;
     /// Создает новое хранилище и инициализирует базу данных.
     ///
     /// # Arguments
@@ -1221,6 +1222,24 @@ impl Storage {
                             )
                             .map_err(storage_error)?;
                     }
+                }
+                30 => {
+                    // Номера ушедших конвертов — для вопроса «дошло ли до
+                    // телефона» (`reached`).
+                    transaction
+                        .execute_batch(
+                            "CREATE TABLE IF NOT EXISTS sent_envelopes (
+                                 envelope_id TEXT PRIMARY KEY,
+                                 message_id  BLOB NOT NULL,
+                                 chat_id     BLOB NOT NULL,
+                                 sent_at     INTEGER NOT NULL
+                             );
+                             CREATE INDEX IF NOT EXISTS sent_envelopes_by_message
+                                 ON sent_envelopes (message_id);
+                             CREATE INDEX IF NOT EXISTS sent_envelopes_by_chat
+                                 ON sent_envelopes (chat_id, sent_at);",
+                        )
+                        .map_err(storage_error)?;
                 }
                 // Будущие миграции добавляются сюда явными ветками.
                 // Недостижимо: `target_version` — это `SCHEMA_VERSION`.
@@ -2968,6 +2987,11 @@ impl Storage {
                  SELECT message_id FROM messages
                  WHERE expires_at IS NOT NULL AND expires_at <= ?1
              )",
+            "DELETE FROM sent_envelopes
+             WHERE message_id IN (
+                 SELECT message_id FROM messages
+                 WHERE expires_at IS NOT NULL AND expires_at <= ?1
+             )",
         ] {
             transaction
                 .execute(statement, params![now.as_millis()])
@@ -3058,6 +3082,7 @@ impl Storage {
             "DELETE FROM attachments WHERE message_id = ?1",
             "DELETE FROM message_reactions WHERE message_id = ?1",
             "DELETE FROM message_replies WHERE message_id = ?1 OR reply_to = ?1",
+            "DELETE FROM sent_envelopes WHERE message_id = ?1",
             "DELETE FROM messages WHERE message_id = ?1",
         ] {
             transaction
