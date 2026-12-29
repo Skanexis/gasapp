@@ -453,8 +453,8 @@ operator decides or the channel is deleted.
 While the app is locked, your messages are encrypted under your PIN and
 there is nothing to read them with. So a notification can only say one
 thing — **"New messages"** — without the text, without the sender and
-without the number of messages. The messages themselves are fetched and
-decrypted when you open the app. How the phone learns that something has
+without the number of messages. The messages themselves are decrypted
+only when you open the app. How the phone learns that something has
 arrived depends on the build.
 
 **iPhone — through Apple Push Notification service (APNs).** When an
@@ -464,6 +464,17 @@ the app on this phone that Apple issues) and the same constant
 "New messages" text for every notification. Apple learns that the app on
 this phone received a notification from GasApp, and when — not from whom,
 not what, and not how many. Apple's own terms apply to that data.
+
+On that signal the iPhone **fetches the messages in advance, without
+decrypting them**: they wait on the phone encrypted until you enter your
+PIN, and appear at once after you unlock. It fetches them with a separate
+random **notification token** (see below), over the same route as
+everything else: through Tor, if you chose it. The server learns that the
+phone is on and online and that the message has reached it. That a message
+**has reached the phone** (not that it was read) is also shown to the
+person who wrote to you, as the second tick — as before, only without
+waiting for you to open the app. Strangers whose request you have not
+accepted and people you have blocked do not see it.
 
 **Android from Google Play — through Firebase Cloud Messaging (FCM).**
 The same scheme through Google: Google receives the app's FCM token and
@@ -479,8 +490,11 @@ services) — no third party at all.** About every 15 minutes (the phone's
 system decides when) the app asks the server one thing: is anything
 waiting for this device. It asks with a separate random **notification
 token**, stored on the phone outside the encrypted database; the server
-stores only its hash. The token cannot read or fetch messages — it only
-gets a "yes" or "no". With Tor or a proxy this check does not go online:
+stores only its hash. With the token the server answers "yes" or "no" and
+hands over the waiting messages encrypted — they cannot be read without
+your phone's keys, and the token cannot delete them from the server or
+write on your behalf. The Android app uses it only for the "yes" or "no".
+With Tor or a proxy this check does not go online:
 a direct request would reveal the address to someone who chose to hide
 it, and new messages then arrive only while the app is open.
 
@@ -494,10 +508,15 @@ Google report it invalid. Tokens are not included in server backups.
 **With Tor.** Tor hides your IP address from our server, not from Apple
 or Google: they deliver the signal to the phone directly, as they do for
 every app. If you do not want Apple or Google to know when you receive
-messages, turn notifications off.
+messages, turn notifications off — and, on iPhone, "Receive in
+background" too.
 
-Notifications are turned off in Settings → Notifications; the server then
-forgets the token. Deleting the account deletes the token together with
+Notifications are turned off in Settings → Notifications. On iPhone, with
+notifications off, a **"Receive in background"** switch remains: with it
+Apple wakes the phone silently — no sound, nothing shown — and messages
+are fetched as described above. Turn it off as well and the server
+forgets the token. If you turned notifications off before version 1.3.9,
+background receiving does not turn itself on. Deleting the account deletes the token together with
 the device.
 
 ## What stays on your device

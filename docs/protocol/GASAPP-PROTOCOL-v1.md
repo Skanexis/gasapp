@@ -1069,6 +1069,33 @@ messages links the two (the statistical disclosure attack on sealed sender,
 Martiny et al., NDSS 2021). Signal and WhatsApp accept the same cost for
 delivery ticks; Tor hides the network address but not this timing.
 
+**Reached the phone** (1.3.9). A locked client cannot decrypt, so it cannot
+send a delivery receipt. It can still take its queue: `POST
+/v1/notify/fetch { device_id, token, except }` returns the waiting envelopes
+to whoever presents the device's notification token — ciphertext only. The
+token cannot acknowledge (delete) envelopes or act as the device; that needs
+a signature after unlock. The client stores the envelopes as received and
+processes them, in order, before its first network request after unlock.
+
+The server marks the envelopes it handed over this way. A sender asks
+`POST /v1/sealed/status?wait=N { ids }` — unauthenticated, over the same
+isolated circuit as the envelopes of that conversation, naming envelopes of
+one conversation only — and is told which of them reached the phone. That
+sets "delivered", never "read".
+
+Only envelopes sent with the recipient's *current* access key are reported.
+First-contact envelopes (proof of work) and envelopes sent with a retired
+access key are accepted but never reported, and the answer does not
+distinguish "not yet", "unknown" and "already deleted". Blocking someone
+rotates the access key: everyone else receives the new one with the next
+message, while the blocked peer keeps a retired key and learns nothing. The
+key is not rotated while linked devices exist, because they share it.
+
+*Cost.* The server learns that the phone is on and online shortly after a
+push, and which envelopes it took — the same it would see on an open socket.
+A sender learns that the peer's phone is online a little earlier than from a
+delivery receipt.
+
 **Pinned message** (content kind 19): `Pin { target }` pins a message of
 this chat for both parties, or unpins with an absent `target`. A receiver
 accepts only a message that belongs to the same chat.
