@@ -255,39 +255,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::env::var("GASAPP_TLS_CERT"),
         std::env::var("GASAPP_TLS_KEY"),
     ) {
-        // 🔐 Только TLS 1.3 — список версий задан явно
-        // (`tls::config_from_pem`), а не оставлен умолчаниям rustls:
-        // умолчание зависит от набора возможностей в графе зависимостей
-        // и могло бы вернуть TLS 1.2 при любом обновлении.
-        let certificate = tokio::fs::read(&cert)
-            .await
-            .map_err(|error| format!("не читается сертификат {cert}: {error}"))?;
-        let private_key = tokio::fs::read(&key)
-            .await
-            .map_err(|error| format!("не читается ключ {key}: {error}"))?;
-
-        let config = axum_server::tls_rustls::RustlsConfig::from_config(
-            gasapp_server_api::tls::config_from_pem(&certificate, &private_key)
-                .map_err(|error| format!("не удалось настроить TLS: {error}"))?,
-        );
-
-        tracing::info!(address = %bind, "сервер GasApp слушает по TLS");
-
-        let mut server = axum_server::bind_rustls(bind, config);
-
-        // 🔐 Медленные соединения (slowloris). Рукопожатие TLS axum-server
-        // ограничивает сам, а дальше соединение жило сколько угодно:
-        // проверено — заголовок по строке раз в пять секунд держал его
-        // больше полутора минут. Тысяча таких с одной машины занимает
-        // дескрипторы и память сервера. Умолчание hyper в 30 секунд
-        // не действовало: без таймера оно выключено.
-        server
-            .http_builder()
-            .http1()
-            .timer(hyper_util::rt::TokioTimer::new())
-            .header_read_timeout(HEADER_READ_TIMEOUT);
-
-        server.serve(app.into_make_service()).await?;
+        serve_tls(bind, app, &cert, &key).await?;
     } else {
         // Открытый HTTP оставлен только для интеграционных тестов,
         // где сертификат не нужен, и сопровождается предупреждением:
@@ -299,8 +267,57 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
 
         let listener = tokio::net::TcpListener::bind(bind).await?;
-        axum::serve(listener, app).await?;
+        axum::serve(listener, app).tcp_nodelay(true).await?;
     }
+
+    Ok(())
+}
+
+/// Слушает по TLS: сертификат и ключ — пути к файлам.
+async fn serve_tls(
+    bind: SocketAddr,
+    app: axum::Router,
+    cert: &str,
+    key: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    // 🔐 Только TLS 1.3 — список версий задан явно
+    // (`tls::config_from_pem`), а не оставлен умолчаниям rustls:
+    // умолчание зависит от набора возможностей в графе зависимостей
+    // и могло бы вернуть TLS 1.2 при любом обновлении.
+    let certificate = tokio::fs::read(cert)
+        .await
+        .map_err(|error| format!("не читается сертификат {cert}: {error}"))?;
+    let private_key = tokio::fs::read(key)
+        .await
+        .map_err(|error| format!("не читается ключ {key}: {error}"))?;
+
+    let config = axum_server::tls_rustls::RustlsConfig::from_config(
+        gasapp_server_api::tls::config_from_pem(&certificate, &private_key)
+            .map_err(|error| format!("не удалось настроить TLS: {error}"))?,
+    );
+
+    tracing::info!(address = %bind, "сервер GasApp слушает по TLS");
+
+    // ⚡ Без алгоритма Нейгла: второй короткий кадр подряд (сообщения в
+    // сокет уведомлений, ответ вслед за заголовками) иначе ждёт, пока
+    // балансировщик подтвердит первый, — до 40 мс.
+    let acceptor = axum_server::tls_rustls::RustlsAcceptor::new(config)
+        .acceptor(axum_server::accept::NoDelayAcceptor::new());
+    let mut server = axum_server::bind(bind).acceptor(acceptor);
+
+    // 🔐 Медленные соединения (slowloris). Рукопожатие TLS axum-server
+    // ограничивает сам, а дальше соединение жило сколько угодно:
+    // проверено — заголовок по строке раз в пять секунд держал его
+    // больше полутора минут. Тысяча таких с одной машины занимает
+    // дескрипторы и память сервера. Умолчание hyper в 30 секунд
+    // не действовало: без таймера оно выключено.
+    server
+        .http_builder()
+        .http1()
+        .timer(hyper_util::rt::TokioTimer::new())
+        .header_read_timeout(HEADER_READ_TIMEOUT);
+
+    server.serve(app.into_make_service()).await?;
 
     Ok(())
 }
