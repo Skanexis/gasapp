@@ -1471,13 +1471,30 @@ async fn first_contacts_do_not_starve_friends() {
     // Весь общий бюджет получателя: до разделения бюджетов этого
     // хватало, чтобы собеседник с ключом получил 429. Решения — заранее:
     // иначе бюджет пополнялся бы, пока подбирается следующее.
-    let envelopes: Vec<(Vec<u8>, u64)> = (0..gasapp_server_api::rate_limit::MESSAGES_PER_MINUTE)
-        .map(|i| {
-            let sealed = format!("stranger-{i}").into_bytes();
-            let nonce = solve_first_contact(victim, &sealed);
-            (sealed, nonce)
-        })
-        .collect();
+    // Подбор — на всех ядрах: одним потоком он занимал полторы минуты.
+    let total = usize::try_from(gasapp_server_api::rate_limit::MESSAGES_PER_MINUTE).unwrap();
+    let workers = std::thread::available_parallelism().map_or(4, usize::from);
+    let envelopes: Vec<(Vec<u8>, u64)> = std::thread::scope(|scope| {
+        let solving: Vec<_> = (0..workers)
+            .map(|worker| {
+                scope.spawn(move || {
+                    (worker..total)
+                        .step_by(workers)
+                        .map(|i| {
+                            let sealed = format!("stranger-{i}").into_bytes();
+                            let nonce = solve_first_contact(victim, &sealed);
+                            (sealed, nonce)
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        solving
+            .into_iter()
+            .flat_map(|worker| worker.join().expect("подбор"))
+            .collect()
+    });
+    assert_eq!(envelopes.len(), total);
 
     for (sealed, nonce) in &envelopes {
         call(

@@ -768,24 +768,50 @@ pub async fn enqueue_envelope(
 /// с другими блокировками (`KT_LOCK`).
 const QUEUE_LOCK_SEED: i64 = 0x4741_5351_5545_5545; // "GASQUEUE"
 
-/// Постановка конверта в очередь: время — с точностью до часа, позиция —
-/// следующая в очереди получателя (см. [`enqueue_envelope`]). `$5` —
-/// отметка «дошло до телефона» (миграция 0037): `FALSE` — отправителю её
-/// можно сообщать, `NULL` — нельзя ([`enqueue_sealed`]).
-const INSERT_ENVELOPE: &str = "
+/// Постановка конвертов в очередь получателя `$1`, по порядку массивов:
+/// время — с точностью до часа, позиции — следующие в его очереди (см.
+/// [`enqueue_envelope`]). `$4` — отметка «дошло до телефона» (миграция
+/// 0037): `FALSE` — отправителю её можно сообщать, `NULL` — нельзя
+/// ([`enqueue_sealed`]).
+///
+/// ⚡ Одним запросом на серию: прежде каждый конверт стоил двух обращений к
+/// базе (сам и его след), и вся серия шла под блокировкой очереди —
+/// двадцать сообщений ждали сорок кругов до машины базы.
+macro_rules! insert_envelopes {
+    () => {
+        "
     INSERT INTO envelopes
         (envelope_id, destination_device_id, ciphertext, queued_at, expires_at, queue_position, reached)
-    VALUES (
-        $1, $2, $3,
-        date_trunc('hour', now()),
-        date_trunc('hour', now()) + ($4 * INTERVAL '1 second'),
-        COALESCE(
-            (SELECT MAX(queue_position) FROM envelopes WHERE destination_device_id = $2),
-            0
-        ) + 1,
-        $5
-    )
-";
+    SELECT t.envelope_id, $1, t.ciphertext,
+           date_trunc('hour', now()),
+           date_trunc('hour', now()) + ($5 * INTERVAL '1 second'),
+           COALESCE(
+               (SELECT MAX(queue_position) FROM envelopes WHERE destination_device_id = $1),
+               0
+           ) + t.place,
+           t.reached
+      FROM unnest($2::uuid[], $3::bytea[], $4::boolean[])
+           WITH ORDINALITY AS t (envelope_id, ciphertext, reached, place)
+     ORDER BY t.place
+"
+    };
+}
+
+/// Постановка без следа ([`enqueue_envelopes`]).
+const INSERT_ENVELOPES: &str = insert_envelopes!();
+
+/// Постановка со следом принятых: отпечаток и номер, с точностью до минуты
+/// (миграция 0036, [`enqueue_sealed`]). След старше окна, ещё не убранный
+/// `retention`, переписывается.
+const INSERT_ENVELOPES_ONCE: &str = concat!(
+    "WITH put AS (",
+    insert_envelopes!(),
+    " RETURNING envelope_id, ciphertext)
+    INSERT INTO sealed_seen (destination_device_id, digest, envelope_id, seen_at)
+    SELECT $1, sha256(put.ciphertext), put.envelope_id, date_trunc('minute', now()) FROM put
+    ON CONFLICT (destination_device_id, digest)
+    DO UPDATE SET envelope_id = EXCLUDED.envelope_id, seen_at = EXCLUDED.seen_at"
+);
 
 /// Ставит в очередь одного получателя несколько конвертов разом — серию
 /// сообщений одного собеседника (`/v1/sealed/messages/batch`).
@@ -927,7 +953,9 @@ async fn enqueue(
     }
 
     let mut ids = Vec::with_capacity(ciphertexts.len());
-    let mut fresh = 0_usize;
+    let mut fresh_ids: Vec<Uuid> = Vec::with_capacity(ciphertexts.len());
+    let mut fresh: Vec<&[u8]> = Vec::with_capacity(ciphertexts.len());
+    let mut fresh_reached: Vec<Option<bool>> = Vec::with_capacity(ciphertexts.len());
     // Новые конверты этой серии — чтобы и повтор внутри неё узнать.
     let mut this_batch: HashMap<&[u8], Uuid> = HashMap::new();
     for (position, (ciphertext, known)) in ciphertexts.iter().zip(known).enumerate() {
@@ -942,46 +970,43 @@ async fn enqueue(
         let envelope_id = Uuid::new_v4();
         // 🔐 `NULL` — отметку «дошло» никому не сообщать; `FALSE` — можно,
         // собеседнику с ключом доступа (миграция 0037).
-        let reached = reportable
-            .get(position)
-            .copied()
-            .unwrap_or(false)
-            .then_some(false);
-        sqlx::query(INSERT_ENVELOPE)
-            .bind(envelope_id)
-            .bind(destination_device_id)
-            .bind(ciphertext)
-            .bind(ttl_seconds)
-            .bind(reached)
-            .execute(&mut *transaction)
-            .await?;
+        fresh_reached.push(
+            reportable
+                .get(position)
+                .copied()
+                .unwrap_or(false)
+                .then_some(false),
+        );
+        fresh_ids.push(envelope_id);
+        fresh.push(ciphertext.as_slice());
         if once {
-            sqlx::query(REMEMBER_SEALED)
-                .bind(destination_device_id)
-                .bind(ciphertext)
-                .bind(envelope_id)
-                .execute(&mut *transaction)
-                .await?;
             this_batch.insert(ciphertext.as_slice(), envelope_id);
         }
-        fresh = fresh.saturating_add(1);
         ids.push(envelope_id);
+    }
+
+    if !fresh.is_empty() {
+        sqlx::query(if once {
+            INSERT_ENVELOPES_ONCE
+        } else {
+            INSERT_ENVELOPES
+        })
+        .bind(destination_device_id)
+        .bind(&fresh_ids)
+        .bind(&fresh)
+        .bind(&fresh_reached)
+        .bind(ttl_seconds)
+        .execute(&mut *transaction)
+        .await?;
     }
 
     transaction.commit().await?;
 
-    Ok(Queued { ids, fresh })
+    Ok(Queued {
+        ids,
+        fresh: fresh.len(),
+    })
 }
-
-/// След принятого запечатанного конверта: отпечаток и номер, с точностью
-/// до минуты (миграция 0036). След старше окна, ещё не убранный
-/// `retention`, переписывается.
-const REMEMBER_SEALED: &str = "
-    INSERT INTO sealed_seen (destination_device_id, digest, envelope_id, seen_at)
-    VALUES ($1, sha256($2), $3, date_trunc('minute', now()))
-    ON CONFLICT (destination_device_id, digest)
-    DO UPDATE SET envelope_id = EXCLUDED.envelope_id, seen_at = EXCLUDED.seen_at
-";
 
 /// Какие из конвертов этому получателю уже приняты за окно повтора
 /// ([`SEALED_SEEN_SECONDS`]): по позиции — номер первого.

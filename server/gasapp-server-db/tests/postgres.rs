@@ -404,6 +404,63 @@ async fn a_sealed_repeat_is_known_only_within_the_window() {
     assert_ne!(later.ids, first.ids);
 }
 
+/// ⚡ Серия ложится одним запросом: по порядку, вслед за тем, что уже в
+/// очереди, и с повторами вперемешку — повтор прежнего и повтор внутри
+/// самой серии получают номер первого и места не занимают.
+#[tokio::test]
+async fn a_series_with_repeats_keeps_its_order() {
+    let pool = require_pool!();
+    let (_account, device) =
+        repo::register_account(&pool, &unique_name("series"), &key(), &key(), &key())
+            .await
+            .unwrap();
+    let texts = |all: &[&str]| -> Vec<Vec<u8>> {
+        all.iter().map(|text| text.as_bytes().to_vec()).collect()
+    };
+
+    let first = repo::enqueue_sealed(&pool, device, &texts(&["a", "b"]), &[], 3600)
+        .await
+        .unwrap();
+    let second = repo::enqueue_sealed(&pool, device, &texts(&["b", "c", "d", "c", "e"]), &[], 3600)
+        .await
+        .unwrap();
+    assert_eq!((first.fresh, second.fresh), (2, 3));
+    assert_eq!(second.ids[0], first.ids[1], "повтор прежнего");
+    assert_eq!(second.ids[3], second.ids[1], "повтор внутри серии");
+    let plain = repo::enqueue_envelopes(&pool, device, &texts(&["e", "e"]), 3600)
+        .await
+        .unwrap();
+    assert_ne!(plain[0], plain[1], "без узнавания повтор — новый конверт");
+
+    let waiting = repo::fetch_envelopes(&pool, device, 20).await.unwrap();
+    let order: Vec<&[u8]> = waiting
+        .iter()
+        .map(|envelope| envelope.ciphertext.as_slice())
+        .collect();
+    assert_eq!(order, [b"a", b"b", b"c", b"d", b"e", b"e", b"e"]);
+    assert_eq!(waiting[2].envelope_id, second.ids[1]);
+    let places: Vec<i64> = sqlx::query_scalar(
+        "SELECT queue_position FROM envelopes
+         WHERE destination_device_id = $1 ORDER BY queue_position",
+    )
+    .bind(device)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(places, (1..=7).collect::<Vec<i64>>());
+
+    // Одни повторы — ни одного нового.
+    let again = repo::enqueue_sealed(&pool, device, &texts(&["a", "d"]), &[], 3600)
+        .await
+        .unwrap();
+    assert_eq!(again.fresh, 0);
+    assert_eq!(again.ids, [first.ids[0], second.ids[2]]);
+
+    // Нет такого устройства — отказ, а не полочереди.
+    let missing = repo::enqueue_sealed(&pool, Uuid::new_v4(), &texts(&["x", "y"]), &[], 3600).await;
+    assert!(missing.is_err());
+}
+
 /// ⚡🔐 «Дошло до телефона» (миграция 0037): забранный по токену конверт
 /// отмечается, и отправителю это видно — но только о конвертах с ключом
 /// доступа. Конверт незнакомца и несекретный путь не отмечаются никогда.
