@@ -138,7 +138,17 @@ struct ChatScreen: View {
     /// Внизу ли переписка: новое сообщение прокручивает к себе, только
     /// если человек и так внизу, — иначе кнопка «вниз» со счётчиком, а
     /// читаемое место не уезжает.
+    ///
+    /// Снимает отметку только рука человека (`BottomWatch`), а не выросшая
+    /// лента: 🔴 прежде новое сообщение само уводило низ за край раньше, чем
+    /// к нему прокручивали, — «человек читает выше», — и чат оставался
+    /// висеть на полпути.
     @State private var atBottom = true
+    /// Низ переписки сейчас на экране — просто положение, чем бы его ни
+    /// сменило.
+    @State private var nearBottom = true
+    /// Доводка к низу после прокрутки (`toBottom`).
+    @State private var settling: Task<Void, Never>? = nil
     @State private var unseen = 0
     /// Сверху подгрузилось старое, а человек внизу — вернуть к последнему
     /// (iOS 17: якоря прокрутки при смене размера там нет).
@@ -244,14 +254,10 @@ struct ChatScreen: View {
                                     .padding(.bottom, 8)
                             }
                         }
-                        // Низ переписки: виден — человек внизу.
+                        // Низ переписки: сюда прокручивает новое.
                         Color.clear.frame(height: 1)
                             .id(Self.bottomId)
-                            .onAppear {
-                                atBottom = true
-                                unseen = 0
-                            }
-                            .onDisappear { atBottom = false }
+                            .modifier(BottomSentinel { near in bottomMoved(near, byHand: true) })
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
@@ -265,13 +271,13 @@ struct ChatScreen: View {
                 // Переписка открывается на последнем сообщении, а не сверху,
                 // и не прыгает, когда подгружается старое (`ChatScrollAnchor`).
                 .modifier(ChatScrollAnchor(atBottom: atBottom))
+                .modifier(BottomWatch { near, byHand in bottomMoved(near, byHand: byHand) })
                 .scrollDismissesKeyboard(.interactively)
                 .overlay(alignment: .bottomTrailing) {
                   ZStack {
                     if !atBottom && !messages.isEmpty {
                         Button {
-                            unseen = 0
-                            withAnimation(.snappy(duration: 0.3)) { proxy.scrollTo(Self.bottomId, anchor: .bottom) }
+                            toBottom(proxy, animated: true)
                         } label: {
                             Image(systemName: "chevron.down")
                                 .font(.system(size: 16, weight: .bold))
@@ -300,21 +306,29 @@ struct ChatScreen: View {
                   // лента анимировала собственный сдвиг — по кругу.
                   .animation(.snappy(duration: 0.2), value: atBottom)
                 }
-                .onChange(of: bottomPin) { _, _ in
-                    proxy.scrollTo(Self.bottomId, anchor: .bottom)
+                .onChange(of: bottomPin) { _, _ in toBottom(proxy, animated: false) }
+                // Поле ввода выросло, открылась клавиатура, появилась полоса
+                // «ответ на…» — лента стала ниже: человек внизу — остаться у
+                // последнего сообщения, а не потерять его под полем. Стала выше
+                // — не трогать: клавиатуру, может быть, уводит палец по ленте.
+                .onChange(of: viewport.size.height) { before, now in
+                    if now < before, atBottom { toBottom(proxy, animated: false) }
                 }
                 .onChange(of: scrollTarget) { _, target in
                     guard let target else { return }
+                    leaveBottom()
                     withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(target, anchor: .center) }
                     scrollTarget = nil
                 }
                 .onChange(of: hitIndex) { _, index in
                     guard searching, hits.indices.contains(index) else { return }
+                    leaveBottom()
                     withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(hits[index], anchor: .center) }
                 }
                 .onChange(of: hits) { _, found in
                     guard let last = found.indices.last else { return }
                     hitIndex = last
+                    leaveBottom()
                     withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(found[last], anchor: .center) }
                 }
                 .onChange(of: messages.last?.id) { before, _ in
@@ -323,10 +337,12 @@ struct ChatScreen: View {
                     // переписке. Новое: своё или человек внизу — плавно к
                     // нему; читает выше — не дёргать, а считать на кнопке.
                     if before == nil {
-                        proxy.scrollTo(Self.bottomId, anchor: .bottom)
-                    } else if last.outgoing || atBottom {
-                        withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo(Self.bottomId, anchor: .bottom) }
-                    } else {
+                        toBottom(proxy, animated: false)
+                    } else if atBottom || (last.outgoing && last.status == .pending) {
+                        // Своё, только что написанное, — к нему и из середины
+                        // переписки: человек ждёт увидеть, что написал.
+                        toBottom(proxy, animated: true)
+                    } else if !last.outgoing {
                         unseen += 1
                     }
                 }
@@ -737,6 +753,53 @@ struct ChatScreen: View {
     /// Якорь низа переписки.
     static let bottomId = "chat-bottom"
 
+    /// К последнему сообщению — и довести до самого низа.
+    ///
+    /// 🔴 Лента ленивая: высоты строк, которых ещё не было на экране, она
+    /// прикидывает. Прокрутка в тот же миг, когда строка добавлена, целится в
+    /// прикидку и останавливается, не доехав («пишешь новое сообщение, и чат
+    /// может остаться висеть»). Поэтому следом — ещё два взгляда, когда
+    /// строка уже измерена: стоит у самого низа — они не двигают ничего.
+    private func toBottom(_ proxy: ScrollViewProxy, animated: Bool) {
+        atBottom = true
+        unseen = 0
+        if animated {
+            withAnimation(.smooth(duration: 0.25)) { proxy.scrollTo(Self.bottomId, anchor: .bottom) }
+        } else {
+            proxy.scrollTo(Self.bottomId, anchor: .bottom)
+        }
+        settling?.cancel()
+        settling = Task { @MainActor in
+            for pause in [80, 260] {
+                try? await Task.sleep(for: .milliseconds(pause))
+                // Человек уже листает — не отнимать.
+                guard !Task.isCancelled, atBottom else { return }
+                withAnimation(.smooth(duration: 0.15)) { proxy.scrollTo(Self.bottomId, anchor: .bottom) }
+            }
+        }
+    }
+
+    /// Низ показался или скрылся; `byHand` — ленту двигает человек. Скрылся
+    /// не от руки — это выросла лента: человек по-прежнему «внизу».
+    private func bottomMoved(_ near: Bool, byHand: Bool) {
+        if nearBottom != near { nearBottom = near }
+        guard near || byHand, near != atBottom else { return }
+        atBottom = near
+        if near { unseen = 0 } else { settling?.cancel() }
+    }
+
+    /// Переход к сообщению (цитата, закреп, поиск): читают его, и новое к
+    /// себе не утягивает. Оно у самого низа — отметка вернётся сама.
+    private func leaveBottom() {
+        settling?.cancel()
+        atBottom = false
+        settling = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled, nearBottom else { return }
+            atBottom = true
+        }
+    }
+
     /// Своё и не отправлено.
     static func failedOwn(_ message: MessageRow) -> Bool {
         message.outgoing && message.status == .failed
@@ -757,8 +820,9 @@ struct ChatScreen: View {
     /// Два сообщения подряд — одна «пачка»: тот же человек, тот же день,
     /// не дальше трёх минут, без кнопок бота между ними.
     static func grouped(_ first: MessageRow, _ second: MessageRow) -> Bool {
+        // Реакция пачку не рвёт: она внутри пузыря, и углы соседей от
+        // нажатия не меняются.
         first.outgoing == second.outgoing && !second.startsDay && first.buttons.isEmpty
-            && first.reactions.isEmpty
             && (second.timestamp - first.timestamp) < 3 * 60_000
     }
 
@@ -1017,7 +1081,7 @@ struct ChatScreen: View {
                                status: .pending, time: formatBubbleTime(now), startsDay: startsDay,
                                upload: upload)
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { messages.append(local) }
+        withAnimation(.smooth(duration: 0.25)) { messages.append(local) }
         inFlight.append(local)
         Task {
             let file: FfiAttachmentFile
@@ -1048,9 +1112,14 @@ struct ChatScreen: View {
                                                      nowMillis: CoreStore.nowMillis)
                     }
                     inFlight.removeAll { $0.id == local.id }
-                    messages.removeAll { $0.id == local.id }
-                    inbox.touch()
+                    // Свой пузырь сменяется записанным в базу тем же
+                    // обновлением: прежде он сначала пропадал, и лента
+                    // дёргалась вверх и обратно.
+                    let sent = local.id
                     await refresh()
+                    messages.removeAll { $0.id == sent }
+                    inbox.touch()
+                    ReachWatcher.shared.kick()
                     return
                 } catch {
                     if attempt == 1, Date().timeIntervalSince(started) < 10, Reach.mayRetry(error) {
@@ -1335,7 +1404,7 @@ struct ChatScreen: View {
             let prepended = !messages.isEmpty && rows.first?.id != messages.first?.id
                 && rows.last?.id == messages.last?.id
             if appended {
-                withAnimation(.snappy(duration: 0.28)) { messages = rows }
+                withAnimation(.smooth(duration: 0.25)) { messages = rows }
             } else {
                 messages = rows
             }
@@ -1419,7 +1488,7 @@ struct ChatScreen: View {
         if let index = messages.firstIndex(where: { $0.id == message.id }) {
             var updated = messages[index].reactions.filter { !$0.mine }
             if !next.isEmpty { updated.append(ReactionCell(emoji: next, mine: true)) }
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.6)) { messages[index].reactions = updated }
+            withAnimation(.snappy(duration: 0.22)) { messages[index].reactions = updated }
         }
         let peer = peerUsername
         let target = message.id
@@ -1517,7 +1586,7 @@ struct ChatScreen: View {
                 let row = MessageRow(id: id, text: text, timestamp: now, outgoing: true, status: .pending,
                                      time: formatBubbleTime(now), startsDay: startsDay, replyTo: reply)
                 if !messages.contains(where: { $0.id == id }) {
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { messages.append(row) }
+                    withAnimation(.smooth(duration: 0.25)) { messages.append(row) }
                 }
                 Outbox.shared.kick()
                 // Список чатов — сразу с этим сообщением. Приём не
@@ -1543,7 +1612,7 @@ struct ChatScreen: View {
         let local = MessageRow(id: "local-\(UUID().uuidString)", text: text, timestamp: now,
                                outgoing: true, status: .pending, time: formatBubbleTime(now), startsDay: startsDay,
                                replyTo: reply)
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { messages.append(local) }
+        withAnimation(.smooth(duration: 0.25)) { messages.append(local) }
         inFlight.append(local)
         let peer = peerUsername
         Task {
@@ -1560,6 +1629,7 @@ struct ChatScreen: View {
                     }
                 }
                 inFlight.removeAll { $0.id == local.id }
+                ReachWatcher.shared.kick()
                 inbox.touch()
                 await refresh()
                 // Копии своим устройствам и сверка журнала — уже после
@@ -2071,11 +2141,24 @@ struct MessageBubble: View, Equatable {
             if let upload = message.upload {
                 LocalUpload(upload: upload, sending: message.status == .pending)
             }
-            if message.text.isEmpty {
-                // Только вложение: время — строкой под ним, справа.
-                HStack { Spacer(minLength: 0); meta }
+            if message.reactions.isEmpty {
+                if message.text.isEmpty {
+                    // Только вложение: время — строкой под ним, справа.
+                    HStack { Spacer(minLength: 0); meta }
+                } else {
+                    textWithMeta
+                }
             } else {
-                textWithMeta
+                // С реакциями: текст, а под ним — реакции слева и время
+                // справа, одной строкой, как в Telegram.
+                if !message.text.isEmpty { plainText }
+                HStack(alignment: .bottom, spacing: 8) {
+                    ReactionChips(reactions: message.reactions, onOutgoing: message.outgoing, onTap: onReaction)
+                    Spacer(minLength: 0)
+                    meta
+                }
+                .padding(.top, 1)
+                .transition(.opacity)
             }
         }
         .padding(.horizontal, 11)
@@ -2100,15 +2183,6 @@ struct MessageBubble: View, Equatable {
             }
         }
         .padding(.bottom, message.status == .failed && showsFailedNote ? 18 : 0)
-        // Реакции — плашкой под краем пузыря, как в Telegram.
-        .overlay(alignment: message.outgoing ? .bottomLeading : .bottomTrailing) {
-            if !message.reactions.isEmpty {
-                ReactionChips(reactions: message.reactions, onTap: onReaction)
-                    .offset(y: 16)
-                    .transition(.scale(scale: 0.5).combined(with: .opacity))
-            }
-        }
-        .padding(.bottom, message.reactions.isEmpty ? 0 : 18)
     }
 
     static let maxWidth: CGFloat = 340
@@ -2153,19 +2227,30 @@ struct MessageBubble: View, Equatable {
             }
     }
 
+    /// Текст без места под время: оно стоит в строке реакций.
+    private var plainText: some View {
+        Text(linkedText)
+            .foregroundStyle(textColor)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// Текст сообщения; `@имя` и ссылки — полужирные, в своём пузыре ещё и
+    /// подчёркнутые: цвет ссылки там тот же, что у текста.
+    private var linkedText: AttributedString {
+        LinkText.attributed(message.text,
+                            link: message.outgoing ? GasAppColor.bubbleOutgoingText : GasAppColor.accent,
+                            font: GasFont.text(16),
+                            linkFont: GasFont.text(16, .semibold),
+                            underline: message.outgoing)
+    }
+
     /// Текст сообщения и невидимое место под время — одной строкой.
     private var textWithPlaceholder: AttributedString {
-        // `@имя` и ссылки — полужирные; в своём пузыре ещё и подчёркнутые:
-        // цвет ссылки там тот же, что у текста.
-        let text = LinkText.attributed(message.text,
-                                       link: message.outgoing ? GasAppColor.bubbleOutgoingText : GasAppColor.accent,
-                                       font: GasFont.text(16),
-                                       linkFont: GasFont.text(16, .semibold),
-                                       underline: message.outgoing)
         var placeholder = AttributedString(metaPlaceholder)
         placeholder.font = GasFont.text(11)
         placeholder.foregroundColor = Color.clear
-        return text + placeholder
+        return linkedText + placeholder
     }
 
     /// Невидимое место под время: неразрывные пробелы, чтобы оно не
@@ -2181,15 +2266,14 @@ struct MessageBubble: View, Equatable {
         HStack(spacing: 3) {
             Text(time)
             if message.outgoing {
-                // Смена статуса — пружинкой: видно, что галочка
-                // появилась, а не была всегда.
+                // Смена статуса — коротко: видно, что галочка появилась.
                 statusIcon
                     .font(.system(size: 11, weight: .bold))
                     .id(message.status)
-                    .transition(.scale(scale: 0.4).combined(with: .opacity))
+                    .transition(.scale(scale: 0.7).combined(with: .opacity))
             }
         }
-        .animation(.spring(response: 0.32, dampingFraction: 0.62), value: message.status)
+        .animation(.snappy(duration: 0.2), value: message.status)
         .font(GasFont.text(11))
         .foregroundStyle(metaColor)
         .fixedSize()
@@ -2452,6 +2536,69 @@ struct ChatScrollAnchor: ViewModifier {
     }
 }
 
+/// Ближе этого к концу переписки — «внизу»: полтора сообщения.
+private let chatBottomSlack: CGFloat = 72
+
+/// Внизу ли человек — точно, по положению прокрутки (iOS 18).
+///
+/// «Ушёл читать выше» — только если ленту двигает рука (или её разгон):
+/// выросшее содержимое, клавиатура и прокрутка программой отметку не
+/// снимают. «Вернулся вниз» — как бы он туда ни попал.
+struct BottomWatch: ViewModifier {
+    /// Виден ли низ и двигает ли ленту человек.
+    let moved: (Bool, Bool) -> Void
+    /// Ленту двигает человек.
+    @State private var byHand = false
+    @State private var near = true
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content
+                .onScrollPhaseChange { _, phase in
+                    byHand = phase == .tracking || phase == .interacting || phase == .decelerating
+                    if byHand { moved(near, true) }
+                }
+                .onScrollGeometryChange(for: Bool.self) { geometry in
+                    let end = geometry.contentSize.height + geometry.contentInsets.bottom
+                    return geometry.contentOffset.y + geometry.containerSize.height >= end - chatBottomSlack
+                } action: { _, isNear in
+                    near = isNear
+                    moved(isNear, byHand)
+                }
+        } else {
+            content
+        }
+    }
+}
+
+/// То же для iOS 17, где положения прокрутки не узнать: последняя строка
+/// видна — человек внизу. Скрылась — подождать: её могло увести новое
+/// сообщение, и доводка (`ChatScreen.toBottom`) тут же вернёт её.
+struct BottomSentinel: ViewModifier {
+    let visible: (Bool) -> Void
+    @State private var leaving: Task<Void, Never>? = nil
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content
+        } else {
+            content
+                .onAppear {
+                    leaving?.cancel()
+                    visible(true)
+                }
+                .onDisappear {
+                    leaving?.cancel()
+                    leaving = Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(450))
+                        guard !Task.isCancelled else { return }
+                        visible(false)
+                    }
+                }
+        }
+    }
+}
+
 /// Разделитель дней в переписке: «Сегодня», «Вчера» или дата.
 struct DaySeparator: View {
     let date: Date
@@ -2671,6 +2818,7 @@ struct ReportSheet: View {
                 }
             }
             .listRowBackground(GasAppColor.bgCard)
+            .gasGrouped()
             .scrollContentBackground(.hidden)
             .background(GasAppColor.bgBase.ignoresSafeArea())
             .navigationTitle(L10n.t("Жалоба на @\(username)", "Report @\(username)", "Segnala @\(username)"))
@@ -2851,10 +2999,13 @@ struct QuoteView: View {
     }
 }
 
-// Реакции под пузырём: одинаковые — одной плашкой с числом; своя —
-/// с золотой рамкой, нажатие снимает или ставит такую же.
+/// Реакции в пузыре: одинаковые — одной плашкой с числом; своя — залита
+/// акцентом, чужая — полутоном пузыря; нажатие снимает или ставит такую же.
+/// Без обводок: прежде рамка цветом фона и золотая рамка у своей висели
+/// под краем пузыря и читались как посторонний значок.
 struct ReactionChips: View {
     let reactions: [ReactionCell]
+    var onOutgoing = false
     let onTap: (String) -> Void
 
     struct Chip: Identifiable {
@@ -2877,21 +3028,35 @@ struct ReactionChips: View {
         return groups
     }
 
+    private var numberColor: Color {
+        onOutgoing ? GasAppColor.bubbleOutgoingText : GasAppColor.textPrimary
+    }
+
+    private func fill(_ item: Chip) -> Color {
+        if item.mine { return GasAppColor.accent }
+        return onOutgoing ? Color.white.opacity(0.18) : GasAppColor.textPrimary.opacity(0.1)
+    }
+
     var body: some View {
         HStack(spacing: 4) {
             ForEach(grouped) { item in
                 Button { onTap(item.emoji) } label: {
-                    HStack(spacing: 3) {
-                        Text(item.emoji).font(.system(size: 14))
+                    HStack(spacing: 4) {
+                        Text(item.emoji).font(.system(size: 15))
                         if item.count > 1 {
-                            Text("\(item.count)").font(GasFont.text(12, .bold)).foregroundStyle(GasAppColor.textPrimary)
+                            Text("\(item.count)")
+                                .font(GasFont.text(12, .bold)).monospacedDigit()
+                                .foregroundStyle(item.mine ? GasAppColor.accentOn : numberColor)
                         }
                     }
-                    .padding(.horizontal, 7).padding(.vertical, 3)
-                    .background(Capsule().fill(GasAppColor.bgRaised))
-                    .overlay(Capsule().stroke(item.mine ? GasAppColor.accent : GasAppColor.bgBase, lineWidth: 1.5))
+                    .padding(.horizontal, 8)
+                    .frame(height: 26)
+                    .background(Capsule().fill(fill(item)))
+                    // Касание — шире плашки: 26 точек пальцу мало.
+                    .contentShape(Rectangle().inset(by: -6))
                 }
                 .buttonStyle(.plain)
+                .transition(.scale(scale: 0.8).combined(with: .opacity))
                 .accessibilityLabel(item.mine
                     ? L10n.t("Ваша реакция \(item.emoji)", "Your reaction \(item.emoji)", "La tua reazione \(item.emoji)")
                     : L10n.t("Реакция \(item.emoji)", "Reaction \(item.emoji)", "Reazione \(item.emoji)"))

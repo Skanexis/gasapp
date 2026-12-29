@@ -86,6 +86,7 @@ struct NetworkScreen: View {
             .listRowInsets(EdgeInsets())
 
         }
+        .gasGrouped()
         .scrollContentBackground(.hidden)
         .background(GasAppColor.bgBase.ignoresSafeArea())
         .navigationTitle(L10n.t("Сеть", "Network", "Rete"))
@@ -346,6 +347,7 @@ struct SecurityScreen: View {
             }
             .listRowBackground(GasAppColor.bgCard)
         }
+        .gasGrouped()
         .scrollContentBackground(.hidden)
         .background(GasAppColor.bgBase.ignoresSafeArea())
         .navigationTitle(L10n.t("Безопасность", "Security", "Sicurezza"))

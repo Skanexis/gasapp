@@ -105,8 +105,8 @@ struct Card<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) { content }
-            .padding(16)
+        VStack(alignment: .leading, spacing: 10) { content }
+            .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: GasRadius.card, style: .continuous).fill(GasAppColor.bgCard)
@@ -354,9 +354,20 @@ extension View {
     /// трёх модификаторов на каждом экране.
     func gasForm() -> some View {
         self
+            .gasGrouped()
             .scrollContentBackground(.hidden)
             .background(GasAppColor.bgBase.ignoresSafeArea())
             .listRowSeparatorTint(GasAppColor.line)
+    }
+
+    /// Промежутки сгруппированного списка — плотные: между карточками и над
+    /// первой. С системными на экране настроек помещалось на две строки
+    /// меньше, а половину высоты занимала пустота («слишком большие
+    /// отступы», владелец, 2026-12-19).
+    func gasGrouped() -> some View {
+        self
+            .listSectionSpacing(.compact)
+            .contentMargins(.top, 6, for: .scrollContent)
     }
 
     /// Заголовок группы: Inter 600 12, прописными, с разрядкой, приглушённым
@@ -538,7 +549,7 @@ struct EmptyScene: View {
                 .frame(width: 56, height: 56)
                 .offset(y: 28)
             }
-            .padding(.bottom, 34)
+            .padding(.bottom, 30)
             .accessibilityHidden(true)
 
             Text(title)
@@ -557,7 +568,7 @@ struct EmptyScene: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 48)
+        .padding(.vertical, 28)
     }
 }
 
@@ -596,8 +607,8 @@ struct QuietEmpty: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 40)
-        .padding(.horizontal, 24)
+        .padding(.vertical, 26)
+        .padding(.horizontal, 20)
         .accessibilityElement(children: .combine)
     }
 }

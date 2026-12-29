@@ -305,6 +305,7 @@ struct ChannelManageScreen: View {
             }
             .listRowBackground(GasAppColor.bgCard)
         }
+        .gasGrouped()
         .scrollContentBackground(.hidden)
         .background(GasAppColor.bgBase.ignoresSafeArea())
         // Итог действия — плашкой снизу, сама исчезает: видна, где бы ни
@@ -653,6 +654,7 @@ struct ContactPickerSheet: View {
                 .listRowBackground(GasAppColor.bgCard)
             }
         }
+        .gasGrouped()
         .scrollContentBackground(.hidden)
         .background(GasAppColor.bgBase.ignoresSafeArea())
         .searchable(text: $query, prompt: L10n.t("Имя", "Name", "Nome"))

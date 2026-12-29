@@ -98,6 +98,10 @@ struct ChatListScreen: View {
                         NavigationLink(value: Route.chat(row)) { EmptyView() }.opacity(0)
                         ChatRowView(row: row)
                     }
+                    // Высоту держит сама строка: системные поля сверху и снизу
+                    // добавляли к ней ещё 22 точки, и на экран помещалось
+                    // на полтора чата меньше.
+                    .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
                     // Разделитель — от текста, а не от края аватара.
                     .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] + 64 }
                         .listRowBackground(row.pinnedAt > 0 ? GasAppColor.bgRaised : GasAppColor.bgBase)
@@ -516,7 +520,7 @@ struct ChatRowView: View {
                 .overlay(alignment: .bottomLeading) {
                     if row.timer > 0 { TimerBadge(seconds: row.timer).offset(x: -3, y: 2) }
                 }
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(row.name).font(GasFont.text(16, .semibold)).foregroundStyle(GasAppColor.textPrimary)
                         .lineLimit(1)
@@ -572,12 +576,11 @@ struct ChatRowView: View {
                 }
             }
         }
-        .padding(.vertical, 8)
+        .padding(.vertical, 10)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
 }
-
 
 /// Статус своего последнего сообщения в списке чатов — теми же знаками,
 /// что в переписке.

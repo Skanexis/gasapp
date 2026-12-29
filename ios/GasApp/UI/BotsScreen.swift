@@ -137,6 +137,7 @@ struct BotsScreen: View {
             }
             .listRowBackground(GasAppColor.bgCard)
         }
+        .gasGrouped()
         .scrollContentBackground(.hidden)
         .background(GasAppColor.bgBase.ignoresSafeArea())
         .navigationTitle(L10n.t("Мои боты", "My bots", "I miei bot"))

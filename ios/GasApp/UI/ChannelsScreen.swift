@@ -380,8 +380,8 @@ struct JoinLinkSheet: View {
             .animation(.easeOut(duration: 0.16), value: focused)
             GoldButton(title: L10n.t("Вступить", "Join", "Entra"), isEnabled: canJoin) { onJoin() }
         }
-        .padding(.horizontal, 20)
-        .padding(.top, 24)
+        .padding(.horizontal, 16)
+        .padding(.top, 14)
         .frame(maxHeight: .infinity, alignment: .top)
         .task { focused = true }
     }
@@ -543,7 +543,7 @@ struct CreateChannelSheet: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: 16) {
                 preview
 
                 // Аватар и название — в одной строке, как в списке каналов.

@@ -158,7 +158,7 @@ struct ChannelScreen: View {
                                             .multilineTextAlignment(.center)
                                     }
                                 }
-                                .padding(.top, 80).padding(.horizontal, 32)
+                                .padding(.top, 48).padding(.horizontal, 24)
                             }
                             ForEach(feed) { day in
                                 DaySeparator(date: day.day)

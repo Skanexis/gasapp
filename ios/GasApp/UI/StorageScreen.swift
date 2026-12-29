@@ -41,6 +41,7 @@ struct StorageScreen: View {
             }
             .listRowBackground(GasAppColor.bgCard)
         }
+        .gasGrouped()
         .scrollContentBackground(.hidden)
         .background(GasAppColor.bgBase.ignoresSafeArea())
         .navigationTitle(L10n.t("Место на устройстве", "Storage", "Spazio"))

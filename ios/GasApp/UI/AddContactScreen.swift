@@ -34,7 +34,7 @@ struct AddContactScreen: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
+            VStack(alignment: .leading, spacing: 20) {
                 // По @имени — первым: так ищут чаще всего (человека или бота).
                 VStack(alignment: .leading, spacing: 10) {
                     Text(L10n.t("По имени", "By username", "Per nome")).gasLabel()

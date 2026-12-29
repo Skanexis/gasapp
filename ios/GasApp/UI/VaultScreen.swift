@@ -137,6 +137,7 @@ struct VaultScreen: View {
                 .listRowBackground(GasAppColor.bgCard)
             }
         }
+        .gasGrouped()
         .scrollContentBackground(.hidden)
     }
 

@@ -418,7 +418,7 @@ struct NewDeviceLinkView: View {
     private let ticker = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
+        VStack(alignment: .leading, spacing: 16) {
             if let offer {
                 ScreenTitle(text: L10n.t("Сверьте цифры", "Compare the digits", "Confronta le cifre"),
                             subtitle: L10n.t("Вход в @\(offer.username). Такие же цифры — на основном телефоне.",

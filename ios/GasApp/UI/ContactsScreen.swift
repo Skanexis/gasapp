@@ -95,6 +95,7 @@ struct ContactsScreen: View {
                 .listRowBackground(GasAppColor.bgCard)
             }
         }
+        .gasGrouped()
         .scrollContentBackground(.hidden)
         .background(GasAppColor.bgBase.ignoresSafeArea())
         .navigationTitle(L10n.t("Контакты", "Contacts", "Contatti"))
