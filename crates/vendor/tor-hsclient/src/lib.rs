@@ -106,6 +106,13 @@ pub fn set_desc_store(store: Arc<dyn DescStore>) {
     }
 }
 
+/// GasApp: через сколько рядом с медленной цепочкой начинать вторую — для
+/// всего процесса. Расширению уведомлений iOS ждать нечем: оно живёт секунды,
+/// и запаса готовых цепочек у него нет.
+pub fn set_second_circuit_after(after: std::time::Duration) {
+    connect::set_second_circuit_after(after);
+}
+
 /// GasApp: хранилище, если задано.
 pub(crate) fn desc_store() -> Option<Arc<dyn DescStore>> {
     DESC_STORE.read().ok()?.clone()

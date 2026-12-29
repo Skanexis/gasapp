@@ -188,6 +188,18 @@ fn store_key(hsid: &HsId) -> String {
 /// складывались.
 const SECOND_CIRCUIT_AFTER: Duration = Duration::from_millis(700);
 
+/// GasApp: то же, но для этого процесса ([`crate::set_second_circuit_after`]).
+static SECOND_CIRCUIT_AFTER_MILLIS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(SECOND_CIRCUIT_AFTER.as_millis() as u64);
+
+/// GasApp: см. [`crate::set_second_circuit_after`].
+pub(crate) fn set_second_circuit_after(after: Duration) {
+    SECOND_CIRCUIT_AFTER_MILLIS.store(
+        after.as_millis().try_into().unwrap_or(u64::MAX),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
 /// GasApp: как часто, ожидая HsDir, смотреть, не добыла ли дескриптор
 /// соседняя изоляция: сразу после запуска его качают несколько разом.
 const SHARED_DESC_POLL: Duration = Duration::from_millis(50);
@@ -531,7 +543,10 @@ impl<'c, R: Runtime, M: MocksForConnect<R>> Context<'c, R, M> {
     ) -> Result<T, E> {
         let mut first = pin!(launch().fuse());
         {
-            let mut pause = pin!(self.runtime.sleep(SECOND_CIRCUIT_AFTER).fuse());
+            let after = Duration::from_millis(
+                SECOND_CIRCUIT_AFTER_MILLIS.load(std::sync::atomic::Ordering::Relaxed),
+            );
+            let mut pause = pin!(self.runtime.sleep(after).fuse());
             futures::select_biased! {
                 ready = first => return ready,
                 () = pause => {}

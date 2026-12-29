@@ -1785,13 +1785,14 @@ impl<R: Runtime> TorClient<R> {
 
     /// GasApp: каталог сети, если он уже есть, — для выдержки расширению
     /// уведомлений iOS (`gasapp-tor/src/excerpt.rs`).
+    ///
+    /// Заодно записывает на диск охранные узлы: сам Arti делает это
+    /// изредка, и сразу после первого запуска файла ещё нет.
     pub fn known_network(&self) -> Option<Arc<tor_netdir::NetDir>> {
-        self.client
-            .running_inner("read the directory")
-            .ok()?
-            .dirmgr
-            .timely_netdir()
-            .ok()
+        let running = self.client.running_inner("read the directory").ok()?;
+        let network = running.dirmgr.timely_netdir().ok()?;
+        let _ = running.guardmgr.store_persistent_state();
+        Some(network)
     }
 
     /// Return a reference to this client's circuit manager.

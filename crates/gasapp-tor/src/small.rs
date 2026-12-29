@@ -24,15 +24,19 @@
 
 use std::io;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
+use std::pin::pin;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use arti_client::{BootstrapBehavior, DirProviderBuilder, StreamPrefs, TorClient};
-use futures::stream::BoxStream;
+use arti_client::{
+    BootstrapBehavior, DataStream, DirProviderBuilder, IsolationToken, StreamPrefs, TorClient,
+};
+use futures::stream::{BoxStream, FuturesUnordered};
 use futures::StreamExt as _;
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::runtime::Runtime;
+use tokio_rustls::client::TlsStream;
 use tor_dirmgr::{DirBootstrapStatus, DirMgrConfig, DirMgrStore, DirProvider};
 use tor_llcrypto::pk::{curve25519, ed25519::Ed25519Identity, rsa::RsaIdentity};
 use tor_netdir::{
@@ -53,6 +57,26 @@ const MAX_AGE: Duration = Duration::from_hours(7 * 24);
 
 /// Ответ сервера длиннее не бывает (выборка — до 768 КБ шифра и обёртка).
 const MAX_ANSWER: usize = 2 * 1024 * 1024;
+
+/// ⚡ Сколько дорог к серверу строить разом, когда готовой нет.
+///
+/// Дорога через Tor — это три цепочки через случайные узлы, и быстрая она или
+/// медленная, решает случай. Из нескольких начатых вместе берётся первая
+/// готовая, остальные закрываются пустыми: сервер по ним не получает ни байта
+/// запроса. 🔐 Узлы у каждой выбраны случайно, как всегда, а охранный узел у
+/// всех один.
+const RACERS: usize = 3;
+
+/// Через сколько рядом с каждой цепочкой начинать вторую: расширению её
+/// скорость важнее лишней постройки (в приложении — 700 мс).
+const SECOND_CIRCUIT_AFTER: Duration = Duration::from_millis(250);
+
+/// Дорога прошлого раза молчит столько — рядом строятся новые.
+const REUSED_PATIENCE: Duration = Duration::from_millis(1_200);
+
+/// Запрос ушёл, а ответа нет столько — он же уходит по следующей готовой.
+/// Выборка ничего не меняет на сервере, повтор безвреден.
+const ANSWER_PATIENCE: Duration = Duration::from_millis(1_500);
 
 /// Вес каждого узла выдержки: одинаковый (см. `excerpt.rs`).
 const EQUAL_WEIGHT: u32 = 1_000;
@@ -117,10 +141,15 @@ impl std::fmt::Debug for SmallClient {
 enum Way {
     Direct,
     Socks(String, u16),
-    Tor {
-        client: Arc<TorClient<Rt>>,
-        onion: (String, u16),
-    },
+    Tor(Box<Onion>),
+}
+
+/// Дорога через Tor до onion-сервиса сервера.
+struct Onion {
+    client: Arc<TorClient<Rt>>,
+    address: (String, u16),
+    /// Изоляция, по которой ответили в прошлый раз: её цепочка ещё цела.
+    known: Mutex<Option<IsolationToken>>,
 }
 
 impl SmallClient {
@@ -186,17 +215,7 @@ impl SmallClient {
                 socks_connect(&mut stream, &self.server.0, self.server.1).await?;
                 self.talk(stream, request).await
             }
-            Way::Tor { client, onion } => {
-                let mut prefs = StreamPrefs::new();
-                prefs.connect_to_onion_services(arti_client::config::BoolOrAuto::Explicit(true));
-                // Данные вместе с открытием потока: на круг через Tor меньше.
-                prefs.optimistic();
-                let stream = client
-                    .connect_with_prefs((onion.0.as_str(), onion.1), &prefs)
-                    .await
-                    .map_err(io::Error::other)?;
-                self.talk(stream, request).await
-            }
+            Way::Tor(onion) => self.exchange_over_tor(onion, request).await,
         }
     }
 
@@ -206,15 +225,109 @@ impl SmallClient {
         stream: S,
         request: &[u8],
     ) -> io::Result<Answer> {
-        let mut stream = self
+        let stream = self
             .tls
             .connector
             .connect(self.tls.server_name.clone(), stream)
             .await?;
-        stream.write_all(request).await?;
-        stream.flush().await?;
-        read_answer(&mut stream).await
+        ask(stream, request).await
     }
+
+    /// Соединение с сервером на своей изоляции: цепочка, поток, TLS.
+    async fn line(
+        &self,
+        onion: &Onion,
+        token: IsolationToken,
+    ) -> io::Result<(IsolationToken, TlsStream<DataStream>)> {
+        let mut prefs = StreamPrefs::new();
+        prefs.connect_to_onion_services(arti_client::config::BoolOrAuto::Explicit(true));
+        prefs.set_isolation(token);
+        // Данные вместе с открытием потока: на круг через Tor меньше.
+        prefs.optimistic();
+        let stream = onion
+            .client
+            .connect_with_prefs((onion.address.0.as_str(), onion.address.1), &prefs)
+            .await
+            .map_err(io::Error::other)?;
+        let stream = self
+            .tls
+            .connector
+            .connect(self.tls.server_name.clone(), stream)
+            .await?;
+        Ok((token, stream))
+    }
+
+    /// Запрос по первой готовой дороге ([`RACERS`]).
+    async fn exchange_over_tor(&self, onion: &Onion, request: &[u8]) -> io::Result<Answer> {
+        let ask_over = |(token, stream)| async move { (token, ask(stream, request).await) };
+        // Дороги, что ещё строятся; готовые про запас; заданные вопросы.
+        let mut lines = FuturesUnordered::new();
+        let mut spare = Vec::new();
+        let mut answers = FuturesUnordered::new();
+        let mut last = io::Error::from(io::ErrorKind::NotConnected);
+
+        let known = onion.known.lock().ok().and_then(|mut known| known.take());
+        lines.extend(known.map(|token| self.line(onion, token)));
+        let mut raced = false;
+        let mut race = known.is_none();
+        let mut patience = pin!(tokio::time::sleep(REUSED_PATIENCE));
+        loop {
+            if race && !raced {
+                raced = true;
+                lines.extend((0..RACERS).map(|_| self.line(onion, IsolationToken::new())));
+            }
+            if lines.is_empty() && answers.is_empty() {
+                match spare.pop() {
+                    Some(line) => answers.push(ask_over(line)),
+                    None if raced => return Err(last),
+                    // Прежняя дорога умерла: новые — сразу.
+                    None => {
+                        race = true;
+                        continue;
+                    }
+                }
+            }
+            tokio::select! {
+                Some(line) = lines.next() => match line {
+                    Ok(line) if answers.is_empty() => {
+                        answers.push(ask_over(line));
+                        patience.set(tokio::time::sleep(ANSWER_PATIENCE));
+                    }
+                    Ok(line) => spare.push(line),
+                    Err(error) => last = error,
+                },
+                Some((token, answer)) = answers.next() => match answer {
+                    Ok(answer) => {
+                        if let Ok(mut known) = onion.known.lock() {
+                            *known = Some(token);
+                        }
+                        return Ok(answer);
+                    }
+                    Err(error) => {
+                        last = error;
+                        answers.extend(spare.pop().map(ask_over));
+                    }
+                },
+                () = &mut patience => {
+                    patience.set(tokio::time::sleep(ANSWER_PATIENCE));
+                    match spare.pop() {
+                        Some(line) => answers.push(ask_over(line)),
+                        None => race = true,
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Запрос и ответ по готовому соединению.
+async fn ask<S: AsyncRead + AsyncWrite + Unpin>(
+    mut stream: S,
+    request: &[u8],
+) -> io::Result<Answer> {
+    stream.write_all(request).await?;
+    stream.flush().await?;
+    read_answer(&mut stream).await
 }
 
 // ---------------------------------------------------------------- HTTP
@@ -469,7 +582,7 @@ impl<R: tor_rtcompat::Runtime> DirProviderBuilder<R> for Fixed {
 }
 
 /// Дескрипторы сервера из выдержки — в памяти процесса.
-struct Carried(std::sync::Mutex<Vec<(String, String)>>);
+struct Carried(Mutex<Vec<(String, String)>>);
 
 impl tor_hsclient::DescStore for Carried {
     fn load(&self, name: &str) -> Option<String> {
@@ -586,7 +699,8 @@ fn tor_way(runtime: &Runtime, excerpt: &str, mut settings: TorSettings) -> Resul
             ))
         })
         .collect();
-    tor_hsclient::set_desc_store(Arc::new(Carried(std::sync::Mutex::new(descriptors))));
+    tor_hsclient::set_second_circuit_after(SECOND_CIRCUIT_AFTER);
+    tor_hsclient::set_desc_store(Arc::new(Carried(Mutex::new(descriptors))));
 
     let targets = webtunnel::Targets::from_bridge_lines(&settings.bridges)
         .allow_private(settings.allow_private_bridges);
@@ -608,7 +722,11 @@ fn tor_way(runtime: &Runtime, excerpt: &str, mut settings: TorSettings) -> Resul
             .create_unbootstrapped()
             .map_err(|_| TorError::Config)
     })?;
-    Ok(Way::Tor { client, onion })
+    Ok(Way::Tor(Box::new(Onion {
+        client,
+        address: onion,
+        known: Mutex::new(None),
+    })))
 }
 
 /// Кладёт охранные узлы приложения в состояние расширения — туда, где их

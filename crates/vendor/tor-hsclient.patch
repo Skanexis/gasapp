@@ -16,7 +16,7 @@ diff tor-hsclient
  use itertools::Itertools;
  use rand::RngExt;
  use tor_bytes::Writeable;
-@@ -116,7 +117,80 @@
+@@ -116,7 +117,92 @@
  type RelayIdForRequeryPeriod = RelayIdFor<RequeryPeriodMap>;
  
  /// Part of `Data` that relates to the HS descriptor
@@ -92,13 +92,25 @@ diff tor-hsclient
 +/// складывались.
 +const SECOND_CIRCUIT_AFTER: Duration = Duration::from_millis(700);
 +
++/// GasApp: то же, но для этого процесса ([`crate::set_second_circuit_after`]).
++static SECOND_CIRCUIT_AFTER_MILLIS: std::sync::atomic::AtomicU64 =
++    std::sync::atomic::AtomicU64::new(SECOND_CIRCUIT_AFTER.as_millis() as u64);
++
++/// GasApp: см. [`crate::set_second_circuit_after`].
++pub(crate) fn set_second_circuit_after(after: Duration) {
++    SECOND_CIRCUIT_AFTER_MILLIS.store(
++        after.as_millis().try_into().unwrap_or(u64::MAX),
++        std::sync::atomic::Ordering::Relaxed,
++    );
++}
++
 +/// GasApp: как часто, ожидая HsDir, смотреть, не добыла ли дескриптор
 +/// соседняя изоляция: сразу после запуска его качают несколько разом.
 +const SHARED_DESC_POLL: Duration = Duration::from_millis(50);
  
  /// Part of `Data` that relates to our information about introduction points
  type DataIpts = HashMap<RelayIdForExperience, IptExperience>;
-@@ -176,7 +250,9 @@
+@@ -176,7 +262,9 @@
      data: &mut Data,
      secret_keys: HsClientSecretKeys,
  ) -> Result<ClientOnionServiceDataTunnel, ConnError> {
@@ -109,7 +121,7 @@ diff tor-hsclient
          &connector.runtime,
          &*connector.circpool,
          netdir,
-@@ -184,9 +260,11 @@
+@@ -184,9 +272,11 @@
          hsid,
          secret_keys,
          (),
@@ -124,7 +136,7 @@ diff tor-hsclient
  }
  
  /// Common context for a single request to connect to a hidden service
-@@ -221,6 +299,8 @@
+@@ -221,6 +311,8 @@
      subcredential: Subcredential,
      /// Mock data
      mocks: M,
@@ -133,7 +145,7 @@ diff tor-hsclient
  }
  
  /// Details of an established rendezvous point
-@@ -437,9 +517,88 @@
+@@ -437,9 +529,91 @@
              runtime,
              secret_keys,
              mocks,
@@ -151,7 +163,10 @@ diff tor-hsclient
 +    ) -> Result<T, E> {
 +        let mut first = pin!(launch().fuse());
 +        {
-+            let mut pause = pin!(self.runtime.sleep(SECOND_CIRCUIT_AFTER).fuse());
++            let after = Duration::from_millis(
++                SECOND_CIRCUIT_AFTER_MILLIS.load(std::sync::atomic::Ordering::Relaxed),
++            );
++            let mut pause = pin!(self.runtime.sleep(after).fuse());
 +            futures::select_biased! {
 +                ready = first => return ready,
 +                () = pause => {}
@@ -222,7 +237,7 @@ diff tor-hsclient
      /// Actually make a HS connection, updating our recorded state as necessary
      ///
      /// Called by the `connect` function in this module.
-@@ -463,13 +622,15 @@
+@@ -463,13 +637,15 @@
  
          let mocks = self.mocks.clone();
  
@@ -239,7 +254,7 @@ diff tor-hsclient
              Ok(tunnel) => tunnel,
              Err(e) => {
                  let is_intro_nack = |e| {
-@@ -484,10 +645,14 @@
+@@ -484,10 +660,14 @@
                      // If any of the errors are an INTRODUCE_NACK,
                      // then it's worth retrying one more time
                      // with a fresh descriptor.
@@ -258,7 +273,7 @@ diff tor-hsclient
                          .then_some(RefetchDescriptor)
                  } else {
                      None
-@@ -498,12 +663,18 @@
+@@ -498,12 +678,18 @@
                          "Introduction to {} NACKed, refetching descriptor and retrying",
                          &self.hsid,
                      );
@@ -278,7 +293,7 @@ diff tor-hsclient
                  } else {
                      return Err(e);
                  }
-@@ -670,7 +841,23 @@
+@@ -670,7 +856,23 @@
              // fecth from this HsDir again
              recent_hsdirs.insert(hsdir, now + self.config.retry.hs_dir_requery_interval());
  
@@ -303,7 +318,7 @@ diff tor-hsclient
                  Ok(desc) => break desc,
                  Err(error) => {
                      if error.should_report_as_suspicious() {
-@@ -733,10 +920,13 @@
+@@ -733,10 +935,13 @@
          //
          // It is safe to dangerously_assume_timely,
          // as descriptor_fetch_attempt has already checked the timeliness of the descriptor.
@@ -319,7 +334,7 @@ diff tor-hsclient
          let ret = data.insert(desc);
          Ok(ret.desc.as_ref().dangerously_assume_timely())
      }
-@@ -777,8 +967,10 @@
+@@ -777,8 +982,10 @@
          );
  
          let circuit = self
@@ -332,7 +347,7 @@ diff tor-hsclient
              .await?;
          let n_hops = circuit.m_num_hops()?;
          let timeout_roundtrip =
-@@ -835,16 +1027,26 @@
+@@ -835,16 +1042,26 @@
          // Validate cc_sendme_inc, if present, is within ±1 of params.cc_sendme_inc.
          ensure_descriptor_compatible_with_params(desc.dangerously_peek(), params)?;
  
@@ -359,7 +374,7 @@ diff tor-hsclient
      ) -> Result<DataTunnel!(R, M), CE> {
          // Maximum number of rendezvous/introduction attempts we'll make
          let max_total_attempts = self
-@@ -967,20 +1169,49 @@
+@@ -967,20 +1184,49 @@
                  // Our HS experts don't consider it important to increase the parallelism:
                  //   https://gitlab.torproject.org/tpo/core/arti/-/issues/913#note_2914444
                  //   https://gitlab.torproject.org/tpo/core/arti/-/issues/913#note_2914445
@@ -413,7 +428,7 @@ diff tor-hsclient
                  let is_single_onion_service = desc.is_single_onion_service();
  
                  let proof_of_work = match pow_client.solve().await {
-@@ -1014,7 +1245,7 @@
+@@ -1014,7 +1260,7 @@
                  );
  
                  let (rendezvous, introduced) =
@@ -422,7 +437,7 @@ diff tor-hsclient
                      .await
                      // TODO: Maybe try, once, to extend-and-reuse the intro circuit.
                      //
-@@ -1087,7 +1318,16 @@
+@@ -1087,7 +1333,16 @@
                      if let Some(intro_index) = error.intro_index() {
                          store_experience(intro_index, Err(error.retry_time()));
                      }
@@ -439,7 +454,7 @@ diff tor-hsclient
  
                      // If we are using proof-of-work DoS mitigation, try harder next time
                      pow_client.increase_effort();
-@@ -1106,8 +1346,7 @@
+@@ -1106,8 +1361,7 @@
      #[instrument(level = "trace", skip_all)]
      async fn establish_rendezvous(&'c self) -> Result<Rendezvous<'c, R, M>, FAE> {
          let (rend_tunnel, rend_relay) = self
@@ -449,7 +464,7 @@ diff tor-hsclient
              .await
              .map_err(|error| FAE::RendezvousCircuitObtain { error })?;
  
-@@ -1228,25 +1467,12 @@
+@@ -1228,25 +1482,12 @@
          &'c self,
          hsdesc: &HsDesc,
          ipt: &UsableIntroPt<'_>,
@@ -476,7 +491,7 @@ diff tor-hsclient
          let rendezvous = rendezvous.take().ok_or_else(|| internal!("no rend"))?;
  
          let rend_pt = rend_pt_identity_for_error(&rendezvous.rend_relay);
-@@ -2203,7 +2429,10 @@
+@@ -2203,7 +2444,10 @@
          /// (it will essentially try two rounds of `intro_rend_connect()`,
          /// once with the cached descriptor, and once with the potentially
          /// new descriptor).
@@ -488,10 +503,9 @@ diff tor-hsclient
  
          // The first introduction will succeed
          let intro_acks = chain!(
-diff tor-hsclient
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -84,6 +84,33 @@
+@@ -84,6 +84,40 @@
  use err::{IntroPtIndex, rend_pt_identity_for_error};
  use state::{Config, MockableConnectorData, Services};
  
@@ -517,6 +531,13 @@ diff tor-hsclient
 +    }
 +}
 +
++/// GasApp: через сколько рядом с медленной цепочкой начинать вторую — для
++/// всего процесса. Расширению уведомлений iOS ждать нечем: оно живёт секунды,
++/// и запаса готовых цепочек у него нет.
++pub fn set_second_circuit_after(after: std::time::Duration) {
++    connect::set_second_circuit_after(after);
++}
++
 +/// GasApp: хранилище, если задано.
 +pub(crate) fn desc_store() -> Option<Arc<dyn DescStore>> {
 +    DESC_STORE.read().ok()?.clone()
@@ -525,7 +546,7 @@ diff tor-hsclient
  /// An object that negotiates connections with onion services
  ///
  /// This can be used by multiple requests on behalf of different clients,
-@@ -105,6 +132,8 @@
+@@ -105,6 +139,8 @@
      circpool: Arc<HsCircPool<R>>,
      /// Information we are remembering about different onion services.
      services: Arc<Mutex<state::Services<D>>>,
@@ -534,7 +555,7 @@ diff tor-hsclient
      /// For mocking in tests of `state.rs`
      mock_for_state: D::MockGlobalState,
  }
-@@ -135,6 +164,7 @@
+@@ -135,6 +171,7 @@
              runtime,
              circpool,
              services: Arc::new(Mutex::new(Services::new(config))),
@@ -542,7 +563,6 @@ diff tor-hsclient
              mock_for_state: (),
          };
          connector.spawn_housekeeping_task(housekeeping_prompt)?;
-diff tor-hsclient
 --- a/src/state.rs
 +++ b/src/state.rs
 @@ -890,6 +890,7 @@

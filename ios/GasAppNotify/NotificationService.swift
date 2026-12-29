@@ -23,9 +23,13 @@ final class NotificationService: UNNotificationServiceExtension {
     private static let holdTor: TimeInterval = 8
     /// Сколько всего даётся приёму: iOS снимает расширение через ~30 с.
     private static let budget: TimeInterval = 24
-    /// Сколько ждать, не проснётся ли приложение само: свёрнутое iOS будит
-    /// тем же пушем, и вторая цепочка Tor не нужна.
-    private static let appWakesWithin: TimeInterval = 0.6
+    /// Свёрнутое приложение iOS будит тем же пушем, и просыпается оно почти
+    /// сразу. Столько приём через Tor ждёт его, чтобы не строить лишних
+    /// цепочек, — и начинает сам.
+    private static let appWakesWithin: TimeInterval = 0.25
+    /// А столько ещё смотрит: проснулось позже — показать уведомление, не
+    /// дожидаясь своего приёма.
+    private static let appWatchedFor: TimeInterval = 1.5
 
     private var reply: Reply?
 
@@ -46,9 +50,14 @@ final class NotificationService: UNNotificationServiceExtension {
         if case .tor = errand.route { hold = Self.holdTor }
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + hold) { reply.send() }
         DispatchQueue.global(qos: .userInitiated).async {
-            if case .tor = errand.route, Self.appWoke(since: arrived) {
-                reply.send()
-                return
+            if case .tor = errand.route {
+                if Self.appWoke(since: arrived, within: Self.appWakesWithin) {
+                    reply.send()
+                    return
+                }
+                DispatchQueue.global(qos: .userInitiated).async {
+                    if Self.appWoke(since: arrived, within: Self.appWatchedFor) { reply.send() }
+                }
             }
             if let wake = Self.wake(errand, spool: spool, arrived: arrived) {
                 _ = try? wakeFetch(errand: wake)
@@ -64,8 +73,8 @@ final class NotificationService: UNNotificationServiceExtension {
 
     /// Проснулось ли приложение от этого же пуша. Отметка чуть раньше — тоже
     /// от него: приложение могло опередить расширение.
-    private static func appWoke(since arrived: Date) -> Bool {
-        let deadline = arrived.addingTimeInterval(appWakesWithin)
+    private static func appWoke(since arrived: Date, within seconds: TimeInterval) -> Bool {
+        let deadline = arrived.addingTimeInterval(seconds)
         repeat {
             if WakeBox.isAwake(since: arrived.addingTimeInterval(-1)) { return true }
             Thread.sleep(forTimeInterval: 0.05)
