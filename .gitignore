@@ -133,6 +133,7 @@ server/deploy/tls/key.pem
 /mac-report/
 /mac-report.zip
 ios/GasApp/Generated/
+ios/GasAppNotify/Generated/
 
 # iOS: проект Xcode генерируется из ios/project.yml (XcodeGen), свои
 # настройки сборки и инструменты проверки — не в git

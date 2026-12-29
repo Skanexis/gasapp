@@ -11,6 +11,13 @@
 	     (ios/Config/*.xcconfig). -->
 	<key>aps-environment</key>
 	<string>$(GASAPP_APS_ENVIRONMENT)</string>
+	<!-- Общие с расширением уведомлений каталог и запись Keychain
+	     (Core/WakeBox.swift). Требует App Groups у App ID и профиля,
+	     выпущенного после её включения (docs/ops/ios-notify-extension.md). -->
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.org.gasapp.messenger</string>
+	</array>
 	<!-- Universal Links: https://gasapp.eu/add/#… открывает приложение.
 	     Требует возможности Associated Domains у App ID и профиля,
 	     выпущенного после её включения (ВЫПУСК-ПРИЛОЖЕНИЯ.md, 2.6). Файл

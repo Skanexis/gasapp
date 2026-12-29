@@ -505,7 +505,9 @@ On that signal the iPhone **fetches the messages in advance, without
 decrypting them**: they wait on the phone encrypted until you enter your
 PIN, and appear at once after you unlock. It fetches them with a separate
 random **notification token** (see below), over the same route as
-everything else: through Tor, if you chose it. The server learns that the
+everything else: through Tor, if you chose it. When GasApp is fully closed,
+a small part of it — the notification extension — does this; it cannot read
+the messages. The server learns that the
 phone is on and online and that the message has reached it. That a message
 **has reached the phone** (not that it was read) is also shown to the
 person who wrote to you, as the second tick — as before, only without

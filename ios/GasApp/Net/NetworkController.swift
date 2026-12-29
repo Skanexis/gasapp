@@ -256,6 +256,7 @@ final class NetworkController: @unchecked Sendable {
         if stopTor { stopEmbeddedTor() }
         // Мост прямого подключения — тоже без замка (запуск ядра, проверка порта).
         if case .direct = chosen { Self.ensureDirectFront() } else { Self.endDirectFront() }
+        Self.onRouteChosen?()
     }
 
     /// Запускает мост прямого подключения (`DirectFront` ядра): анонимные
@@ -309,6 +310,17 @@ final class NetworkController: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         return mode
     }
+
+    /// Мосты, с которыми работает Tor (пусто — без мостов).
+    var bridgesInUse: [String] {
+        lock.lock(); defer { lock.unlock() }
+        return effectiveBridgesLocked()
+    }
+
+    /// Режим или мосты сменились (`WakeKeeper`): расширение уведомлений ходит
+    /// той же дорогой, что приложение. Замыкание, а не вызов: слой сети
+    /// собирается и без приложения.
+    nonisolated(unsafe) static var onRouteChosen: (@Sendable () -> Void)?
 
     /// Выбран Tor, а маршрут ещё закрыт — подключается.
     var isConnectingTor: Bool {

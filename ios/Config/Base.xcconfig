@@ -25,6 +25,11 @@ GASAPP_PINS = MBTjAAasPRzKnp6gIy6c03Yf0VKluvRmF2pfpjwKHpo=,bcrsaCySvCUxMTpgkeRXl
 // Дата, после которой пины не проверяются (как expiration у Android).
 GASAPP_PIN_EXPIRATION = 2027-12-01
 
+// Одобрила ли Apple право расширению убирать уведомление до показа
+// (docs/ops/ios-notify-extension.md, шаг 5). YES — вместе с правом в
+// GasAppNotify/GasAppNotify.entitlements.
+GASAPP_NOTIFY_FILTERING = NO
+
 // Команда разработчика Apple (10 символов, developer.apple.com →
 // Membership). Задаётся в Local.xcconfig, не в git.
 DEVELOPMENT_TEAM =

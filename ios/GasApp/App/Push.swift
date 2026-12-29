@@ -51,6 +51,13 @@ final class Push: NSObject, UNUserNotificationCenterDelegate {
         set { SecureStore.set(newValue ? 1 : 2, for: Self.quietKey) }
     }
 
+    /// Может ли расширение убрать пуш до показа: на это нужно право Apple
+    /// (`GASAPP_NOTIFY_FILTERING` в `Config/Base.xcconfig`,
+    /// `docs/ops/ios-notify-extension.md`). Тогда и у выключенных уведомлений
+    /// сообщения приходят смахнутому приложению; без права — только
+    /// свёрнутому, тихим пушем.
+    let mayHide = (Bundle.main.object(forInfoDictionaryKey: "GASAPPNotifyFiltering") as? String) == "YES"
+
     private var pendingToken: String?
 
     /// После входа: спросить разрешение (один раз) и зарегистрироваться.
@@ -59,6 +66,7 @@ final class Push: NSObject, UNUserNotificationCenterDelegate {
     /// iOS такой пуш не покажет, а приложение разбудит.
     func sync() {
         UNUserNotificationCenter.current().delegate = self
+        WakeKeeper.shared.refresh()
         guard enabled else {
             disable()
             return
@@ -138,9 +146,9 @@ final class Push: NSObject, UNUserNotificationCenterDelegate {
         // Отладочная сборка из Xcode получает токен песочницы APNs;
         // TestFlight и App Store — боевой.
         #if DEBUG
-        let provider: FfiPushProvider = shown ? .apnsSandbox : .apnsSandboxQuiet
+        let provider: FfiPushProvider = shown ? .apnsSandbox : mayHide ? .apnsSandboxHidden : .apnsSandboxQuiet
         #else
-        let provider: FfiPushProvider = shown ? .apns : .apnsQuiet
+        let provider: FfiPushProvider = shown ? .apns : mayHide ? .apnsHidden : .apnsQuiet
         #endif
         guard !sending else { return }
         sending = true
@@ -173,6 +181,16 @@ final class Push: NSObject, UNUserNotificationCenterDelegate {
     func retryPending() {
         guard pendingToken != nil, Date().timeIntervalSince(lastAttempt) > 20 else { return }
         send()
+    }
+
+    /// Запрещены ли уведомления GasApp в настройках iPhone.
+    static func isDenied() async -> Bool {
+        await UNUserNotificationCenter.current().notificationSettings().authorizationStatus == .denied
+    }
+
+    /// Настройки уведомлений GasApp в iPhone.
+    static func openSystemSettings() {
+        if let url = URL(string: UIApplication.openNotificationSettingsURLString) { UIApplication.shared.open(url) }
     }
 
     /// Человек вошёл и видит переписку: показанные «Новое сообщение»

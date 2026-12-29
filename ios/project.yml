@@ -44,6 +44,8 @@ targets:
           - "GasApp.entitlements"
       - path: Base.lproj/LaunchScreen.storyboard
     dependencies:
+      # Расширение уведомлений — внутри приложения.
+      - target: GasAppNotify
       # Ядро: статическая библиотека и заголовки модуля gasappFFI
       # (tools/build-rust-ios.sh). Биндинги Swift — в GasApp/Generated.
       - framework: GasAppCore.xcframework
@@ -83,6 +85,57 @@ targets:
           fi
           if [ ! -f "$SRCROOT/GasApp/Generated/gasapp.swift" ]; then
             echo "error: нет биндингов ядра — запустите tools/build-rust-ios.sh"; exit 1
+          fi
+
+  # Расширение уведомлений: забирает сообщения, когда приложение смахнуто
+  # (GasAppNotify/NotificationService.swift). iOS даёт ему около 24 МБ
+  # памяти, поэтому ядро у него своё, маленькое (crates/gasapp-notify).
+  GasAppNotify:
+    type: app-extension
+    platform: iOS
+    configFiles:
+      Debug: Config/Debug.xcconfig
+      Release: Config/Release.xcconfig
+    sources:
+      - path: GasAppNotify
+        excludes:
+          - "Info.plist"
+          - "GasAppNotify.entitlements"
+          - "Generated/include/**"
+      # Общее с приложением — и ничего больше.
+      - path: GasApp/Core/WakeBox.swift
+    dependencies:
+      - framework: GasAppNotifyCore.xcframework
+        embed: false
+      - sdk: Security.framework
+      - sdk: SystemConfiguration.framework
+      - sdk: CoreFoundation.framework
+      - sdk: UserNotifications.framework
+      - sdk: libc++.tbd
+      - sdk: libresolv.tbd
+      - sdk: libz.tbd
+      - sdk: libiconv.tbd
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.gasapp.messenger.notify
+        INFOPLIST_FILE: GasAppNotify/Info.plist
+        CODE_SIGN_ENTITLEMENTS: GasAppNotify/GasAppNotify.entitlements
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1"
+        # Заголовок ядра расширения — отсюда, а не из XCFramework: у двух
+        # XCFramework с module.modulemap Xcode путает файлы («Multiple
+        # commands produce»).
+        SWIFT_INCLUDE_PATHS: "$(SRCROOT)/GasAppNotify/Generated/include"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+        ENABLE_BITCODE: NO
+        DEAD_CODE_STRIPPING: YES
+    preBuildScripts:
+      - name: "GasApp: биндинги ядра расширения на месте"
+        basedOnDependencyAnalysis: false
+        script: |
+          if [ ! -f "$SRCROOT/GasAppNotify/Generated/gasapp_notify.swift" ]; then
+            echo "error: нет биндингов ядра расширения — запустите tools/build-rust-ios.sh"; exit 1
           fi
 
 schemes:

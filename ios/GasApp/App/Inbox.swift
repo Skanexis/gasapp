@@ -405,6 +405,7 @@ final class Inbox {
             Push.shared.retryPending()
             // И токен, по которому запертое приложение заберёт следующее.
             LockedInbox.shared.register()
+            WakeKeeper.shared.refreshExcerpt()
             // Новое уже сохранено и сейчас покажется; подтверждение сервера и
             // две галочки собеседнику — следом, в фоне (`afterReceiving`).
             afterReceiving(messenger: messenger, device: device)

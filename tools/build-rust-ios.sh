@@ -25,6 +25,10 @@ CRATES="$ROOT/crates"
 BUILD="$ROOT/ios/build"
 XCFRAMEWORK="$ROOT/ios/GasAppCore.xcframework"
 SWIFT_OUT="$ROOT/ios/GasApp/Generated"
+# Ядро расширения уведомлений (crates/gasapp-notify) — отдельной библиотекой:
+# iOS даёт расширению около 24 МБ памяти на всё.
+NOTIFY_XCFRAMEWORK="$ROOT/ios/GasAppNotifyCore.xcframework"
+NOTIFY_OUT="$ROOT/ios/GasAppNotify/Generated"
 
 # Минимальная версия iOS — та же, что у приложения (project.yml).
 # Без неё rustc компонует библиотеку под iOS 10, а C-код (zstd,
@@ -89,20 +93,27 @@ for target in "$DEVICE_TARGET" "${SIM_TARGETS[@]}"; do
   cargo build $CARGO_PROFILE_FLAG \
     --manifest-path "$CRATES/Cargo.toml" -p gasapp-ffi --target "$target" \
     --features vendored-openssl
+  # Отдельным вызовом: вместе cargo собрал бы Tor приложения с набором
+  # возможностей расширения.
+  # shellcheck disable=SC2086
+  cargo build $CARGO_PROFILE_FLAG \
+    --manifest-path "$CRATES/Cargo.toml" -p gasapp-notify --target "$target"
 done
 
 # --- Объединение симуляторных срезов ----------------------------------------
 
-rm -rf "$BUILD" "$XCFRAMEWORK"
+rm -rf "$BUILD" "$XCFRAMEWORK" "$NOTIFY_XCFRAMEWORK"
 mkdir -p "$BUILD/sim" "$BUILD/device"
 
-cp "$CRATES/target/$DEVICE_TARGET/$PROFILE/libgasapp.a" "$BUILD/device/libgasapp.a"
+for lib in libgasapp.a libgasapp_notify.a; do
+  cp "$CRATES/target/$DEVICE_TARGET/$PROFILE/$lib" "$BUILD/device/$lib"
 
-SIM_INPUTS=()
-for target in "${SIM_TARGETS[@]}"; do
-  SIM_INPUTS+=("$CRATES/target/$target/$PROFILE/libgasapp.a")
+  SIM_INPUTS=()
+  for target in "${SIM_TARGETS[@]}"; do
+    SIM_INPUTS+=("$CRATES/target/$target/$PROFILE/$lib")
+  done
+  lipo -create "${SIM_INPUTS[@]}" -output "$BUILD/sim/$lib"
 done
-lipo -create "${SIM_INPUTS[@]}" -output "$BUILD/sim/libgasapp.a"
 
 echo
 echo "срезы симулятора объединены:"
@@ -115,8 +126,8 @@ lipo -info "$BUILD/sim/libgasapp.a"
 
 echo
 echo "генерация биндингов Swift"
-rm -rf "$SWIFT_OUT"
-mkdir -p "$SWIFT_OUT"
+rm -rf "$SWIFT_OUT" "$NOTIFY_OUT"
+mkdir -p "$SWIFT_OUT" "$NOTIFY_OUT/include"
 
 # Генератор собирается для самого Mac и тянет те же зависимости ядра
 # (SQLCipher → OpenSSL), а системного OpenSSL в macOS нет — отсюда
@@ -131,7 +142,17 @@ mkdir -p "$SWIFT_OUT"
     --bin uniffi-bindgen -- \
     generate --library "$BUILD/device/libgasapp.a" \
     --language swift --out-dir "$SWIFT_OUT"
+  cargo run -p gasapp-ffi --features vendored-openssl \
+    --bin uniffi-bindgen -- \
+    generate --library "$BUILD/device/libgasapp_notify.a" \
+    --language swift --out-dir "$NOTIFY_OUT"
 )
+
+# Заголовок и модуль расширения — рядом с его биндингами: на них указывает
+# SWIFT_INCLUDE_PATHS (ios/project.yml).
+mv "$NOTIFY_OUT"/*.h "$NOTIFY_OUT/include/"
+cat "$NOTIFY_OUT"/*.modulemap > "$NOTIFY_OUT/include/module.modulemap"
+rm -f "$NOTIFY_OUT"/*.modulemap
 
 # Заголовки уезжают в XCFramework, .swift остаётся в проекте.
 mkdir -p "$BUILD/headers"
@@ -151,9 +172,16 @@ xcodebuild -create-xcframework \
   -library "$BUILD/sim/libgasapp.a"    -headers "$BUILD/headers" \
   -output "$XCFRAMEWORK"
 
+xcodebuild -create-xcframework \
+  -library "$BUILD/device/libgasapp_notify.a" \
+  -library "$BUILD/sim/libgasapp_notify.a" \
+  -output "$NOTIFY_XCFRAMEWORK"
+
 echo
 echo "готово: $XCFRAMEWORK"
 echo "        $SWIFT_OUT"
+echo "        $NOTIFY_XCFRAMEWORK"
+echo "        $NOTIFY_OUT"
 echo
 echo "⚠️  Воспроизводимая сборка под iOS недостижима (ADR-020):"
 echo "    Xcode встраивает пути и метки времени, которые мы не контролируем."

@@ -171,6 +171,10 @@ final class AppModel {
         Push.shared.clearDelivered()
         // Отправленное до блокировки могло дойти, пока приложение спало.
         ReachWatcher.shared.kick(after: 3)
+        // Расширение уведомлений ходит той же дорогой, что приложение: сменили
+        // её в настройках — поручение меняется сразу.
+        NetworkController.onRouteChosen = { Task { @MainActor in WakeKeeper.shared.refresh() } }
+        WakeKeeper.shared.refresh()
         // Автоматическая копия на сервер — раз в сутки, при входе, когда
         // первые экраны уже прочитаны.
         AutoBackup.shared.reload()
@@ -234,6 +238,7 @@ final class AppModel {
         WebAppStores.forget()
         Background.detach { closeTorWebPort() }
         CoreStore.shared.wipe()
+        WakeKeeper.shared.forget()
         phase = .onboarding
     }
 
@@ -328,6 +333,9 @@ final class AppModel {
             // 🔋 Свёрнутому Tor — малый запас цепочек и ни одного открытого
             // потока (как на Android, `AppVisibility`).
             torAppForeground(foreground: false)
+            // Приложение могут смахнуть в любой миг: расширению — свежая
+            // дорога.
+            WakeKeeper.shared.refresh()
             // Накопленные замеры скорости — в мониторинг, пока сеть ещё есть.
             PerfReports.shared.sendNow()
             backgroundSince = backgroundSince ?? Date()

@@ -122,6 +122,8 @@
 			</dict>
 		</dict>
 	</dict>
+	<key>GASAPPNotifyFiltering</key>
+	<string>$(GASAPP_NOTIFY_FILTERING)</string>
 	<key>GASAPPEvidenceKey</key>
 	<string>$(GASAPP_EVIDENCE_KEY)</string>
 	<key>UIBackgroundModes</key>

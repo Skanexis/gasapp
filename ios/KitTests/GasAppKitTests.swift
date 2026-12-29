@@ -77,6 +77,39 @@ final class PinPolicyTests: XCTestCase {
     }
 }
 
+/// Поручение расширению уведомлений (`WakeBox`).
+final class WakeBoxTests: XCTestCase {
+    private func errand(_ route: WakeBox.Errand.Route) -> WakeBox.Errand {
+        WakeBox.Errand(serverHost: "api.gasapp.eu", serverPort: 443, pins: ["a", "b"], pinsExpireMillis: 5,
+                       route: route, device: "d", token: Data([1, 2]), hidesNotification: false)
+    }
+
+    override func tearDown() { WakeBox.clear() }
+
+    /// 🔐 Дорога читается той же, что записана: выбранный Tor не превращается
+    /// в прямое соединение.
+    func testTheRouteSurvives() {
+        for route in [WakeBox.Errand.Route.direct, .socks(host: "127.0.0.1", port: 9050),
+                      .tor(onion: "x.onion:443", bridges: ["webtunnel 1"])] {
+            WakeBox.save(errand(route))
+            XCTAssertEqual(WakeBox.errand(), errand(route))
+        }
+    }
+
+    func testARevokedOrForeignErrandIsNotRead() {
+        var foreign = errand(.direct)
+        foreign.version += 1
+        WakeBox.save(foreign)
+        XCTAssertNil(WakeBox.errand())
+        WakeBox.save(errand(.direct))
+        WakeBox.save(nil)
+        XCTAssertNil(WakeBox.errand())
+        WakeBox.save(errand(.direct))
+        WakeBox.clear()
+        XCTAssertNil(WakeBox.errand())
+    }
+}
+
 final class SendModeTests: XCTestCase {
     func testOrderMatchesAndroid() {
         XCTAssertEqual(SendMode.decide(keyChanged: true, replaced: true, keyConfirmed: true, request: true, blocked: true), .blocked)

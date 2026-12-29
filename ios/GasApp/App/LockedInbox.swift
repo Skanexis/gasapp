@@ -7,7 +7,9 @@ import UIKit
 /// уведомлений и ждут входа, не расшифрованные (`gasapp-ffi/src/spool.rs`).
 ///
 /// Два повода забрать: пуш разбудил свёрнутое приложение (`PushWake`) и
-/// открылся экран PIN (`AppModel`). После PIN копилка разбирается первой,
+/// открылся экран PIN (`AppModel`). Смахнутое приложение iOS не будит — за
+/// него забирает расширение уведомлений, в ту же копилку (`WakeBox`).
+/// После PIN копилка разбирается первой,
 /// без сети, — новое на экране сразу, а не после первого круга через Tor.
 /// Забранное сервер считает дошедшим до телефона, и собеседник видит
 /// вторую галочку, хотя приложение не открывали.
@@ -15,8 +17,8 @@ import UIKit
 /// 🔐 Ключей без PIN нет и здесь: в копилке — тот же шифр, что на сервере.
 /// Токен лежит в Keychain («после первой разблокировки, только на этом
 /// телефоне») и умеет одно — забрать шифр; подтвердить приём (удалить с
-/// сервера) может только подпись после входа. Каталог — внутри данных
-/// приложения: стирание аккаунта уносит и его.
+/// сервера) может только подпись после входа. Стирание аккаунта уносит и
+/// копилку (`WakeBox.clear`).
 @MainActor
 final class LockedInbox {
     static let shared = LockedInbox()
@@ -33,14 +35,39 @@ final class LockedInbox {
 
     private init() {}
 
-    /// Каталог копилки. 🔐 `completeUnlessOpen`: запертый телефон может
+    /// Каталог копилки: общий с расширением, а в сборке без группы — внутри
+    /// данных приложения. 🔐 `completeUnlessOpen`: запертый телефон может
     /// положить новый файл, а прочесть закрытый — нет.
     nonisolated private static func directory() -> URL {
-        let dir = CoreStore.shared.dataDirectory.appendingPathComponent("spool", isDirectory: true)
+        let own = CoreStore.shared.dataDirectory.appendingPathComponent("spool", isDirectory: true)
+        if let shared = WakeBox.spool {
+            moveAside(from: own, to: shared)
+            return shared
+        }
         try? FileManager.default.createDirectory(
-            at: dir, withIntermediateDirectories: true,
+            at: own, withIntermediateDirectories: true,
             attributes: [.protectionKey: FileProtectionType.completeUnlessOpen])
-        return dir
+        return own
+    }
+
+    /// Обновились с версии, где копилка была внутри приложения: забранное до
+    /// обновления переезжает. Не вышло — не потеря: конверты целы на сервере
+    /// до подтверждения.
+    nonisolated private static func moveAside(from old: URL, to new: URL) {
+        let files = FileManager.default
+        guard files.fileExists(atPath: old.path) else { return }
+        for file in (try? files.contentsOfDirectory(at: old, includingPropertiesForKeys: nil)) ?? [] {
+            try? files.moveItem(at: file, to: new.appendingPathComponent(file.lastPathComponent))
+        }
+        try? files.removeItem(at: old)
+    }
+
+    /// Устройство и токен, которые сервер уже знает, — для расширения
+    /// уведомлений (`WakeKeeper`).
+    static var knownToken: (device: String, token: Data)? {
+        guard SecureStore.int(knownKey) == 1, let token = SecureStore.data(tokenKey),
+              let owner = SecureStore.data(deviceKey) else { return nil }
+        return (String(decoding: owner, as: UTF8.self), token)
     }
 
     // MARK: - Токен
@@ -58,6 +85,7 @@ final class LockedInbox {
             Task { @MainActor in
                 LockedInbox.shared.registering = false
                 LockedInbox.shared.registered = named
+                if named { WakeKeeper.shared.refresh() }
             }
         }
     }

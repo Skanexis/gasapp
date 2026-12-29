@@ -392,6 +392,8 @@ final class CoreStore: @unchecked Sendable {
         Biometric.disable()
         VaultFiles.clearOpened()
         try? FileManager.default.removeItem(at: dataDirectory)
+        // Общее с расширением уведомлений: токен, копилка, узлы Tor.
+        WakeBox.clear()
         SecureStore.removeAll()
     }
 

@@ -20,6 +20,9 @@ struct SettingsScreen: View {
     @State private var wipeAfterTen = PinAttempts.wipeEnabled
     @State private var pushEnabled = Push.shared.enabled
     @State private var pushQuiet = Push.shared.receivesQuietly
+    /// Уведомления запрещены в настройках iPhone: тогда iOS не запускает и
+    /// расширение, и смахнутому приложению сообщения не приходят.
+    @State private var pushDenied = false
     @State private var currentProxy: FfiProxy?
     @State private var biometricOn = Biometric.enabled
     @State private var askPinForBiometric = false
@@ -108,6 +111,18 @@ struct SettingsScreen: View {
             } catch {
                 self.error = L10n.t("Не удалось сохранить фото", "Could not save the photo", "Impossibile salvare la foto")
             }
+        }
+    }
+
+    /// Запрещены в iPhone: что из этого следует и где разрешить.
+    private var deniedRow: some View {
+        Button { Push.openSystemSettings() } label: {
+            SettingRow(icon: "exclamationmark.triangle.fill", tone: .peach,
+                       title: L10n.t("Запрещены в настройках iPhone", "Blocked in iPhone Settings", "Bloccate nelle Impostazioni"),
+                       detail: L10n.t("Если смахнуть GasApp, сообщения не придут. Разрешить",
+                                      "If you swipe GasApp away, messages won’t arrive. Allow",
+                                      "Se chiudi GasApp, i messaggi non arrivano. Consenti"),
+                       external: true)
         }
     }
 
@@ -228,6 +243,7 @@ struct SettingsScreen: View {
                         Push.shared.sync()
                     }
                     if !pushEnabled { quietToggle }
+                    if pushEnabled && pushDenied { deniedRow }
                 } header: {
                     Text(L10n.t("Связь", "Connection", "Connessione")).gasLabel()
                 } footer: {
@@ -544,6 +560,7 @@ struct SettingsScreen: View {
         }
         .task { await load() }
         .task { await photos.reloadOwn() }
+        .task { pushDenied = await Push.isDenied() }
         .onAppear { Task { await load() } }
         // Ядро принимает до 96 КБ; 90 — с запасом.
         .avatarPicker($photoSource, side: 512, limit: 90_000, onFailure: {

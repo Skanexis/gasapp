@@ -25,7 +25,9 @@ import UIKit
 /// Нагрузка пуша прежняя и постоянная, без данных: `content-available`
 /// лишь разрешает iOS разбудить приложение. iOS решает сама — и не будит
 /// закрытое смахиванием приложение и в режиме энергосбережения: тогда
-/// очередь забирается, когда приложение откроют, ещё на экране PIN.
+/// очередь забирает расширение уведомлений (`ios/GasAppNotify`), а если
+/// уведомления запрещены в настройках iPhone — экран PIN, когда приложение
+/// откроют.
 @MainActor
 final class PushWake {
     static let shared = PushWake()
@@ -56,6 +58,7 @@ final class PushWake {
 
     /// Пуш пришёл (`AppDelegate`). На экране — просто приём сейчас.
     func woke(_ completion: @escaping (UIBackgroundFetchResult) -> Void) {
+        WakeBox.noteAwake()
         guard UIApplication.shared.applicationState == .background else {
             Inbox.shared.hurry()
             completion(.noData)
@@ -108,7 +111,14 @@ final class PushWake {
             // Напрямую: соединение, открытое до фона, уже мертво.
             PlatformTransport.resetConnections()
         }
-        defer { if viaTor { warmedAt = Date() } }
+        defer {
+            if viaTor {
+                warmedAt = Date()
+                // Узлы для расширения — свежими и у того, кто приложение
+                // подолгу не открывает.
+                WakeKeeper.shared.refreshExcerpt()
+            }
+        }
 
         let left = max(4, deadline.timeIntervalSinceNow - 4)
         guard unlocked else { return await LockedInbox.shared.fetch(upTo: left) > 0 }

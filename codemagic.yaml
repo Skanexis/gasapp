@@ -143,13 +143,40 @@ workflows:
             rm -f /tmp/dist.p12
             mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
             mv /tmp/gasapp.mobileprovision "$HOME/Library/MobileDevice/Provisioning Profiles/gasapp-appstore.mobileprovision"
+            # Профиль расширения уведомлений — свой: у него другой Bundle ID
+            # (docs/ops/ios-notify-extension.md). Проверка — до сборки: без
+            # него она падала бы на подписи через полчаса.
+            if [ -z "${IOS_NOTIFY_PROFILE:-}" ]; then
+              echo "✘ Нет переменной IOS_NOTIFY_PROFILE — профиль расширения уведомлений"
+              echo "  (docs/ops/ios-notify-extension.md, шаги 1–4). Codemagic → gasapp →"
+              echo "  App settings → Environment variables → группа app_store."
+              exit 1
+            fi
+            printf '%s' "$IOS_NOTIFY_PROFILE" | tr -d '[:space:]' | base64 --decode > /tmp/gasapp-notify.mobileprovision
+            echo "  профиль расширения: $(shasum -a 256 /tmp/gasapp-notify.mobileprovision | cut -c1-12)"
+            mv /tmp/gasapp-notify.mobileprovision "$HOME/Library/MobileDevice/Provisioning Profiles/gasapp-notify-appstore.mobileprovision"
+            # Оба профиля обязаны знать общую группу и свой Bundle ID:
+            # перепутанные или выпущенные до её включения видны сразу.
+            for pair in "gasapp-appstore:org.gasapp.messenger" "gasapp-notify-appstore:org.gasapp.messenger.notify"; do
+              plist="$(security cms -D -i "$HOME/Library/MobileDevice/Provisioning Profiles/${pair%%:*}.mobileprovision")"
+              id="$(printf '%s' "$plist" | plutil -extract Entitlements.application-identifier raw -o - -)"
+              [ "${id#*.}" = "${pair#*:}" ] || { echo "✘ ${pair%%:*}: профиль для ${id#*.}, а нужен для ${pair#*:}"; exit 1; }
+              printf '%s' "$plist" | grep -q "group.org.gasapp.messenger" || {
+                echo "✘ ${pair%%:*}: в профиле нет группы group.org.gasapp.messenger — включите App Groups"
+                echo "  у этого App ID и выпустите профиль заново (docs/ops/ios-notify-extension.md)"
+                exit 1
+              }
+            done
           else
             # Обычный путь: ключ API сам создаёт сертификат (из
             # CERTIFICATE_PRIVATE_KEY — один и тот же каждый раз) и профиль.
             export APP_STORE_CONNECT_ISSUER_ID="$ASC_ISSUER_ID"
             export APP_STORE_CONNECT_KEY_IDENTIFIER="$ASC_KEY_ID"
             export APP_STORE_CONNECT_PRIVATE_KEY="$ASC_KEY_P8"
-            app-store-connect fetch-signing-files org.gasapp.messenger               --type IOS_APP_STORE --create               --certificate-key "$CERTIFICATE_PRIVATE_KEY"
+            for id in org.gasapp.messenger org.gasapp.messenger.notify; do
+              app-store-connect fetch-signing-files "$id" --type IOS_APP_STORE --create \
+                --certificate-key "$CERTIFICATE_PRIVATE_KEY"
+            done
             keychain add-certificates
           fi
           xcode-project use-profiles --project ios/GasApp.xcodeproj
