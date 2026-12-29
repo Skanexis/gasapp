@@ -242,6 +242,14 @@ const TOR_CONNECT_HEDGE_FLOOR: Duration = Duration::from_secs(4);
 /// раньше «зависло» ([`TOR_STALL_AFTER`]).
 const TOR_HEDGE_CEILING: Duration = Duration::from_secs(6);
 
+/// ⚡ Сколько ждать хоть байта от линии сразу после возврата в приложение:
+/// пока оно спало, соединение до узла Tor умирает чаще всего, а человек
+/// смотрит на экран. Живая линия отзывается за доли секунды.
+const LINE_SILENT_ON_RETURN: Duration = Duration::from_millis(2_500);
+
+/// Сколько после возврата считать его недавним.
+const RETURN_WINDOW: Duration = Duration::from_secs(15);
+
 /// Настройки встроенного Tor.
 #[derive(Debug, Clone)]
 pub struct TorSettings {
@@ -716,7 +724,9 @@ impl EmbeddedTor {
     pub fn set_foreground(&self, foreground: bool) {
         self.warm.set_background(!foreground);
         self.paths.shared.set_background(!foreground);
-        if !foreground {
+        if foreground {
+            self.paths.note_return();
+        } else {
             self.site_warm.cool();
         }
     }
@@ -1250,12 +1260,15 @@ struct Paths {
     hedging: hedge::Hedging,
     /// Соединения до узлов Tor, поверх которых идёт всё остальное.
     wire: wire::Wire,
+    /// Когда приложение последний раз вернули на экран.
+    returned: Mutex<Option<Instant>>,
 }
 
 impl Paths {
     fn new(warm: Arc<WarmPool>, wire: wire::Wire) -> Arc<Self> {
         Arc::new(Self {
             wire,
+            returned: Mutex::new(None),
             groups: Groups::default(),
             shared: shared::Shared::default(),
             warm,
@@ -1263,6 +1276,27 @@ impl Paths {
             hedging: hedge::Hedging::new(TOR_HEDGE_FLOOR, TOR_HEDGE_CEILING)
                 .with_connect_floor(TOR_CONNECT_HEDGE_FLOOR),
         })
+    }
+
+    /// Приложение вернули на экран — первые запросы проверяют линию строже
+    /// ([`LINE_SILENT_ON_RETURN`]).
+    fn note_return(&self) {
+        if let Ok(mut returned) = self.returned.lock() {
+            *returned = Some(Instant::now());
+        }
+    }
+
+    /// Сколько ждать хоть байта от линии после запроса.
+    fn line_patience(&self) -> Duration {
+        let just_returned = self
+            .returned
+            .lock()
+            .is_ok_and(|at| at.is_some_and(|at| at.elapsed() < RETURN_WINDOW));
+        if just_returned {
+            LINE_SILENT_ON_RETURN
+        } else {
+            bridge::LINE_SILENT_AFTER
+        }
     }
 
     /// Всё — на выброс; запас строится заново сразу.
@@ -2421,6 +2455,10 @@ impl<R: tor_rtcompat::Runtime> Connector for Arti<R> {
     /// достроится своя.
     fn spare_ready(&self, target: &Target) -> bool {
         self.paths.warm.fresh(&(target.host.clone(), target.port)) > 0
+    }
+
+    fn line_patience(&self) -> Duration {
+        self.paths.line_patience()
     }
 
     fn line_silent(&self, since: Instant) -> bool {

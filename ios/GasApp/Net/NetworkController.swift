@@ -671,13 +671,18 @@ final class NetworkController: @unchecked Sendable {
                 // порт Tor перезапускался целиком, и каждый вход после фона
                 // ждал загрузки каталога и всех цепочек с нуля. Теперь —
                 // только порты, на тех же номерах (`reopenTorPorts`).
+                let portDied = status.running && !NetworkController.portAlive(status.port)
                 let alive = status.running
-                    && (NetworkController.portAlive(status.port)
-                        || (reopenTorPorts() && NetworkController.portAlive(status.port)))
+                    && (!portDied || (reopenTorPorts() && NetworkController.portAlive(status.port)))
                 if alive {
                     if status.ready {
                         // Жив — только открыть маршрут (если закрыт) и прогреть.
                         _ = await self?.awaitTor(timeout: 5) { _ in }
+                        // 🔴 Маршрут всё это время считался открытым, и первые
+                        // запросы после возврата уже получили отказ от мёртвого
+                        // порта. Порт ожил за доли секунды, а приём повторялся
+                        // по своей паузе — через четыре.
+                        if portDied { NetworkController.wakeRequests() }
                         return
                     }
                     // ⚡ Ещё подключается после недавнего запуска: прогрев на
@@ -781,16 +786,21 @@ final class NetworkController: @unchecked Sendable {
         if wasClosed {
             // ⚡ Прогрев: сразу запрос — цепочка и соединение с сервером
             // строятся сейчас, а не тогда, когда человек нажмёт «Отправить».
+            Self.wakeRequests()
+        }
+    }
+
+    /// Путь к серверу появился: всё, что ждёт паузы после неудачи, — сейчас.
+    private static func wakeRequests() {
+        Task { @MainActor in
+            Inbox.shared.hurry()
             // Сокет уведомлений мог «спать» в паузе после неудач, пока Tor
             // подключался, — будить сразу: новое придёт мгновенно.
-            Task { @MainActor in
-                Inbox.shared.hurry()
-                NotificationSocket.shared.reconnectNow()
-                // Написанное, пока Tor подключался, — сразу: прежде оно
-                // ждало удачного приёма (через Tor секунды) или паузы
-                // повтора очереди, выросшей за время подключения до минуты.
-                Outbox.shared.kick()
-            }
+            NotificationSocket.shared.reconnectNow()
+            // Написанное, пока Tor подключался, — сразу: прежде оно
+            // ждало удачного приёма (через Tor секунды) или паузы
+            // повтора очереди, выросшей за время подключения до минуты.
+            Outbox.shared.kick()
         }
     }
 

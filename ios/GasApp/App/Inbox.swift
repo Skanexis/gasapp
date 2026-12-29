@@ -239,7 +239,7 @@ final class Inbox {
         // ответ с конвертами, и с закрытым сокетом (iOS через Tor) полоса
         // говорила «Нет связи» до следующего обычного приёма — до минуты.
         NetworkController.shared.requestSucceeded()
-        failuresInRow = 0
+        forgetFailures()
         setLastError(nil)
         if report.envelopes > 0 {
             quickEmpties = 0
@@ -376,7 +376,7 @@ final class Inbox {
         // после «Tor tramite bridge… 85%»). Сбои, бывшие до подключения,
         // к новому маршруту отношения не имеют — счёт заново.
         if network.isConnectingTor {
-            failuresInRow = 0
+            forgetFailures()
             setLastError(nil)
             return
         }
@@ -397,7 +397,7 @@ final class Inbox {
                 perfAppEvent(event: .caughtUp, value: elapsedMillis(since: at))
             }
             network.requestSucceeded()
-            failuresInRow = 0
+            forgetFailures()
             setLastError(nil)
             // Сервер отвечает — очередь отправки в путь (если что-то ждёт).
             Outbox.shared.kick()
@@ -437,6 +437,8 @@ final class Inbox {
             }
             network.requestFailed()
             failuresInRow += 1
+            let since = failingSince ?? Date()
+            failingSince = since
             // 🔋 Сети нет вовсе — не опрашивать каждые несколько секунд:
             // вернувшаяся сеть разбудит приём сама (`NetworkController`).
             if !deviceOnline {
@@ -448,8 +450,12 @@ final class Inbox {
             // повтор почти сразу и без «Нет связи». Прежде одна ошибка
             // держала «Нет связи» до следующего удачного приёма — до минуты,
             // хотя Tor уже был подключён.
-            if failuresInRow < 2 {
-                interval = Self.fastInterval
+            //
+            // ⚡ И повтор — через секунду-две, а не через четыре: человек
+            // смотрит на экран, а вторая попытка почти всегда проходит.
+            // «Нет связи» от этого раньше не появляется.
+            if failuresInRow < 2 || Date().timeIntervalSince(since) < Self.fastInterval {
+                interval = failuresInRow < 2 ? 1 : 2
                 return
             }
             // Через Tor сбой подряд — чаще всего перестройка цепочки, секунды.
@@ -566,11 +572,19 @@ final class Inbox {
 
     /// Сбоев приёма подряд: «Нет связи» — только со второго.
     private var failuresInRow = 0
+    /// Когда начались сбои подряд; `nil` — их нет.
+    private var failingSince: Date?
+
+    /// Сервер ответил (или путь к нему строится заново) — счёт с начала.
+    private func forgetFailures() {
+        failuresInRow = 0
+        failingSince = nil
+    }
 
     /// Сервер ответил по другому пути (сокет уведомлений открыт): связь
     /// есть — старая ошибка приёма больше не правда.
     func serverReachable() {
-        failuresInRow = 0
+        forgetFailures()
         Outbox.shared.kick()
         setLastError(nil)
     }

@@ -121,7 +121,11 @@ pub(crate) trait Connector: Send + Sync + 'static {
 /// Сколько после запроса ждать хоть байта от линии, прежде чем счесть
 /// мёртвой её саму ([`Connector::line_silent`]). ⚡ Вдвое раньше, чем
 /// «зависло» у одного пути: медленная цепочка молчит, а живая линия — нет.
-const LINE_SILENT_AFTER: Duration = Duration::from_secs(5);
+pub(crate) const LINE_SILENT_AFTER: Duration = Duration::from_secs(5);
+
+/// Первый байт кадра `ping` сокета уведомлений (RFC 6455: последний кадр,
+/// код 9). На него сервер отвечает всегда — в отличие от прочих кадров.
+const PING_FRAME: u8 = 0x89;
 
 /// Открытие тянется дольше — и запасной путь уже готов
 /// ([`Connector::spare_ready`]): берётся он.
@@ -582,7 +586,8 @@ struct Relay<'a, C: Connector> {
     /// Копия текущего запроса уже уходила.
     hedged: bool,
     /// Когда проверить, жива ли сама линия ([`LINE_SILENT_AFTER`]); `None` —
-    /// проверена, либо запросу положено молчать (долгий опрос).
+    /// проверена, либо ответа и не должно быть (долгий опрос, кадры сокета,
+    /// кроме пинга).
     line_at: Option<tokio::time::Instant>,
     /// Запасной поток открывается.
     spare_opening: Option<SpareOpening<'a, C::Stream>>,
@@ -616,8 +621,7 @@ impl<'a, C: Connector> Relay<'a, C> {
 
     /// Когда проверить, жива ли сама линия.
     fn line_deadline(&self) -> Option<tokio::time::Instant> {
-        self.line_at
-            .filter(|_| self.watching && self.asked.is_some())
+        self.line_at.filter(|_| self.asked.is_some())
     }
 
     /// Мертва ли линия: с запроса — ни байта ни от кого. Возвращает, с какого
@@ -699,13 +703,17 @@ impl<'a, C: Connector> Relay<'a, C> {
         let now = tokio::time::Instant::now();
         self.asked = Some(now);
         // Долгому опросу положено молчать, и тогда молчит, может быть, и линия.
-        self.line_at = self.started.and_then(|_| {
-            now.checked_add(
+        // ⚡ А сокет уведомлений сам спрашивает, жив ли он: прежде пинг в
+        // мёртвую линию ждал ответа двенадцать секунд, и всё это время новое
+        // не приходило.
+        let pinged = !self.watching && chunk.first() == Some(&PING_FRAME);
+        self.line_at = (self.started.is_some() || pinged)
+            .then(|| {
                 self.connector
                     .line_patience()
-                    .saturating_add(drain(self.sent)),
-            )
-        });
+                    .saturating_add(drain(self.sent))
+            })
+            .and_then(|patience| now.checked_add(patience));
         None
     }
 
@@ -1644,9 +1652,36 @@ mod tests {
         };
         let plain = b"GET /v1/kt/heads HTTP/1.1\r\nHost: x\r\n\r\n";
         let poll = b"GET /v1/messages/x?wait=20 HTTP/1.1\r\nHost: x\r\n\r\n";
+        let socket = b"GET /v1/ws/x HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n\r\n";
         assert_eq!(ask(plain, true).await.1, 1, "мёртвая линия не замечена");
         assert_eq!(ask(plain, false).await, (false, 0), "живая — ждём");
         assert_eq!(ask(poll, true).await, (false, 0), "опросу положено молчать");
+        assert_eq!(ask(socket, true).await, (false, 0), "сокету — тоже");
+    }
+
+    /// ⚡ Пинг сокета уведомлений остался без единого байта — линия мертва;
+    /// прочие его кадры ответа не ждут.
+    #[tokio::test]
+    async fn an_unanswered_socket_ping_reveals_a_dead_line() {
+        for (frame, lost) in [(PING_FRAME, 1), (0x81, 0)] {
+            let (port, connector) = lined_bridge(true).await;
+            let (mut socket, _) = request(port, "gasapp.example.org").await;
+            socket
+                .write_all(b"GET /v1/ws/x HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n\r\n")
+                .await
+                .expect("рукопожатие");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            socket
+                .write_all(&[frame, 0x80, 1, 2, 3, 4])
+                .await
+                .expect("кадр");
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            assert_eq!(
+                connector.lost.load(std::sync::atomic::Ordering::SeqCst),
+                lost,
+                "кадр {frame:#x}"
+            );
+        }
     }
 
     /// Основной путь сразу отказал — запасной открывается тут же, и
