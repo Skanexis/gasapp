@@ -2528,6 +2528,12 @@ async fn a_part_is_paid_for_its_own_place() {
     short.total = 300;
     assert_eq!(short.send(&state, 0).await, (StatusCode::OK, None));
     assert_eq!(short.send(&state, 1).await.0, StatusCode::CONFLICT);
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM attachments WHERE payload = ANY($1)")
+        .bind(&short.pieces)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0, "негодные части остались на диске");
 
     let mut huge = InParts::new(&[&[8; 100]]);
     huge.total = 200 << 20;

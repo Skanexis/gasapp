@@ -1501,8 +1501,9 @@ pub async fn store_attachment_part(
     }
     store_attachment(pool, part.part_id, part.payload, part.part_ttl_seconds).await?;
 
-    let waiting: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM attachments WHERE attachment_id = ANY($1) AND expires_at > now()",
+    let (waiting, bytes): (i64, i64) = sqlx::query_as(
+        "SELECT count(*), COALESCE(sum(octet_length(payload)), 0)::BIGINT
+         FROM attachments WHERE attachment_id = ANY($1) AND expires_at > now()",
     )
     .bind(part.parts)
     .fetch_one(pool)
@@ -1511,6 +1512,15 @@ pub async fn store_attachment_part(
         // Меньше — ещё не все либо соседняя часть только что собрала файл.
         let live = attachment_is_live(pool, part.blob_id).await?;
         return Ok(live.then_some(part.blob_id));
+    }
+    // 🔐 Длина — до сборки: части, которых вместе заведомо больше предела,
+    // база иначе сначала склеила бы в памяти и только потом отвергла.
+    if bytes != part.total {
+        sqlx::query("DELETE FROM attachments WHERE attachment_id = ANY($1)")
+            .bind(part.parts)
+            .execute(pool)
+            .await?;
+        return Err(RepoError::Conflict);
     }
 
     let mut transaction = pool.begin().await?;
