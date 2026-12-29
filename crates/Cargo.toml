@@ -11,6 +11,8 @@ members = [
     "gasapp-backup",
     "gasapp-core",
     "gasapp-ffi",
+    "gasapp-spool",
+    "gasapp-notify",
     "gasapp-tor",
     "gasapp-bot",
 ]
@@ -49,6 +51,7 @@ gasapp-media = { path = "gasapp-media" }
 gasapp-backup = { path = "gasapp-backup" }
 gasapp-core = { path = "gasapp-core" }
 gasapp-ffi = { path = "gasapp-ffi" }
+gasapp-spool = { path = "gasapp-spool" }
 gasapp-tor = { path = "gasapp-tor" }
 
 [workspace.package]

@@ -99,6 +99,11 @@ pub enum FfiPushProvider {
     ApnsQuiet,
     /// То же для отладочной сборки.
     ApnsSandboxQuiet,
+    /// Apple, выпускная сборка: уведомления выключены в приложении, пуш
+    /// убирает до показа расширение — оно работает и у смахнутого.
+    ApnsHidden,
+    /// То же для отладочной сборки.
+    ApnsSandboxHidden,
     /// Google Firebase Cloud Messaging.
     Fcm,
 }
@@ -110,6 +115,8 @@ impl From<FfiPushProvider> for PushProvider {
             FfiPushProvider::ApnsSandbox => Self::ApnsSandbox,
             FfiPushProvider::ApnsQuiet => Self::ApnsQuiet,
             FfiPushProvider::ApnsSandboxQuiet => Self::ApnsSandboxQuiet,
+            FfiPushProvider::ApnsHidden => Self::ApnsHidden,
+            FfiPushProvider::ApnsSandboxHidden => Self::ApnsSandboxHidden,
             FfiPushProvider::Fcm => Self::Fcm,
         }
     }

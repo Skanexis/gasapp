@@ -1774,6 +1774,7 @@ dependencies = [
  "gasapp-media",
  "gasapp-net",
  "gasapp-protocol",
+ "gasapp-spool",
  "gasapp-storage",
  "gasapp-tor",
  "gasapp-types",
@@ -1834,6 +1835,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "gasapp-notify"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "gasapp-net",
+ "gasapp-spool",
+ "gasapp-tor",
+ "gasapp-types",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.20",
+ "uniffi",
+]
+
+[[package]]
 name = "gasapp-proto"
 version = "0.1.0"
 dependencies = [
@@ -1868,6 +1885,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "gasapp-spool"
+version = "0.1.0"
+dependencies = [
+ "gasapp-net",
+ "serde_json",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "gasapp-storage"
 version = "0.1.0"
 dependencies = [
@@ -1891,6 +1918,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "futures",
+ "rand 0.10.3",
  "rand_core 0.6.4",
  "rustls",
  "rustls-webpki",
@@ -1900,7 +1928,15 @@ dependencies = [
  "thiserror 2.0.20",
  "tokio",
  "tokio-rustls",
+ "tor-circmgr",
+ "tor-config",
+ "tor-dirmgr",
  "tor-hsclient",
+ "tor-hscrypto",
+ "tor-linkspec",
+ "tor-llcrypto",
+ "tor-netdir",
+ "tor-netdoc",
  "tor-rtcompat",
  "tracing",
  "tracing-subscriber",

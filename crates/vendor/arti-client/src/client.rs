@@ -1783,6 +1783,17 @@ impl<R: Runtime> TorClient<R> {
         }
     }
 
+    /// GasApp: каталог сети, если он уже есть, — для выдержки расширению
+    /// уведомлений iOS (`gasapp-tor/src/excerpt.rs`).
+    pub fn known_network(&self) -> Option<Arc<tor_netdir::NetDir>> {
+        self.client
+            .running_inner("read the directory")
+            .ok()?
+            .dirmgr
+            .timely_netdir()
+            .ok()
+    }
+
     /// Return a reference to this client's circuit manager.
     ///
     /// This function is unstable. It is only enabled if the crate was

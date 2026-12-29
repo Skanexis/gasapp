@@ -26,31 +26,17 @@
 //! конверты удаляются с сервера подписанным запросом после входа, и
 //! пропавшая копилка не теряет ничего.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
-use gasapp_net::api::{EnvelopeResponse, NotifyFetchRequest};
+use gasapp_net::api::EnvelopeResponse;
 use gasapp_net::client::ApiClient;
+use gasapp_spool::{entries, Stop};
 use gasapp_types::{GasAppError, Timestamp};
 
 use crate::core_lock::CoreLock;
 use crate::messenger::{FfiReceived, ForeignTransport, HttpTransport, Messenger};
 use crate::{guard, FfiError};
-
-/// Расширение файла конверта; недописанный зовётся иначе и не читается.
-const READY: &str = "env";
-/// Расширение недописанного файла.
-const PARTIAL: &str = "part";
-
-/// Конвертов в копилке не больше: дальше очередь заберёт вход. Столько же
-/// номеров сервер принимает в `except`.
-const MAX_SPOOLED: usize = 1000;
-
-/// Байт в копилке не больше.
-const MAX_SPOOLED_BYTES: u64 = 64 * 1024 * 1024;
-
-/// Выборок за одно пробуждение: iOS даёт ему секунды.
-const MAX_ROUNDS: usize = 8;
 
 /// Конвертов за один приём ядра (предел `Client::process_pushed`).
 const CHUNK: usize = 100;
@@ -62,63 +48,6 @@ pub struct FfiSpooled {
     pub fetched: u32,
     /// Сколько всего ждёт входа.
     pub waiting: u32,
-}
-
-/// Файл конверта в копилке.
-struct Entry {
-    path: PathBuf,
-    order: u64,
-    envelope: String,
-    size: u64,
-}
-
-/// Имя файла: порядок прихода и номер конверта.
-fn file_name(order: u64, envelope: &str, extension: &str) -> String {
-    format!("{order:020}-{envelope}.{extension}")
-}
-
-/// Номер конверта — UUID и ничего больше: он становится именем файла.
-fn envelope_id(raw: &str) -> Option<String> {
-    uuid::Uuid::parse_str(raw).ok().map(|id| id.to_string())
-}
-
-/// Что лежит в копилке, по порядку прихода. Чужие файлы не в счёт;
-/// каталога нет — пусто. Содержимое не читается: запертому телефону оно
-/// закрыто, а имена — нет.
-fn entries(dir: &Path) -> Vec<Entry> {
-    let Ok(listing) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut found: Vec<Entry> = listing
-        .filter_map(std::result::Result::ok)
-        .filter_map(|file| {
-            let path = file.path();
-            if path.extension()?.to_str()? != READY {
-                return None;
-            }
-            let (order, envelope) = path.file_stem()?.to_str()?.split_once('-')?;
-            Some(Entry {
-                order: order.parse().ok()?,
-                envelope: envelope_id(envelope)?,
-                size: file.metadata().map_or(0, |meta| meta.len()),
-                path,
-            })
-        })
-        .collect();
-    found.sort_by(|a, b| (a.order, &a.envelope).cmp(&(b.order, &b.envelope)));
-    found
-}
-
-/// Кладёт конверт: сначала недописанный файл, потом имя. Оборванная
-/// запись (iOS усыпила приложение) не остаётся половиной конверта.
-fn store(dir: &Path, order: u64, envelope: &EnvelopeResponse) -> std::io::Result<u64> {
-    let id = envelope_id(&envelope.envelope_id)
-        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidData))?;
-    let body = serde_json::to_vec(envelope)?;
-    let partial = dir.join(file_name(order, &id, PARTIAL));
-    std::fs::write(&partial, &body)?;
-    std::fs::rename(&partial, dir.join(file_name(order, &id, READY)))?;
-    Ok(u64::try_from(body.len()).unwrap_or(u64::MAX))
 }
 
 /// Забирает конверты очереди по токену уведомлений и складывает их в
@@ -147,60 +76,20 @@ pub fn notify_fetch(
         transport,
         Arc::new(CoreLock::default()),
     ));
-    let token = hex(&token);
-    let dir = PathBuf::from(spool_dir);
-    let mut held = entries(&dir);
-    let mut bytes = held
-        .iter()
-        .fold(0u64, |sum, entry| sum.saturating_add(entry.size));
-    let mut order = held.last().map_or(0, |entry| entry.order);
-    let mut known: Vec<String> = held.drain(..).map(|entry| entry.envelope).collect();
-    let mut fetched = 0u32;
-    for _ in 0..MAX_ROUNDS {
-        if known.len() >= MAX_SPOOLED || bytes >= MAX_SPOOLED_BYTES {
-            break;
-        }
-        let answer = crate::perf::time("receive spool fetch", || {
-            guard(|| {
-                api.notify_fetch(&NotifyFetchRequest {
-                    device_id: device_id.clone(),
-                    token: token.clone(),
-                    except: known.clone(),
-                })
-            })
-        });
-        let answer = match answer {
-            Ok(answer) => answer,
-            // Забранное прежними кругами уже лежит — это не сбой.
-            Err(_) if fetched > 0 => break,
-            Err(error) => return Err(error),
-        };
-        let mut fresh = 0usize;
-        for envelope in &answer.envelopes {
-            let Some(id) = envelope_id(&envelope.envelope_id) else {
-                continue;
-            };
-            if known.contains(&id) || known.len() >= MAX_SPOOLED {
-                continue;
-            }
-            order = order.saturating_add(1);
-            match store(&dir, order, envelope) {
-                Ok(size) => bytes = bytes.saturating_add(size),
-                // Место кончилось либо каталог закрыт: конверты остаются на
-                // сервере, их заберёт вход.
-                Err(_) => return Err(FfiError::Core(GasAppError::Storage)),
-            }
-            known.push(id);
-            fresh = fresh.saturating_add(1);
-            fetched = fetched.saturating_add(1);
-        }
-        if !answer.more || fresh == 0 {
-            break;
-        }
-    }
+    let taken = gasapp_spool::fetch(Path::new(&spool_dir), &device_id, &hex(&token), |request| {
+        crate::perf::time("receive spool fetch", || {
+            guard(|| api.notify_fetch(request))
+        })
+    })
+    .map_err(|stop| match stop {
+        Stop::Asked(error) => error,
+        // Место кончилось либо каталог закрыт: конверты остаются на
+        // сервере, их заберёт вход.
+        Stop::Disk => FfiError::Core(GasAppError::Storage),
+    })?;
     Ok(FfiSpooled {
-        fetched,
-        waiting: u32::try_from(known.len()).unwrap_or(u32::MAX),
+        fetched: taken.fetched,
+        waiting: taken.waiting,
     })
 }
 
@@ -208,7 +97,7 @@ pub fn notify_fetch(
 #[uniffi::export]
 #[must_use]
 pub fn spooled_count(spool_dir: String) -> u32 {
-    u32::try_from(entries(Path::new(&spool_dir)).len()).unwrap_or(u32::MAX)
+    gasapp_spool::count(Path::new(&spool_dir))
 }
 
 #[uniffi::export]
@@ -237,17 +126,8 @@ impl Messenger {
         };
         let waiting = entries(Path::new(&spool_dir));
         for chunk in waiting.chunks(CHUNK) {
-            let envelopes: Vec<EnvelopeResponse> = chunk
-                .iter()
-                .filter_map(|entry| {
-                    let body = std::fs::read(&entry.path).ok()?;
-                    serde_json::from_slice::<EnvelopeResponse>(&body)
-                        .ok()
-                        .filter(|envelope| {
-                            envelope_id(&envelope.envelope_id).as_deref() == Some(&entry.envelope)
-                        })
-                })
-                .collect();
+            let envelopes: Vec<EnvelopeResponse> =
+                chunk.iter().filter_map(gasapp_spool::Entry::read).collect();
             let count = envelopes.len();
             if count > 0 {
                 // Как обычный приём: раньше фоновой работы.
@@ -423,7 +303,8 @@ mod tests {
         });
         assert_eq!(fetch(&evil, dir.path()).unwrap().fetched, 0);
         std::fs::write(dir.path().join("note.txt"), b"x").unwrap();
-        std::fs::write(dir.path().join(file_name(1, &id(3), PARTIAL)), b"{").unwrap();
+        let torn = format!("{:020}-{}.part", 1, id(3));
+        std::fs::write(dir.path().join(torn), b"{").unwrap();
         std::fs::write(dir.path().join("7-nonsense.env"), b"{}").unwrap();
         assert!(entries(dir.path()).is_empty());
         assert!(entries(&dir.path().join("missing")).is_empty());

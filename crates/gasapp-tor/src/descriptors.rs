@@ -28,6 +28,22 @@ impl Descriptors {
         Self { dir }
     }
 
+    /// Все сохранённые: имя и текст. Для выдержки (`excerpt.rs`).
+    pub(crate) fn all(&self) -> Vec<(String, String)> {
+        let Ok(listing) = std::fs::read_dir(&self.dir) else {
+            return Vec::new();
+        };
+        listing
+            .filter_map(Result::ok)
+            .filter_map(|file| {
+                let name = file.file_name();
+                let name = name.to_str()?.strip_prefix("hsdesc-")?;
+                let text = tor_hsclient::DescStore::load(self, name)?;
+                Some((name.to_owned(), text))
+            })
+            .collect()
+    }
+
     fn path(&self, name: &str) -> Option<PathBuf> {
         // Имя даёт Arti (шестнадцатеричное), но путь из чужих символов не
         // собирается.

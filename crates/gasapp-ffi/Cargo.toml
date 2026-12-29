@@ -48,6 +48,7 @@ gasapp-media.workspace = true
 gasapp-protocol.workspace = true
 gasapp-types.workspace = true
 gasapp-net.workspace = true
+gasapp-spool.workspace = true
 gasapp-storage.workspace = true
 # Встроенный Tor (Arti) вместо Orbot — раздел 23.18 плана.
 gasapp-tor.workspace = true

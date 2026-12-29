@@ -38,12 +38,15 @@ mod bridge;
 mod descriptors;
 mod direct;
 mod dropped;
+mod excerpt;
 mod front;
 mod hedge;
 mod meek;
 pub mod moat;
 mod shared;
 mod sites;
+#[cfg(feature = "small")]
+pub mod small;
 pub mod socks;
 pub mod webtunnel;
 mod wire;
@@ -352,6 +355,8 @@ pub struct EmbeddedTor {
     status: watch::Receiver<TorStatus>,
     /// Мосты, с которыми запущен.
     bridges: Vec<String>,
+    /// Каталоги состояния и кеша Arti ([`EmbeddedTor::excerpt`]).
+    dirs: (PathBuf, PathBuf),
     /// Логин и пароль SOCKS5 моста.
     socks_credentials: (String, String),
     /// Клиент Tor — для входа сайтов ([`EmbeddedTor::open_web_port`]).
@@ -598,6 +603,7 @@ impl EmbeddedTor {
             isolated_port,
             status,
             bridges: settings.bridges,
+            dirs: (settings.state_dir, settings.cache_dir),
             socks_credentials: (username, password),
             client,
             warm,
@@ -861,6 +867,28 @@ impl EmbeddedTor {
     pub fn status(&self) -> TorStatus {
         *self.status.borrow()
     }
+
+    /// Выдержка из каталога сети для расширения уведомлений iOS
+    /// (`excerpt.rs`): им оно ходит через Tor, когда приложение закрыто.
+    /// Без сети. `None` — Tor ещё не готов.
+    ///
+    /// ⚠️ Читает файлы и перебирает каталог: не на главном потоке.
+    #[must_use]
+    pub fn excerpt(&self) -> Option<String> {
+        let netdir = self.client.known_network()?;
+        let guards = std::fs::read_to_string(self.dirs.0.join("state").join("guards.json"));
+        let onion = self.ports.destinations.onion_targets().into_iter().next();
+        let hsdirs = onion
+            .map(|(host, _)| excerpt::hsdirs(&netdir, &host))
+            .unwrap_or_default();
+        excerpt::excerpt(
+            &netdir,
+            &guards.ok()?,
+            &descriptors::Descriptors::new(self.dirs.1.clone()).all(),
+            &hsdirs,
+            !self.bridges.is_empty(),
+        )
+    }
 }
 
 /// Сеть сменилась или умерла: соединения до узлов обрываются, пути поверх них
@@ -936,13 +964,31 @@ pub(crate) fn random_token() -> String {
     let mut bytes = [0u8; 16];
     rand_core::OsRng.fill_bytes(&mut bytes);
 
-    bytes
-        .iter()
-        .fold(String::with_capacity(32), |mut text, byte| {
+    hex(&bytes)
+}
+
+/// Байты шестнадцатеричной строкой.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(
+        String::with_capacity(bytes.len().saturating_mul(2)),
+        |mut text, byte| {
             use std::fmt::Write as _;
             let _ = write!(text, "{byte:02x}");
             text
-        })
+        },
+    )
+}
+
+/// Обратно к [`hex`].
+#[cfg(feature = "small")]
+pub(crate) fn unhex(text: &str) -> Option<Vec<u8>> {
+    if !text.is_ascii() || !text.len().is_multiple_of(2) {
+        return None;
+    }
+    text.as_bytes()
+        .chunks(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
+        .collect()
 }
 
 /// Со скольких построенных цепочек Arti считает порог, дольше которого

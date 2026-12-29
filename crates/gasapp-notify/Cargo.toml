@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# ⚠️ Как и gasapp-ffi, это граница FFI: unsafe здесь только тот, что пишет
+#    UniFFI. Ручного быть не должно.
+#
+# Отдельная библиотека, а не ещё одна функция gasapp-ffi: расширению iOS дано
+# около 24 МБ памяти на всё, и ни SQLCipher, ни криптография переписки ему не
+# нужны.
+
+[package]
+name = "gasapp-notify"
+description = "Ядро расширения уведомлений iOS: забрать конверты, когда приложение смахнуто"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["staticlib", "cdylib", "lib"]
+name = "gasapp_notify"
+
+[lints.rust]
+unsafe_code = "allow"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+[dependencies]
+gasapp-net.workspace = true
+gasapp-spool.workspace = true
+gasapp-types.workspace = true
+gasapp-tor = { workspace = true, features = ["small"] }
+base64 = "0.22"
+# Напрямую не зовётся: SQLite просит кеш Arti. Встроенный, а не системный, —
+# библиотека расширения собирается целиком, без внешних.
+rusqlite = { workspace = true, features = ["bundled"] }
+serde_json = "1"
+thiserror.workspace = true
+uniffi = "0.29"
+
+[dev-dependencies]
+tempfile = "3"

@@ -259,7 +259,7 @@ impl Opener {
 
 /// TCP до сервера: адреса по очереди, на каждый — не дольше
 /// [`ADDRESS_TIMEOUT`].
-async fn connect_any(host: &str, port: u16) -> io::Result<TcpStream> {
+pub(crate) async fn connect_any(host: &str, port: u16) -> io::Result<TcpStream> {
     let addresses: Vec<SocketAddr> = tokio::net::lookup_host((host, port)).await?.collect();
     let mut last = io::Error::new(io::ErrorKind::NotFound, "direct: no address");
     for address in addresses {

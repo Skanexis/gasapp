@@ -115,7 +115,7 @@ chmod +x .githooks/pre-commit
 
 | Требование | Где |
 |---|---|
-| `unsafe` запрещён | Везде, кроме `gasapp-ffi`. Enforced через `unsafe_code = "forbid"` |
+| `unsafe` запрещён | Везде, кроме границы FFI — `gasapp-ffi` и `gasapp-notify`, где его пишет только UniFFI. Enforced через `unsafe_code = "forbid"` |
 | `unwrap()`, `expect()`, `panic!()` запрещены | В коде крейтов. В тестах разрешены (`clippy.toml`) |
 | Версии крипто-зависимостей пинуются точно | `crates/Cargo.toml`, формат `=1.2.3` |
 | git-зависимости запрещены | Enforced в `deny.toml` |

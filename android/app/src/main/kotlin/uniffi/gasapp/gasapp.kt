@@ -1317,6 +1317,8 @@ internal open class UniffiVTableCallbackInterfaceOutboxListener(
 
 
 
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -1387,6 +1389,8 @@ fun uniffi_gasapp_checksum_func_derive_storage_key_bound(
 fun uniffi_gasapp_checksum_func_derive_storage_key_tee(
 ): Short
 fun uniffi_gasapp_checksum_func_device_link_qr(
+): Short
+fun uniffi_gasapp_checksum_func_embedded_tor_excerpt(
 ): Short
 fun uniffi_gasapp_checksum_func_embedded_tor_status(
 ): Short
@@ -2404,6 +2408,8 @@ fun uniffi_gasapp_fn_func_derive_storage_key_tee(`stretched`: RustBuffer.ByValue
 ): RustBuffer.ByValue
 fun uniffi_gasapp_fn_func_device_link_qr(`uri`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_gasapp_fn_func_embedded_tor_excerpt(uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_gasapp_fn_func_embedded_tor_status(uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_gasapp_fn_func_enclave_probe_point(`stretched`: RustBuffer.ByValue,`salt`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2684,6 +2690,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_func_device_link_qr() != 54782.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_gasapp_checksum_func_embedded_tor_excerpt() != 12670.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_func_embedded_tor_status() != 48618.toShort()) {
@@ -15968,6 +15977,15 @@ enum class FfiPushProvider {
      */
     APNS_SANDBOX_QUIET,
     /**
+     * Apple, выпускная сборка: уведомления выключены в приложении, пуш
+     * убирает до показа расширение — оно работает и у смахнутого.
+     */
+    APNS_HIDDEN,
+    /**
+     * То же для отладочной сборки.
+     */
+    APNS_SANDBOX_HIDDEN,
+    /**
      * Google Firebase Cloud Messaging.
      */
     FCM;
@@ -18110,6 +18128,22 @@ public object FfiConverterSequenceSequenceTypeFfiMessageButton: FfiConverterRust
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.INSTANCE.uniffi_gasapp_fn_func_device_link_qr(
         FfiConverterString.lower(`uri`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Выдержка из каталога Tor для расширения уведомлений iOS
+         * (`gasapp-notify`): несколько десятков узлов, через которые оно дойдёт до
+         * сервера, когда приложение смахнуто. Без сети; не на главном потоке.
+         *
+         * `None` — Tor не запущен либо ещё не готов.
+         */ fun `embeddedTorExcerpt`(): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_func_embedded_tor_excerpt(
+        _status)
 }
     )
     }

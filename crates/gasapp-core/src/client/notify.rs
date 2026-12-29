@@ -233,6 +233,11 @@ pub enum PushProvider {
     ApnsQuiet,
     /// То же для отладочной сборки.
     ApnsSandboxQuiet,
+    /// Apple, выпускная сборка: уведомления выключены в приложении, пуш
+    /// убирает до показа расширение — оно работает и у смахнутого.
+    ApnsHidden,
+    /// То же для отладочной сборки.
+    ApnsSandboxHidden,
     /// Google Firebase Cloud Messaging.
     Fcm,
 }
@@ -246,6 +251,8 @@ impl PushProvider {
             Self::ApnsSandbox => "apns-sandbox",
             Self::ApnsQuiet => "apns-quiet",
             Self::ApnsSandboxQuiet => "apns-sandbox-quiet",
+            Self::ApnsHidden => "apns-hidden",
+            Self::ApnsSandboxHidden => "apns-sandbox-hidden",
             Self::Fcm => "fcm",
         }
     }
@@ -256,7 +263,12 @@ impl PushProvider {
     #[must_use]
     pub fn accepts(self, token: &str) -> bool {
         match self {
-            Self::Apns | Self::ApnsSandbox | Self::ApnsQuiet | Self::ApnsSandboxQuiet => {
+            Self::Apns
+            | Self::ApnsSandbox
+            | Self::ApnsQuiet
+            | Self::ApnsSandboxQuiet
+            | Self::ApnsHidden
+            | Self::ApnsSandboxHidden => {
                 (64..=200).contains(&token.len())
                     && token.len().is_multiple_of(2)
                     && token.bytes().all(|b| b.is_ascii_hexdigit())

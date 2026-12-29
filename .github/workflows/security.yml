@@ -375,10 +375,10 @@ jobs:
       - run: bash tools/check-no-secrets-in-logs.sh
 
   # --------------------------------------------------------------------------
-  #  unsafe разрешён только в gasapp-ffi
+  #  unsafe разрешён только на границе FFI: gasapp-ffi и gasapp-notify
   # --------------------------------------------------------------------------
   unsafe-boundary:
-    name: unsafe only in gasapp-ffi
+    name: unsafe only at the FFI boundary
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -386,15 +386,17 @@ jobs:
           # 🔐 Токен не остаётся в .git/config: сборка запускает чужой код
           # (build.rs зависимостей, плагины Gradle), и он прочёл бы его оттуда.
           persist-credentials: false
-      - name: check unsafe_code lint is forbidden outside gasapp-ffi
+      - name: check unsafe_code lint is forbidden outside the FFI crates
         run: |
           set -euo pipefail
           violations=0
           for manifest in crates/*/Cargo.toml; do
             crate=$(basename "$(dirname "$manifest")")
-            [ "$crate" = "gasapp-ffi" ] && continue
+            # gasapp-notify — ядро расширения уведомлений iOS: unsafe в нём
+            # пишет только UniFFI, ручной ловит проверка ниже.
+            case "$crate" in gasapp-ffi | gasapp-notify) continue ;; esac
             if grep -q 'unsafe_code *= *"allow"' "$manifest"; then
-              echo "::error file=$manifest::crate '$crate' allows unsafe_code; only gasapp-ffi may"
+              echo "::error file=$manifest::crate '$crate' allows unsafe_code; only gasapp-ffi and gasapp-notify may"
               violations=$((violations + 1))
             fi
           done

@@ -28,6 +28,17 @@ tor-rtcompat = { version = "=0.46.0", default-features = false, features = ["tok
 # Правленая копия (vendor/README.md): общий дескриптор сервера на все
 # изоляции и его хранение между запусками (`descriptors.rs`).
 tor-hsclient = { version = "=0.46.0", default-features = false }
+# Каталог сети — выдержка для расширения уведомлений iOS (`excerpt.rs`).
+tor-netdir = { version = "=0.46.0", default-features = false, features = ["hs-client"] }
+tor-linkspec = { version = "=0.46.0", default-features = false }
+tor-llcrypto = { version = "=0.46.0", default-features = false }
+tor-hscrypto = { version = "=0.46.0", default-features = false }
+rand = { version = "0.10", default-features = false, features = ["std", "std_rng", "sys_rng", "thread_rng"] }
+# Только расширению: каталог, собранный из выдержки (`small.rs`).
+tor-netdoc = { version = "=0.46.0", default-features = false, features = ["build_docs"], optional = true }
+tor-dirmgr = { version = "=0.46.0", default-features = false, optional = true }
+tor-circmgr = { version = "=0.46.0", default-features = false, optional = true }
+tor-config = { version = "=0.46.0", default-features = false, optional = true }
 # Криптопровайдер TLS до узлов Tor. Arti оставляет выбор приложению.
 #
 # ring, а не aws-lc-rs: собирается NDK-компилятором без cmake и NASM.
@@ -54,6 +65,18 @@ tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time"
 tracing.workspace = true
 # Свои сокеты до узлов Tor (`wire.rs`): трейт Arti объявлен через этот макрос.
 async-trait.workspace = true
+
+[features]
+# Маленький клиент расширения уведомлений iOS (`small.rs`). Приложению не
+# нужен: `gasapp-ffi` собирается без него.
+small = [
+    "arti-client/experimental-api",
+    "arti-client/error_detail",
+    "dep:tor-netdoc",
+    "dep:tor-dirmgr",
+    "dep:tor-circmgr",
+    "dep:tor-config",
+]
 
 [dev-dependencies]
 tempfile = "3"

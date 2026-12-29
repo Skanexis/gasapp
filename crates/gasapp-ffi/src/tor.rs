@@ -512,6 +512,20 @@ pub fn start_embedded_tor(settings: FfiTorSettings) -> Result<u16, FfiError> {
     .unwrap_or(Err(FfiError::Panic))
 }
 
+/// Выдержка из каталога Tor для расширения уведомлений iOS
+/// (`gasapp-notify`): несколько десятков узлов, через которые оно дойдёт до
+/// сервера, когда приложение смахнуто. Без сети; не на главном потоке.
+///
+/// `None` — Tor не запущен либо ещё не готов.
+#[uniffi::export]
+#[must_use]
+pub fn embedded_tor_excerpt() -> Option<String> {
+    catch_unwind(AssertUnwindSafe(|| {
+        TOR.lock().ok()?.as_ref().and_then(EmbeddedTor::excerpt)
+    }))
+    .unwrap_or(None)
+}
+
 /// Останавливает встроенный Tor (например, при выборе прямого
 /// соединения или SOCKS5): незачем держать цепочки, которыми никто
 /// не пользуется.
