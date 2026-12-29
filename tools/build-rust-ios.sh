@@ -32,6 +32,20 @@ SWIFT_OUT="$ROOT/ios/GasApp/Generated"
 # находит `___chkstk_darwin`, которого в iOS 10 не было.
 export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-17.0}"
 
+# ⚡ SQLCipher затирает каждый освобождённый кусок памяти
+# (`cipher_memory_security`, crates/gasapp-storage) — это остаётся. Но заодно
+# он запирал в памяти каждое выделение (`mlock`): два системных вызова на
+# любую мелочь, и все соединения с базой ждали друг друга — чтение на экран
+# стояло за приёмом. Запирание защищает от выгрузки памяти на диск, а
+# iPhone память приложений на диск не выгружает, только сжимает (WWDC 2018,
+# «iOS Memory Deep Dive»): здесь оно не давало ничего. Замер на компьютере:
+# открытие базы 8,6 -> 1,6 мс, набор хранилища в 14 потоков 65 -> 5 с.
+#
+# 🔐 Только здесь. Движку ботов на сервере и Android запирание остаётся:
+# подкачка в файл там бывает. Появится версия для iPad (у моделей с M1
+# подкачка есть) — вернуть.
+export LIBSQLITE3_FLAGS="${LIBSQLITE3_FLAGS:-} -DOMIT_MEMLOCK"
+
 DEVICE_TARGET="aarch64-apple-ios"
 SIM_TARGETS=(aarch64-apple-ios-sim x86_64-apple-ios)
 

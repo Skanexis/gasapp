@@ -2410,12 +2410,15 @@ impl<T: Transport> Client<T> {
             // 🔐 Внешний слой — до транзакции: ему может понадобиться сеть
             // (`client::opening`), а запись в базу её не ждёт.
             let opened = self.open_envelopes(&self.own_identity()?, &chunk, now)?;
-            let mut acked = Vec::new();
-            let outcome = self
+            // 🔐 Подтверждается только зафиксированное: список приходит из
+            // пачки, и ошибка — чтения, записи или самой фиксации — его не
+            // отдаёт. 🔴 Прежде он заполнялся по ходу, и не удавшаяся
+            // фиксация (на телефоне кончилось место) сервером принималась за
+            // приём: он удалял сообщения, которых в базе нет. Успевшее
+            // сохраниться придёт снова и узнается по отметке «обработан».
+            let (received, acked) = self
                 .storage
-                .batch(|| self.process_batch(chunk, opened, now, &mut acked));
-            // Пачка зафиксирована (и при ошибке посреди неё — то, что успело,
-            // сохранено): подтверждается ровно сохранённое.
+                .batch(|| self.process_batch(chunk, opened, now))?;
             if !acked.is_empty() {
                 if defer_acks {
                     self.deferred_acks
@@ -2431,7 +2434,7 @@ impl<T: Transport> Client<T> {
                     )?;
                 }
             }
-            accepted = accepted.saturating_add(outcome?);
+            accepted = accepted.saturating_add(received);
         }
         Ok(accepted)
     }
@@ -2442,8 +2445,7 @@ impl<T: Transport> Client<T> {
         envelopes: Vec<EnvelopeResponse>,
         opened: Vec<opening::Opened>,
         now: Timestamp,
-        saved: &mut Vec<String>,
-    ) -> Result<usize> {
+    ) -> Result<(usize, Vec<String>)> {
         let (identity, mut secrets) = self.load_identity()?;
 
         let mut accepted = 0usize;
@@ -2499,7 +2501,8 @@ impl<T: Transport> Client<T> {
                     .map(|certificate| &certificate.identity_key),
                 &raw,
                 now,
-            ) else {
+            )?
+            else {
                 dropped.push(envelope.envelope_id.clone());
                 continue;
             };
@@ -2940,8 +2943,6 @@ impl<T: Transport> Client<T> {
 
         acked.extend(silenced);
         acked.extend(dropped.iter().cloned());
-        // Подтверждение — после фиксации пачки (`process`).
-        saved.extend(acked);
 
         if !dropped.is_empty() {
             // Одно событие на приём, а не на конверт: сотня мусорных
@@ -2953,7 +2954,8 @@ impl<T: Transport> Client<T> {
             )?;
         }
 
-        Ok(accepted)
+        // Подтверждение — после фиксации пачки (`process`).
+        Ok((accepted, acked))
     }
 
     /// Перечисляет чаты в порядке последней активности.
@@ -5170,17 +5172,19 @@ impl<T: Transport> Client<T> {
         sender: Option<&PublicKeyBytes>,
         raw: &[u8],
         now: Timestamp,
-    ) -> Option<(session::IncomingMessage, Option<(ChatId, ChatId)>)> {
+    ) -> Result<Option<Decrypted>> {
         // 🔐 Незапечатанный конверт не принимается вовсе. Сервер такие
         // не берёт (`/v1/sealed/messages` — единственный путь отправки),
         // значит положить его в очередь мог только тот, кто держит
         // сервер. Прежде он перебирался по всем сессиям.
-        let sender = sender?;
+        let Some(sender) = sender else {
+            return Ok(None);
+        };
 
         // Сначала как конверт инициации: он самодостаточен и не требует
         // угадывать сессию.
         if let Ok(incoming) = session::receive(identity, secrets, None, raw, now) {
-            return Some((incoming, None));
+            return Ok(Some((incoming, None)));
         }
 
         // 🔐 Иначе — только сессия того, кто назван в сертификате.
@@ -5194,14 +5198,20 @@ impl<T: Transport> Client<T> {
         // (`certificate_matches`), остальные отбрасывались бы всё равно.
         //
         // Чат — по ключам аккаунтов, сессия — с устройством из сертификата.
-        let account = self.account_of(sender).ok()?;
-        let chat_id = derive_chat_id(&self.own_account(identity).ok()?, &account);
+        //
+        // 🔴 База не прочиталась (телефон заперли посреди приёма, и её файлы
+        // закрыты) — это ошибка, а не «конверт не читается»: нечитаемое
+        // подтверждается, и сообщение пропало бы.
+        let account = self.account_of(sender)?;
+        let chat_id = derive_chat_id(&self.own_account(identity)?, &account);
         let session_id = session::device_session_id(&chat_id, &account, sender);
-        let state = self.storage.load_session(&session_id).ok()??;
+        let Some(state) = self.storage.load_session(&session_id)? else {
+            return Ok(None);
+        };
 
-        session::receive(identity, secrets, Some(&state), raw, now)
+        Ok(session::receive(identity, secrets, Some(&state), raw, now)
             .ok()
-            .map(|incoming| (incoming, Some((chat_id, session_id))))
+            .map(|incoming| (incoming, Some((chat_id, session_id)))))
     }
 
     /// Загружает identity-пару и секреты предключей.
@@ -5947,6 +5957,9 @@ const fn is_bidi_control(c: char) -> bool {
         '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
     )
 }
+
+/// Расшифрованный конверт и, если сессия уже была, её чат и номер.
+type Decrypted = (session::IncomingMessage, Option<(ChatId, ChatId)>);
 
 /// Сетевое дело приёма, отложенное до [`Client::run_after_receive`].
 enum AfterReceive {

@@ -51,6 +51,7 @@ use gasapp_types::{
     AccountId, ChatId, Ciphertext, GasAppError, MessageId, Result, Secret, Timestamp,
 };
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use zeroize::Zeroizing;
 
 /// Сводит ошибку `SQLite` к [`GasAppError::Storage`], не раскрывая деталей.
 ///
@@ -87,7 +88,8 @@ const SQLCIPHER_CIPHER_PRAGMAS: &[&str] = &[
     "PRAGMA cipher_page_size = 4096;",
     "PRAGMA cipher_hmac_algorithm = HMAC_SHA512;",
     "PRAGMA cipher_kdf_algorithm = PBKDF2_HMAC_SHA512;",
-    // Обнуление буферов страниц в памяти после использования.
+    // Обнуление буферов страниц в памяти после использования. Сборка для
+    // iPhone при этом не запирает страницы (`mlock`): tools/build-rust-ios.sh.
     "PRAGMA cipher_memory_security = ON;",
 ];
 
@@ -266,11 +268,11 @@ impl MessageStatus {
 #[derive(Clone)]
 pub struct OwnKeys {
     /// Приватная часть identity-пары — обнуляется при уничтожении.
-    pub identity_private: zeroize::Zeroizing<Vec<u8>>,
+    pub identity_private: Zeroizing<Vec<u8>>,
     /// Публичная часть identity-пары.
     pub identity_public: Vec<u8>,
     /// Сериализованные секреты предключей — обнуляются при уничтожении.
-    pub prekey_secrets: zeroize::Zeroizing<Vec<u8>>,
+    pub prekey_secrets: Zeroizing<Vec<u8>>,
     /// Идентификатор устройства, выданный сервером при регистрации.
     ///
     /// Строка, потому что сервер выдаёт UUID. Прежде поле было `u32`
@@ -475,10 +477,12 @@ impl Storage {
         //    `execute_batch`, а не `execute`: `execute` ожидает выражение,
         //    возвращающее число изменённых строк, а PRAGMA возвращает набор
         //    строк либо ничего.
-        let key_hex = hex::encode(encryption_key);
-        connection
-            .execute_batch(&format!("PRAGMA key = \"x'{key_hex}'\";"))
-            .map_err(storage_error)?;
+        //
+        //    🔐 Строки с ключом затираются: прежде обе оставались в куче
+        //    после открытия базы.
+        let key_hex = Zeroizing::new(hex::encode(encryption_key));
+        let set_key = Zeroizing::new(format!("PRAGMA key = \"x'{}'\";", key_hex.as_str()));
+        connection.execute_batch(&set_key).map_err(storage_error)?;
 
         // 2. Параметры шифра — сразу после ключа.
         for pragma in SQLCIPHER_CIPHER_PRAGMAS {
@@ -504,12 +508,25 @@ impl Storage {
         // больше шестнадцати (умолчание кеша), отсюда запас.
         connection.set_prepared_statement_cache_capacity(STATEMENT_CACHE_SIZE);
 
-        // Создаем таблицы, если они еще не существуют
-        Self::create_tables(&connection)?;
-
-        // Выполняем миграции схемы базы данных
-        Self::migrate_schema(&connection, Self::SCHEMA_VERSION)?;
-        Self::create_late_indexes(&connection)?;
+        // ⚡ Новая база и база прежней версии — одной транзакцией: шесть
+        // десятков таблиц и миграций — это столько же сбросов на диск, если
+        // фиксировать каждую. Заодно обновление схемы — целиком или никак.
+        //
+        // Действующая база открывается без транзакции: писать ей нечего, а
+        // брать замок записи значило бы ждать того, кто пишет.
+        if Self::is_current(&connection) {
+            Self::prepare_schema(&connection)?;
+        } else {
+            connection
+                .execute_batch("BEGIN IMMEDIATE")
+                .map_err(storage_error)?;
+            let prepared = Self::prepare_schema(&connection)
+                .and_then(|()| connection.execute_batch("COMMIT").map_err(storage_error));
+            if let Err(error) = prepared {
+                let _ = connection.execute_batch("ROLLBACK");
+                return Err(error);
+            }
+        }
 
         // 🔐 Истёкшие сообщения удаляются вызывающей стороной сразу
         // после открытия — см. `purge_expired`.
@@ -524,6 +541,19 @@ impl Storage {
             initialized: RwLock::new(true),
             checkpoint_due: AtomicBool::new(false),
         })
+    }
+
+    /// Таблицы, миграции и индексы. Повторный вызов безвреден.
+    fn prepare_schema(connection: &Connection) -> Result<()> {
+        Self::create_tables(connection)?;
+        Self::migrate_schema(connection, Self::SCHEMA_VERSION)?;
+        Self::create_late_indexes(connection)
+    }
+
+    /// База уже заведена и текущей версии.
+    fn is_current(connection: &Connection) -> bool {
+        // Новая база: таблицы версий ещё нет.
+        Self::get_schema_version(connection).is_ok_and(|version| version == Self::SCHEMA_VERSION)
     }
 
     /// Проверяет, что установленный ключ расшифровывает базу.
@@ -2071,9 +2101,9 @@ impl Storage {
         };
 
         Ok(Some(OwnKeys {
-            identity_private: zeroize::Zeroizing::new(row.get(0).map_err(storage_error)?),
+            identity_private: Zeroizing::new(row.get(0).map_err(storage_error)?),
             identity_public: row.get(1).map_err(storage_error)?,
-            prekey_secrets: zeroize::Zeroizing::new(row.get(2).map_err(storage_error)?),
+            prekey_secrets: Zeroizing::new(row.get(2).map_err(storage_error)?),
             device_id: row.get(3).map_err(storage_error)?,
             username: row.get(4).map_err(storage_error)?,
         }))
@@ -2085,7 +2115,7 @@ impl Storage {
     /// # Errors
     ///
     /// [`GasAppError::Storage`] — чтение не удалось.
-    pub fn load_identity_private(&self) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>> {
+    pub fn load_identity_private(&self) -> Result<Option<Zeroizing<Vec<u8>>>> {
         let conn = self.connection.lock().map_err(|_| GasAppError::Storage)?;
         let mut statement = conn
             .prepare_cached("SELECT identity_private FROM own_keys WHERE id = 1")
@@ -2093,7 +2123,7 @@ impl Storage {
         let mut rows = statement.query([]).map_err(storage_error)?;
         rows.next()
             .map_err(storage_error)?
-            .map(|row| row.get(0).map(zeroize::Zeroizing::new))
+            .map(|row| row.get(0).map(Zeroizing::new))
             .transpose()
             .map_err(storage_error)
     }
@@ -2995,15 +3025,15 @@ impl Storage {
 
         let conn = self.connection.lock().map_err(|_| GasAppError::Storage)?;
 
-        let key_hex = hex::encode(new_key);
+        let key_hex = Zeroizing::new(hex::encode(new_key));
 
         // Тот же формат, что и у `PRAGMA key` при открытии: строка
         // `x'..'` означает «это сырые байты», а не «пароль, который
         // надо растянуть». Расхождение формата дало бы базу, ключ
         // которой SQLCipher выводит из нашего ключа как из пароля,
         // и открыть её тем же ключом больше не удалось бы.
-        conn.execute_batch(&format!("PRAGMA rekey = \"x'{key_hex}'\";"))
-            .map_err(storage_error)?;
+        let set_key = Zeroizing::new(format!("PRAGMA rekey = \"x'{}'\";", key_hex.as_str()));
+        conn.execute_batch(&set_key).map_err(storage_error)?;
 
         Ok(())
     }

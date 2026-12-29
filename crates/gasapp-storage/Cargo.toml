@@ -48,6 +48,8 @@ uuid.workspace = true
 vendored-openssl = ["rusqlite/bundled-sqlcipher-vendored-openssl"]
 
 [dev-dependencies]
+# Отказ фиксации (кончилось место) в тестах — ловушкой `commit_hook`.
+rusqlite = { workspace = true, features = ["bundled-sqlcipher", "hooks"] }
 proptest.workspace = true
 hex.workspace = true
 uuid.workspace = true

@@ -217,6 +217,40 @@ mod tests {
         assert_eq!(other.load_messages(&chat, 10).unwrap().len(), 2);
     }
 
+    /// 🔴 Фиксация не удалась (кончилось место) — пачка отвечает ошибкой, что
+    /// бы ни вернула работа, и в базе не остаётся ничего: приём по этой
+    /// ошибке не подтверждает конверты серверу.
+    #[test]
+    fn a_failed_commit_is_an_error_and_keeps_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("full.db");
+        let storage = Storage::new(path.to_str().unwrap(), &[7u8; 32]).unwrap();
+        let chat = ChatId::generate();
+
+        storage
+            .connection
+            .lock()
+            .unwrap()
+            .commit_hook(Some(|| true));
+        let outcome = storage.batch(|| {
+            storage.save_message(&message(chat))?;
+            Ok("принято")
+        });
+        assert!(matches!(outcome, Err(GasAppError::Storage)));
+
+        storage
+            .connection
+            .lock()
+            .unwrap()
+            .commit_hook(None::<fn() -> bool>);
+        assert!(storage.load_messages(&chat, 10).unwrap().is_empty());
+        // Следующая пачка — как обычно.
+        storage
+            .batch(|| storage.save_message(&message(chat)))
+            .unwrap();
+        assert_eq!(storage.load_messages(&chat, 10).unwrap().len(), 1);
+    }
+
     #[test]
     fn work_done_before_an_error_is_kept() {
         let dir = tempfile::tempdir().unwrap();
