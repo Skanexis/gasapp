@@ -8994,6 +8994,99 @@ fn outbox_peer_survives_a_refused_series() {
     assert_eq!(received, vec!["warm-up", "one", "two"]);
 }
 
+/// Загруженное вложение ждёт в очереди наравне с текстом: сеть отказала —
+/// осталось «отправляется», вернулась — ушло, и по порядку. Загружать файл
+/// заново не пришлось.
+#[test]
+fn an_uploaded_file_waits_in_the_outbox() {
+    let server = FakeServer::new();
+    let dir = tempfile::tempdir().expect("временный каталог");
+    let (alice, bob) = unconfirmed_pair(&server, &dir);
+    confirm_pair(&alice, "alice", &bob, "bob");
+    alice
+        .send_message("bob", "warm-up", now(), &mut OsRng)
+        .expect("сессия");
+    let upload = |bytes: &[u8]| {
+        alice
+            .upload_attachment(
+                "",
+                &gasapp_core::client::AttachmentFile {
+                    kind: gasapp_media::descriptor::AttachmentKind::Document,
+                    bytes: bytes.to_vec(),
+                    name: None,
+                    description: None,
+                    duration_millis: None,
+                    waveform: None,
+                    preview: None,
+                },
+                now(),
+                &mut OsRng,
+            )
+            .and_then(|descriptor| descriptor.to_bytes())
+            .expect("загружено")
+    };
+    let (first, last) = (upload(b"first file"), upload(b"last file"));
+    let queue = |descriptor: &Vec<u8>, caption: &str, at: i64| {
+        alice
+            .queue_uploaded("bob", std::slice::from_ref(descriptor), caption, later(at))
+            .expect("в очереди")
+            .expect("чат известен")
+    };
+
+    // Одно — путём одиночного сообщения.
+    let id = queue(&first, "photo", 1);
+    server.state.borrow_mut().sends_refused = true;
+    assert!(
+        alice
+            .flush_outbox_peer("bob", later(2), &mut OsRng)
+            .expect("нет сети")
+            .offline
+    );
+    assert!(alice.outbox_pending().expect("очередь"));
+    assert_eq!(alice.attachments_of(&id).expect("описания").len(), 1);
+    server.state.borrow_mut().sends_refused = false;
+    let sent = |at: i64| {
+        alice
+            .flush_outbox_peer("bob", later(at), &mut OsRng)
+            .expect("доставка")
+            .sent
+    };
+    assert_eq!(sent(3), 1);
+
+    // Вместе с текстом — серией.
+    alice
+        .queue_message("bob", "text", None, later(4))
+        .expect("в очереди");
+    queue(&last, "one more", 5);
+    assert_eq!(sent(6), 2);
+    assert!(!alice.outbox_pending().expect("очередь"));
+
+    let bob_device = bob.own_device_id().expect("устройство").expect("есть");
+    bob.receive_messages(&bob_device, later(7)).expect("приём");
+    let received: Vec<String> = queued_texts(&bob)
+        .into_iter()
+        .map(|(text, _)| text)
+        .collect();
+    assert_eq!(received, ["warm-up", "photo", "text", "one more"]);
+    let chat = bob.chats().expect("чаты")[0];
+    let files: Vec<Vec<u8>> = bob
+        .messages(&chat, 10)
+        .expect("переписка")
+        .iter()
+        .flat_map(|message| bob.attachments_of(&message.message_id).expect("описания"))
+        .map(|descriptor| {
+            bob.fetch_attachment(&bob_device, &descriptor, later(8))
+                .expect("скачано")
+        })
+        .collect();
+    assert!(files.contains(&b"first file".to_vec()) && files.contains(&b"last file".to_vec()));
+
+    // Мусор вместо описания в переписку не попадает.
+    assert!(alice
+        .queue_uploaded("bob", &[vec![1, 2, 3]], "", later(9))
+        .is_err());
+}
+
 /// 🔐⚡ Серия сохраняет состояние сессии один раз — и до отправки: сеть
 /// отказала, а ключи цепочки, которыми серия зашифрована, уже отмечены
 /// израсходованными. Повтор шифрует новыми, и собеседник читает всё.

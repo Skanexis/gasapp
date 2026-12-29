@@ -3252,10 +3252,10 @@ impl Storage {
     /// Свои сообщения, застрявшие «отправляется», — «не отправлено»: их
     /// можно повторить.
     ///
-    /// Вложение — старше `before`: его загрузку повторяет человек.
-    /// Текст — старше `text_before`: он стоит в очереди отправки
-    /// (`outbox`) и уходит сам, когда появится сеть, — «не отправлено»
-    /// ему только если сети не было очень долго.
+    /// Старше `text_before`: сообщение стоит в очереди отправки (`outbox`)
+    /// и уходит само, когда появится сеть, — «не отправлено» ему только
+    /// если сети не было очень долго. Вложение без описания в очередь не
+    /// входит, и ждать ему нечего — старше `before`.
     ///
     /// # Errors
     ///
@@ -3272,7 +3272,8 @@ impl Storage {
                 "UPDATE messages SET status = ?, updated_at = ?
                   WHERE status = 0 AND sender_id != chat_id
                     AND (timestamp < ? OR (timestamp < ? AND EXISTS
-                         (SELECT 1 FROM attachments AS a WHERE a.message_id = messages.message_id)))",
+                         (SELECT 1 FROM attachments AS a
+                           WHERE a.message_id = messages.message_id AND a.descriptor IS NULL)))",
                 params![
                     MessageStatus::Failed.as_u8(),
                     now.as_millis(),
@@ -4682,6 +4683,40 @@ mod tests {
         save(old, AccountId::generate(), 1_000);
         save(fresh, AccountId::generate(), 9_000);
         save(incoming, AccountId::from_uuid(*chat.as_uuid()), 1_000);
+        // Загруженное вложение ждёт сети столько же, сколько текст; без
+        // описания отправлять нечего — «не отправлено» раньше.
+        let attach = |descriptor: Option<Vec<u8>>| {
+            let id = MessageId::generate();
+            save(id, AccountId::generate(), 4_000);
+            storage
+                .save_attachment(&StoredAttachment {
+                    message_id: id,
+                    attachment_type: 1,
+                    description: None,
+                    size: 1,
+                    created_at: now(),
+                    descriptor,
+                })
+                .unwrap();
+            id
+        };
+        let (uploaded, hollow) = (attach(Some(vec![1])), attach(None));
+        assert_eq!(
+            storage
+                .fail_stale_sends(
+                    Timestamp::from_millis(5_000),
+                    Timestamp::from_millis(500),
+                    Timestamp::from_millis(10_000)
+                )
+                .unwrap(),
+            1
+        );
+        assert!(storage.discard_failed_message(&hollow, now()).unwrap());
+        let queue = storage.queued_outgoing(10).unwrap();
+        assert!(queue
+            .iter()
+            .any(|message| message.id == uploaded && message.descriptors == [vec![1]]));
+        storage.delete_message(&uploaded, now()).unwrap();
 
         assert_eq!(
             storage

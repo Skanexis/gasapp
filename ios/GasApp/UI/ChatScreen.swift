@@ -1112,9 +1112,10 @@ struct ChatScreen: View {
     private func sendUpload(_ upload: PendingUpload) { sendUploads([upload]) }
 
     /// Вложения — в переписке сразу, с кольцом загрузки, как в Telegram; в
-    /// сеть — следом и по одному: так они приходят в том порядке, в каком их
-    /// выбрали, и не делят один канал. Не ушло — крест и повтор по нажатию
-    /// (файл живёт в строке, пока экран открыт).
+    /// сеть — следом. Готовятся по одному, загружаются по нескольку сразу
+    /// (`UploadGate`), а сообщения встают в очередь отправки в том порядке, в
+    /// каком их выбрали. Не ушло — крест и повтор по нажатию (файл живёт в
+    /// строке, пока экран открыт).
     private func sendUploads(_ uploads: [PendingUpload]) {
         guard !uploads.isEmpty, let messenger = try? CoreStore.shared.current(),
               let device = CoreStore.shared.deviceId else { return }
@@ -1138,69 +1139,118 @@ struct ChatScreen: View {
         withAnimation(.smooth(duration: 0.25)) { messages.append(contentsOf: rows) }
         inFlight.append(contentsOf: rows)
         Task {
+            var previous: Task<Void, Never>?
             for (row, upload) in zip(rows, uploads) {
-                await deliver(upload, row: row.id, messenger: messenger, device: device)
+                guard let file = await readied(upload, row: row.id) else { continue }
+                let size = file.bytes.count
+                await UploadGate.shared.enter(size)
+                let loading = Task { () -> Data? in
+                    defer { UploadGate.shared.leave(size) }
+                    return await load(file, of: upload, row: row.id, messenger: messenger, device: device)
+                }
+                let before = previous
+                previous = Task {
+                    let descriptor = await loading.value
+                    await before?.value
+                    guard let descriptor else { return }
+                    await post(descriptor, file: file, of: upload, row: row.id, messenger: messenger)
+                }
             }
         }
     }
 
-    /// Одно вложение: обработать, загрузить, отправить.
-    private func deliver(_ upload: PendingUpload, row: String, messenger: Messenger, device: String) async {
+    /// Обработать вложение; `nil` — не вышло или отменили.
+    private func readied(_ upload: PendingUpload, row: String) async -> FfiAttachmentFile? {
         let ticket = upload.ticket
-        guard !ticket.cancelled else { return }
-        let peer = peerUsername
+        guard !ticket.cancelled else { return nil }
         let file: FfiAttachmentFile
         do {
             file = try await prepared(upload)
         } catch {
             if !ticket.cancelled { giveUp(row, unreadable(upload.kind)) }
-            return
+            return nil
         }
         guard Int64(file.bytes.count) <= VideoPlan.maxBytes else {
             giveUp(row, L10n.t("Больше 100 МБ — не отправить", "Over 100 MB — cannot be sent", "Oltre 100 MB: non si può inviare"))
-            return
+            return nil
         }
-        // Быстрый отказ (цепочка Tor не построилась, узел занят) — ещё
-        // раз, молча: человек видит кольцо загрузки, а не крест. Долгий —
-        // нет: запрос мог дойти, и повтор дал бы собеседнику два фото.
+        return file
+    }
+
+    /// Загрузить файл и вернуть его описание; `nil` — не вышло или отменили.
+    private func load(
+        _ file: FfiAttachmentFile, of upload: PendingUpload, row: String, messenger: Messenger, device: String
+    ) async -> Data? {
+        let ticket = upload.ticket
+        if let ready = ticket.uploaded { return ready }
         // Tor ещё подключается (возврат из фона) — дождаться с кольцом
         // загрузки, а не показать крест сразу.
         await NetworkController.shared.awaitRoute(upTo: 30)
-        var attempt = 0
+        let began = Date()
         while !ticket.cancelled {
-            attempt += 1
-            let started = Date()
-            let now = CoreStore.nowMillis
-            let sink = ticket.startSending(file.bytes.count, at: now)
+            let sink = ticket.startSending(file.bytes.count)
             do {
-                try await Background.run {
+                let descriptor = try await Background.run {
                     try sink.uploading {
-                        try messenger.sendAttachment(peerUsername: peer, deviceId: device, file: file,
-                                                     body: upload.caption, nowMillis: now)
+                        try messenger.uploadAttachment(deviceId: device, file: file, nowMillis: CoreStore.nowMillis)
                     }
                 }
-                inFlight.removeAll { $0.id == row }
-                // Своё — уже здесь: качать отправленное обратно незачем.
-                sentMedia[now] = SentMedia(kind: upload.kind, bytes: file.bytes, thumbnail: upload.thumbnail)
-                // Свой пузырь сменяется записанным в базу тем же
-                // обновлением: прежде он сначала пропадал, и лента
-                // дёргалась вверх и обратно.
-                await refresh()
-                messages.removeAll { $0.id == row }
-                sentMedia[now] = nil
-                upload.cleanUp()
-                inbox.touch()
-                ReachWatcher.shared.kick()
-                return
+                ticket.uploaded = descriptor
+                return descriptor
             } catch {
-                guard !ticket.cancelled else { return }
-                if attempt == 1, Date().timeIntervalSince(started) < 10, Reach.mayRetry(error) {
+                guard !ticket.cancelled else { return nil }
+                // Повтор молча: человек видит кольцо, а не крест. Собеседнику
+                // ещё ничего не ушло, и двух фото повтор не даст.
+                if Date().timeIntervalSince(began) < 45, Reach.mayRetry(error) {
                     try? await Task.sleep(for: .seconds(2))
                     continue
                 }
                 giveUp(row, uploadFailure(upload.kind, error: error))
-                return
             }
+            return nil
+        }
+        return nil
+    }
+
+    /// Загруженное — в очередь отправки, как текст: дальше ему не страшны ни
+    /// обрыв связи, ни выход из чата, ни блокировка.
+    private func post(
+        _ descriptor: Data, file: FfiAttachmentFile, of upload: PendingUpload, row: String, messenger: Messenger
+    ) async {
+        let ticket = upload.ticket
+        guard !ticket.cancelled else { return }
+        // Пока файл шёл, приложение могли запереть и открыть: ядро уже другое.
+        let messenger = (try? CoreStore.shared.current()) ?? messenger
+        let (peer, caption, now) = (peerUsername, upload.caption, ticket.post())
+        let queued: Bool
+        do {
+            queued = try await Background.run {
+                if try messenger.queueAttachment(peerUsername: peer, descriptor: descriptor, body: caption,
+                                                 nowMillis: now) != nil { return true }
+                // Чата ещё нет (первое сообщение новому собеседнику) — прямо.
+                try messenger.sendUploadedAttachment(peerUsername: peer, descriptor: descriptor, body: caption,
+                                                     nowMillis: now)
+                return false
+            }
+        } catch {
+            if !ticket.cancelled { giveUp(row, uploadFailure(upload.kind, error: error)) }
+            return
+        }
+        if queued { Outbox.shared.kick() }
+        inFlight.removeAll { $0.id == row }
+        // Своё — уже здесь: качать отправленное обратно незачем.
+        sentMedia[now] = SentMedia(kind: upload.kind, bytes: file.bytes, thumbnail: upload.thumbnail)
+        // Свой пузырь сменяется записанным в базу тем же обновлением: прежде
+        // он сначала пропадал, и лента дёргалась вверх и обратно.
+        await refresh()
+        messages.removeAll { $0.id == row }
+        sentMedia[now] = nil
+        upload.cleanUp()
+        if queued {
+            inbox.outboxChanged()
+        } else {
+            inbox.touch()
+            ReachWatcher.shared.kick()
         }
     }
 
@@ -1655,7 +1705,7 @@ struct ChatScreen: View {
             sendUpload(upload)
             return
         }
-        guard !message.text.isEmpty else { return }
+        guard !message.text.isEmpty || !message.attachments.isEmpty else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         // Записанное в базу — то же сообщение снова в очередь: у
         // собеседника оно будет одно, без дубля.
@@ -1674,6 +1724,7 @@ struct ChatScreen: View {
             }
             return
         }
+        guard !message.text.isEmpty else { return }
         discard(message)
         send(text: message.text)
     }

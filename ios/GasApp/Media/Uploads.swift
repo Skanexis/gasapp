@@ -69,9 +69,12 @@ final class UploadTicket {
     @ObservationIgnored private var preparing: Task<URL, Error>?
     /// Убрать пузырь — задаёт переписка.
     @ObservationIgnored private var onCancel: () -> Void = {}
-    /// Время, с которым вложение ушло в ядро: по нему переписка узнаёт его в
-    /// базе (`ChatScreen.refresh`).
+    /// Время, с которым вложение встало в переписку ядра: по нему экран узнаёт
+    /// его в базе (`ChatScreen.refresh`).
     @ObservationIgnored private(set) var sentAt: Int64?
+    /// Уже загруженный файл — его описание: не ушло само сообщение, и повтор
+    /// файл заново не загружает.
+    @ObservationIgnored var uploaded: Data?
     /// Уже сжатое видео: повтор после обрыва связи не сжимает заново.
     @ObservationIgnored private(set) var prepared: URL?
 
@@ -94,8 +97,7 @@ final class UploadTicket {
     }
 
     /// Приёмник хода загрузки — новый на каждую попытку.
-    func startSending(_ size: Int, at now: Int64) -> TransferSink {
-        sentAt = now
+    func startSending(_ size: Int) -> TransferSink {
         stage = .sending
         fraction = 0
         bytes = Int64(size)
@@ -104,6 +106,17 @@ final class UploadTicket {
         }
         self.sink = sink
         return sink
+    }
+
+    private static var lastPosted: Int64 = 0
+
+    /// Файл на сервере — сообщение встаёт в переписку. У соседних вложений
+    /// время разное: по нему их и различают.
+    func post() -> Int64 {
+        let now = max(CoreStore.nowMillis, Self.lastPosted + 1)
+        Self.lastPosted = now
+        sentAt = now
+        return now
     }
 
     /// Готовое к отправке видео: сжать либо взять уже сжатое.
@@ -149,6 +162,52 @@ final class UploadTicket {
     private func advance(_ from: Stage, _ part: Double) {
         guard stage == from, part >= fraction + 0.01 || part >= 1 else { return }
         fraction = part
+    }
+}
+
+/// Сколько вложений загружается разом.
+///
+/// ⚡ Прежде — по одному, и вместе с отправкой сообщения: через Tor каждое
+/// фото ждало три круга предыдущего. Теперь несколько файлов идут каждый
+/// своими цепочками. Крупные — по-прежнему по одному: они и так занимают
+/// весь канал (ядро шлёт их частями), а в памяти каждый лежит целиком.
+@MainActor
+final class UploadGate {
+    static let shared = UploadGate()
+
+    private static let places = 3
+    private static let room = 32 * 1024 * 1024
+
+    private var taken = 0
+    private var held = 0
+    private var waiting: [(bytes: Int, resume: CheckedContinuation<Void, Never>)] = []
+
+    /// Дождаться места — в порядке прихода.
+    func enter(_ bytes: Int) async {
+        if waiting.isEmpty, fits(bytes) {
+            take(bytes)
+            return
+        }
+        await withCheckedContinuation { waiting.append((bytes, $0)) }
+    }
+
+    func leave(_ bytes: Int) {
+        taken -= 1
+        held -= bytes
+        while let next = waiting.first, fits(next.bytes) {
+            waiting.removeFirst()
+            take(next.bytes)
+            next.resume.resume()
+        }
+    }
+
+    private func take(_ bytes: Int) {
+        taken += 1
+        held += bytes
+    }
+
+    private func fits(_ bytes: Int) -> Bool {
+        taken == 0 || (taken < Self.places && held + bytes <= Self.room)
     }
 }
 

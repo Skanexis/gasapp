@@ -26,6 +26,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use gasapp_media::descriptor::AttachmentDescriptor;
 use gasapp_net::client::{Transport, MAX_SERIES};
 use gasapp_protocol::content::Content;
 use gasapp_protocol::keys::IdentityKeyPair;
@@ -75,6 +76,46 @@ pub struct OutboxReport {
     pub offline: bool,
 }
 
+/// Своё сообщение, которое уходит: текст либо загруженные вложения с
+/// подписью.
+#[derive(Clone, Copy)]
+pub(super) struct Outgoing<'a> {
+    pub(super) id: MessageId,
+    pub(super) text: &'a str,
+    pub(super) descriptors: &'a [Vec<u8>],
+    pub(super) reply_to: Option<MessageId>,
+}
+
+impl Outgoing<'_> {
+    /// Содержимое, каким его увидит собеседник.
+    pub(super) fn content(&self) -> Content {
+        let body = self.text.to_owned();
+        let reply_to = self.reply_to.map(|target| *target.as_uuid().as_bytes());
+        let id = *self.id.as_uuid().as_bytes();
+        if self.descriptors.is_empty() {
+            Content::Text { body, reply_to, id }
+        } else {
+            Content::Attachments {
+                body,
+                descriptors: self.descriptors.to_vec(),
+                reply_to,
+                id,
+            }
+        }
+    }
+}
+
+impl<'a> From<&'a QueuedMessage> for Outgoing<'a> {
+    fn from(message: &'a QueuedMessage) -> Self {
+        Self {
+            id: message.id,
+            text: &message.text,
+            descriptors: &message.descriptors,
+            reply_to: message.reply_to,
+        }
+    }
+}
+
 impl<T: Transport> Client<T> {
     /// Ставит текст в очередь отправки: в переписке сразу, «отправляется».
     ///
@@ -90,6 +131,44 @@ impl<T: Transport> Client<T> {
         &self,
         peer_username: &str,
         text: &str,
+        reply_to: Option<MessageId>,
+        now: Timestamp,
+    ) -> Result<Option<MessageId>> {
+        self.enqueue(peer_username, text, &[], reply_to, now)
+    }
+
+    /// То же для загруженных вложений ([`Client::upload_attachment`]) с
+    /// подписью `body`.
+    ///
+    /// ⚡ Прежде после загрузки сообщение уходило прямо, и обрыв связи или
+    /// блокировка в этот миг стоили всей загрузки: файл начинали заново.
+    /// Теперь загруженное — такое же сообщение в базе, как текст.
+    ///
+    /// # Errors
+    ///
+    /// Как у [`Client::queue_message`]; [`GasAppError::Malformed`] —
+    /// описание не проходит проверку.
+    pub fn queue_uploaded(
+        &self,
+        peer_username: &str,
+        descriptors: &[Vec<u8>],
+        body: &str,
+        now: Timestamp,
+    ) -> Result<Option<MessageId>> {
+        if descriptors.is_empty() {
+            return Err(GasAppError::Malformed);
+        }
+        for encoded in descriptors {
+            AttachmentDescriptor::from_bytes(encoded)?;
+        }
+        self.enqueue(peer_username, body, descriptors, None, now)
+    }
+
+    fn enqueue(
+        &self,
+        peer_username: &str,
+        text: &str,
+        descriptors: &[Vec<u8>],
         reply_to: Option<MessageId>,
         now: Timestamp,
     ) -> Result<Option<MessageId>> {
@@ -119,6 +198,7 @@ impl<T: Transport> Client<T> {
                 true,
                 MessageStatus::Pending,
             )?;
+            self.store_descriptors(&message_id, descriptors, now)?;
             if let Some(target) = &reply_to {
                 self.storage.set_reply(&message_id, target)?;
             }
@@ -222,9 +302,7 @@ impl<T: Transport> Client<T> {
 
             let sent = self.deliver_text(
                 name,
-                &message.text,
-                message.reply_to,
-                message.id,
+                message.into(),
                 &identity,
                 Some(&message.chat_id),
                 true,
@@ -346,7 +424,10 @@ impl<T: Transport> Client<T> {
         let mut bytes = 0usize;
         let mut take = 0usize;
         for message in queue.iter().take(MAX_SERIES) {
-            bytes = bytes.saturating_add(message.text.len());
+            bytes = message.descriptors.iter().map(Vec::len).fold(
+                bytes.saturating_add(message.text.len()),
+                usize::saturating_add,
+            );
             if take > 0 && bytes > OUTBOX_SERIES_BYTES {
                 break;
             }
@@ -450,9 +531,7 @@ impl<T: Transport> Client<T> {
         let single = |message: &QueuedMessage, rng: &mut R| {
             self.deliver_text(
                 peer_username,
-                &message.text,
-                message.reply_to,
-                message.id,
+                message.into(),
                 identity,
                 Some(queued_chat),
                 true,
@@ -500,11 +579,7 @@ impl<T: Transport> Client<T> {
 
         let contents: Vec<Content> = series
             .iter()
-            .map(|message| Content::Text {
-                body: message.text.clone(),
-                reply_to: message.reply_to.map(|target| *target.as_uuid().as_bytes()),
-                id: *message.id.as_uuid().as_bytes(),
-            })
+            .map(|message| Outgoing::from(message).content())
             .collect();
         let plaintexts = contents
             .iter()
@@ -783,6 +858,7 @@ mod tests {
             id: MessageId::from_uuid(uuid::Uuid::from_u128(11)),
             chat_id: ChatId::from_uuid(uuid::Uuid::from_u128(7)),
             text: "привет".to_owned(),
+            descriptors: Vec::new(),
             reply_to: None,
             timestamp: Timestamp::from_millis(0),
         };

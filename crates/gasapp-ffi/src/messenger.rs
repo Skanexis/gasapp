@@ -3190,6 +3190,23 @@ pub fn parse_attachment_descriptor(descriptor: Vec<u8>) -> Result<FfiAttachmentI
     })
 }
 
+impl Messenger {
+    /// Сообщение с загруженным файлом — как у текста: раньше фоновой
+    /// работы, замок на круг доставки отпускается.
+    fn send_descriptor(
+        &self,
+        peer_username: &str,
+        descriptor: &gasapp_media::descriptor::AttachmentDescriptor,
+        body: &str,
+        now: Timestamp,
+    ) -> Result<(), FfiError> {
+        let _ = guard(|| self.client.prefetch_for_send(peer_username, now));
+        let client = self.client_for_send()?;
+        let _yield = gasapp_core::client::YieldAllowed::start();
+        guard(|| client.send_uploaded(peer_username, descriptor, body, now, &mut rand_core::OsRng))
+    }
+}
+
 #[uniffi::export]
 impl Messenger {
     /// Отправляет файл вложением.
@@ -3230,20 +3247,85 @@ impl Messenger {
             self.client
                 .upload_attachment(&device_id, &file, now, &mut rand_core::OsRng)
         })?;
-        // Отправка — как у текста: раньше фоновой работы, замок на круг
-        // доставки отпускается.
-        let _ = guard(|| self.client.prefetch_for_send(&peer_username, now));
-        let client = self.client_for_send()?;
-        let _yield = gasapp_core::client::YieldAllowed::start();
+        self.send_descriptor(&peer_username, &descriptor, &body, now)
+    }
+
+    /// Шифрует и загружает файл, ничего не отправляя; возвращает описание
+    /// для [`Self::queue_attachment`].
+    ///
+    /// ⚡ Вне замка ядра: несколько файлов загружаются одновременно, а
+    /// сообщения всё это время ходят.
+    ///
+    /// # Errors
+    ///
+    /// [`FfiError::Core`] — файл больше предела, описание не проходит
+    /// проверку либо загрузка не удалась.
+    pub fn upload_attachment(
+        &self,
+        device_id: String,
+        file: FfiAttachmentFile,
+        now_millis: i64,
+    ) -> Result<Vec<u8>, FfiError> {
+        let file = gasapp_core::client::AttachmentFile::from(file);
+        let now = Timestamp::from_millis(now_millis);
         guard(|| {
-            client.send_uploaded(
-                &peer_username,
-                &descriptor,
-                &body,
-                now,
-                &mut rand_core::OsRng,
-            )
+            self.client
+                .upload_attachment(&device_id, &file, now, &mut rand_core::OsRng)?
+                .to_bytes()
         })
+    }
+
+    /// Ставит загруженное вложение в очередь отправки, как текст
+    /// ([`Self::queue_message`]): в переписке сразу, доставка —
+    /// [`Self::flush_outbox`]. Обрыв связи и блокировка загрузки уже не
+    /// стоят.
+    ///
+    /// `None` — чат с собеседником ещё не заведён: тогда
+    /// [`Self::send_uploaded_attachment`].
+    ///
+    /// # Errors
+    ///
+    /// [`FfiError::Core`] — описание не разбирается либо запись не удалась.
+    pub fn queue_attachment(
+        &self,
+        peer_username: String,
+        descriptor: Vec<u8>,
+        body: String,
+        now_millis: i64,
+    ) -> Result<Option<String>, FfiError> {
+        crate::tor::prepare_send();
+        let writer = self.writer()?;
+        let queued = guard(|| {
+            writer.queue_uploaded(
+                &peer_username,
+                &[descriptor],
+                &body,
+                Timestamp::from_millis(now_millis),
+            )
+        })?;
+        crate::perf::queued(&peer_username);
+        self.outbox_version
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Ok(queued.map(|id| id.to_string()))
+    }
+
+    /// Отправляет загруженное вложение прямо — первым сообщением новому
+    /// собеседнику.
+    ///
+    /// # Errors
+    ///
+    /// Как у [`Self::send_message`].
+    pub fn send_uploaded_attachment(
+        &self,
+        peer_username: String,
+        descriptor: Vec<u8>,
+        body: String,
+        now_millis: i64,
+    ) -> Result<(), FfiError> {
+        let now = Timestamp::from_millis(now_millis);
+        let descriptor =
+            guard(|| gasapp_media::descriptor::AttachmentDescriptor::from_bytes(&descriptor))?;
+        self.send_descriptor(&peer_username, &descriptor, &body, now)
     }
 
     /// Пересылает сообщение с вложениями другому собеседнику — без

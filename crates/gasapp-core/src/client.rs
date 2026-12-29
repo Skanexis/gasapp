@@ -1531,9 +1531,12 @@ impl<T: Transport> Client<T> {
         }
         let sent = self.deliver_text(
             peer_username,
-            text,
-            reply_to,
-            message_id,
+            outbox::Outgoing {
+                id: message_id,
+                text,
+                descriptors: &[],
+                reply_to,
+            },
             &identity,
             early_chat.as_ref(),
             defer_post_send,
@@ -1578,9 +1581,7 @@ impl<T: Transport> Client<T> {
     fn deliver_text<R: RngCore + CryptoRng>(
         &self,
         peer_username: &str,
-        text: &str,
-        reply_to: Option<MessageId>,
-        message_id: MessageId,
+        message: outbox::Outgoing<'_>,
         identity: &IdentityKeyPair,
         early_chat: Option<&ChatId>,
         defer_post_send: bool,
@@ -1590,9 +1591,7 @@ impl<T: Transport> Client<T> {
         self.take_discovery_stale(peer_username);
         let sent = self.deliver_text_once(
             peer_username,
-            text,
-            reply_to,
-            message_id,
+            message,
             identity,
             early_chat,
             defer_post_send,
@@ -1606,9 +1605,7 @@ impl<T: Transport> Client<T> {
         if sent.is_err() && self.take_discovery_stale(peer_username) {
             return self.deliver_text_once(
                 peer_username,
-                text,
-                reply_to,
-                message_id,
+                message,
                 identity,
                 early_chat,
                 defer_post_send,
@@ -1623,15 +1620,14 @@ impl<T: Transport> Client<T> {
     fn deliver_text_once<R: RngCore + CryptoRng>(
         &self,
         peer_username: &str,
-        text: &str,
-        reply_to: Option<MessageId>,
-        message_id: MessageId,
+        message: outbox::Outgoing<'_>,
         identity: &IdentityKeyPair,
         early_chat: Option<&ChatId>,
         defer_post_send: bool,
         now: Timestamp,
         rng: &mut R,
     ) -> Result<MessageId> {
+        let message_id = message.id;
         let peer = self.discover_for_message(peer_username, now)?;
         let peer_identity = parse_public_key(&peer.identity_key)?;
 
@@ -1669,11 +1665,7 @@ impl<T: Transport> Client<T> {
         // Тело сообщения — структурированное содержимое, а не голый
         // текст: получатель обязан отличить текст от реакции и правки,
         // и это различие лежит под шифрованием.
-        let content = Content::Text {
-            body: text.to_owned(),
-            reply_to: reply_to.map(|target| *target.as_uuid().as_bytes()),
-            id: *message_id.as_uuid().as_bytes(),
-        };
+        let content = message.content();
         let plaintext = Plaintext::new(content.to_bytes()?);
 
         // Существующая сессия продолжается; иначе устанавливается новая.
@@ -1697,12 +1689,13 @@ impl<T: Transport> Client<T> {
             self.store_message(
                 &chat_id,
                 message_id,
-                text,
+                message.text,
                 now,
                 true,
                 MessageStatus::Pending,
             )?;
-            if let Some(target) = &reply_to {
+            self.store_descriptors(&message_id, message.descriptors, now)?;
+            if let Some(target) = &message.reply_to {
                 self.storage.set_reply(&message_id, target)?;
             }
             self.storage.touch_chat(&chat_id, Some(&message_id), now)?;

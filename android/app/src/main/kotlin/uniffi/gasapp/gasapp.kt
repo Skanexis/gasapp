@@ -1311,6 +1311,12 @@ internal open class UniffiVTableCallbackInterfaceOutboxListener(
 
 
 
+
+
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -1690,6 +1696,8 @@ fun uniffi_gasapp_checksum_method_messenger_publish_channel_post(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_purge_expired(
 ): Short
+fun uniffi_gasapp_checksum_method_messenger_queue_attachment(
+): Short
 fun uniffi_gasapp_checksum_method_messenger_queue_message(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_reach_peers(
@@ -1778,6 +1786,8 @@ fun uniffi_gasapp_checksum_method_messenger_send_reply(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_send_typing(
 ): Short
+fun uniffi_gasapp_checksum_method_messenger_send_uploaded_attachment(
+): Short
 fun uniffi_gasapp_checksum_method_messenger_send_web_app_data(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_server_backup_info(
@@ -1845,6 +1855,8 @@ fun uniffi_gasapp_checksum_method_messenger_unregister_notify_token(
 fun uniffi_gasapp_checksum_method_messenger_unregister_push_token(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_update_channel(
+): Short
+fun uniffi_gasapp_checksum_method_messenger_upload_attachment(
 ): Short
 fun uniffi_gasapp_checksum_method_messenger_vault_file_count(
 ): Short
@@ -2158,6 +2170,8 @@ fun uniffi_gasapp_fn_method_messenger_publish_channel_post(`ptr`: Pointer,`chann
 ): RustBuffer.ByValue
 fun uniffi_gasapp_fn_method_messenger_purge_expired(`ptr`: Pointer,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): Int
+fun uniffi_gasapp_fn_method_messenger_queue_attachment(`ptr`: Pointer,`peerUsername`: RustBuffer.ByValue,`descriptor`: RustBuffer.ByValue,`body`: RustBuffer.ByValue,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_gasapp_fn_method_messenger_queue_message(`ptr`: Pointer,`peerUsername`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,`replyTo`: RustBuffer.ByValue,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_gasapp_fn_method_messenger_reach_peers(`ptr`: Pointer,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -2246,6 +2260,8 @@ fun uniffi_gasapp_fn_method_messenger_send_reply(`ptr`: Pointer,`peerUsername`: 
 ): RustBuffer.ByValue
 fun uniffi_gasapp_fn_method_messenger_send_typing(`ptr`: Pointer,`peerUsername`: RustBuffer.ByValue,`active`: Byte,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
+fun uniffi_gasapp_fn_method_messenger_send_uploaded_attachment(`ptr`: Pointer,`peerUsername`: RustBuffer.ByValue,`descriptor`: RustBuffer.ByValue,`body`: RustBuffer.ByValue,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
 fun uniffi_gasapp_fn_method_messenger_send_web_app_data(`ptr`: Pointer,`messageIdText`: RustBuffer.ByValue,`data`: RustBuffer.ByValue,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_gasapp_fn_method_messenger_server_backup_info(`ptr`: Pointer,`recoveryKey`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2313,6 +2329,8 @@ fun uniffi_gasapp_fn_method_messenger_unregister_notify_token(`ptr`: Pointer,`no
 fun uniffi_gasapp_fn_method_messenger_unregister_push_token(`ptr`: Pointer,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_gasapp_fn_method_messenger_update_channel(`ptr`: Pointer,`channelId`: RustBuffer.ByValue,`title`: RustBuffer.ByValue,`description`: RustBuffer.ByValue,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_gasapp_fn_method_messenger_upload_attachment(`ptr`: Pointer,`deviceId`: RustBuffer.ByValue,`file`: RustBuffer.ByValue,`nowMillis`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_gasapp_fn_method_messenger_vault_file_count(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): Int
@@ -3130,6 +3148,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_gasapp_checksum_method_messenger_purge_expired() != 26618.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_gasapp_checksum_method_messenger_queue_attachment() != 56086.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_gasapp_checksum_method_messenger_queue_message() != 44966.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -3262,6 +3283,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_gasapp_checksum_method_messenger_send_typing() != 24983.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_gasapp_checksum_method_messenger_send_uploaded_attachment() != 41869.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_gasapp_checksum_method_messenger_send_web_app_data() != 61467.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -3362,6 +3386,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_method_messenger_update_channel() != 49477.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_gasapp_checksum_method_messenger_upload_attachment() != 7245.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_gasapp_checksum_method_messenger_vault_file_count() != 4680.toShort()) {
@@ -5580,6 +5607,21 @@ public interface MessengerInterface {
     fun `purgeExpired`(`nowMillis`: kotlin.Long): kotlin.UInt
     
     /**
+     * Ставит загруженное вложение в очередь отправки, как текст
+     * ([`Self::queue_message`]): в переписке сразу, доставка —
+     * [`Self::flush_outbox`]. Обрыв связи и блокировка загрузки уже не
+     * стоят.
+     *
+     * `None` — чат с собеседником ещё не заведён: тогда
+     * [`Self::send_uploaded_attachment`].
+     *
+     * # Errors
+     *
+     * [`FfiError::Core`] — описание не разбирается либо запись не удалась.
+     */
+    fun `queueAttachment`(`peerUsername`: kotlin.String, `descriptor`: kotlin.ByteArray, `body`: kotlin.String, `nowMillis`: kotlin.Long): kotlin.String?
+    
+    /**
      * Ставит текст в очередь отправки: в переписке сразу, «отправляется»,
      * без сети и без замка ядра. Доставка — [`Messenger::flush_outbox`].
      *
@@ -6165,6 +6207,16 @@ public interface MessengerInterface {
     fun `sendTyping`(`peerUsername`: kotlin.String, `active`: kotlin.Boolean, `nowMillis`: kotlin.Long)
     
     /**
+     * Отправляет загруженное вложение прямо — первым сообщением новому
+     * собеседнику.
+     *
+     * # Errors
+     *
+     * Как у [`Self::send_message`].
+     */
+    fun `sendUploadedAttachment`(`peerUsername`: kotlin.String, `descriptor`: kotlin.ByteArray, `body`: kotlin.String, `nowMillis`: kotlin.Long)
+    
+    /**
      * Данные мини-приложения боту (`GasApp.WebApp.sendData`): сквозным
      * шифрованием, как нажатие кнопки. Сетевой вызов.
      *
@@ -6554,6 +6606,20 @@ public interface MessengerInterface {
      * длинное; [`FfiError::Core`] — сервер недоступен.
      */
     fun `updateChannel`(`channelId`: kotlin.String, `title`: kotlin.String, `description`: kotlin.String, `nowMillis`: kotlin.Long): FfiChannel
+    
+    /**
+     * Шифрует и загружает файл, ничего не отправляя; возвращает описание
+     * для [`Self::queue_attachment`].
+     *
+     * ⚡ Вне замка ядра: несколько файлов загружаются одновременно, а
+     * сообщения всё это время ходят.
+     *
+     * # Errors
+     *
+     * [`FfiError::Core`] — файл больше предела, описание не проходит
+     * проверку либо загрузка не удалась.
+     */
+    fun `uploadAttachment`(`deviceId`: kotlin.String, `file`: FfiAttachmentFile, `nowMillis`: kotlin.Long): kotlin.ByteArray
     
     /**
      * Сколько файлов в vault.
@@ -9318,6 +9384,32 @@ open class Messenger: Disposable, AutoCloseable, MessengerInterface
 
     
     /**
+     * Ставит загруженное вложение в очередь отправки, как текст
+     * ([`Self::queue_message`]): в переписке сразу, доставка —
+     * [`Self::flush_outbox`]. Обрыв связи и блокировка загрузки уже не
+     * стоят.
+     *
+     * `None` — чат с собеседником ещё не заведён: тогда
+     * [`Self::send_uploaded_attachment`].
+     *
+     * # Errors
+     *
+     * [`FfiError::Core`] — описание не разбирается либо запись не удалась.
+     */
+    @Throws(FfiException::class)override fun `queueAttachment`(`peerUsername`: kotlin.String, `descriptor`: kotlin.ByteArray, `body`: kotlin.String, `nowMillis`: kotlin.Long): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    callWithPointer {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_method_messenger_queue_attachment(
+        it, FfiConverterString.lower(`peerUsername`),FfiConverterByteArray.lower(`descriptor`),FfiConverterString.lower(`body`),FfiConverterLong.lower(`nowMillis`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Ставит текст в очередь отправки: в переписке сразу, «отправляется»,
      * без сети и без замка ядра. Доставка — [`Messenger::flush_outbox`].
      *
@@ -10371,6 +10463,26 @@ open class Messenger: Disposable, AutoCloseable, MessengerInterface
 
     
     /**
+     * Отправляет загруженное вложение прямо — первым сообщением новому
+     * собеседнику.
+     *
+     * # Errors
+     *
+     * Как у [`Self::send_message`].
+     */
+    @Throws(FfiException::class)override fun `sendUploadedAttachment`(`peerUsername`: kotlin.String, `descriptor`: kotlin.ByteArray, `body`: kotlin.String, `nowMillis`: kotlin.Long)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_method_messenger_send_uploaded_attachment(
+        it, FfiConverterString.lower(`peerUsername`),FfiConverterByteArray.lower(`descriptor`),FfiConverterString.lower(`body`),FfiConverterLong.lower(`nowMillis`),_status)
+}
+    }
+    
+    
+
+    
+    /**
      * Данные мини-приложения боту (`GasApp.WebApp.sendData`): сквозным
      * шифрованием, как нажатие кнопки. Сетевой вызов.
      *
@@ -11111,6 +11223,31 @@ open class Messenger: Disposable, AutoCloseable, MessengerInterface
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.INSTANCE.uniffi_gasapp_fn_method_messenger_update_channel(
         it, FfiConverterString.lower(`channelId`),FfiConverterString.lower(`title`),FfiConverterString.lower(`description`),FfiConverterLong.lower(`nowMillis`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Шифрует и загружает файл, ничего не отправляя; возвращает описание
+     * для [`Self::queue_attachment`].
+     *
+     * ⚡ Вне замка ядра: несколько файлов загружаются одновременно, а
+     * сообщения всё это время ходят.
+     *
+     * # Errors
+     *
+     * [`FfiError::Core`] — файл больше предела, описание не проходит
+     * проверку либо загрузка не удалась.
+     */
+    @Throws(FfiException::class)override fun `uploadAttachment`(`deviceId`: kotlin.String, `file`: FfiAttachmentFile, `nowMillis`: kotlin.Long): kotlin.ByteArray {
+            return FfiConverterByteArray.lift(
+    callWithPointer {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_gasapp_fn_method_messenger_upload_attachment(
+        it, FfiConverterString.lower(`deviceId`),FfiConverterTypeFfiAttachmentFile.lower(`file`),FfiConverterLong.lower(`nowMillis`),_status)
 }
     }
     )
