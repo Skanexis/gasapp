@@ -57,7 +57,7 @@ use bytes::Bytes;
 use http_body_util::{BodyExt as _, Full};
 use hyper::client::conn::http2::SendRequest;
 use hyper::{Request, StatusCode};
-use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use sqlx::PgPool;
 use tokio::sync::{Mutex, Semaphore};
 use uuid::Uuid;
@@ -170,6 +170,17 @@ struct Open {
 /// соединение умерло молча (NAT, перезапуск у провайдера): открыть новое.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Как часто молчащее соединение проверяется (PING HTTP/2) и сколько ждать
+/// ответа.
+///
+/// ⚡ Между сообщениями соединение с Apple и Google простаивает, и его молча
+/// забывает NAT или сам провайдер. Прежде это узнавал первый же пуш: он
+/// ждал [`ANSWER_TIMEOUT`] и только потом уходил по новому соединению —
+/// уведомление опаздывало на десять секунд. Теперь мёртвое соединение
+/// закрывается заранее, а живое NAT не забывает.
+const HEALTH_CHECK: Duration = Duration::from_mins(1);
+const HEALTH_ANSWER: Duration = Duration::from_secs(5);
+
 impl H2 {
     fn new(host: &'static str) -> Self {
         Self {
@@ -202,10 +213,14 @@ impl H2 {
             .await
             .map_err(|_| SendError::Transport)?;
 
-        let (sender, connection) =
-            hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(tls))
-                .await
-                .map_err(|_| SendError::Transport)?;
+        let (sender, connection) = hyper::client::conn::http2::Builder::new(TokioExecutor::new())
+            .timer(TokioTimer::new())
+            .keep_alive_interval(HEALTH_CHECK)
+            .keep_alive_timeout(HEALTH_ANSWER)
+            .keep_alive_while_idle(true)
+            .handshake(TokioIo::new(tls))
+            .await
+            .map_err(|_| SendError::Transport)?;
         tokio::spawn(async move {
             // Конец соединения — штатно: следующая отправка откроет новое.
             let _ = connection.await;
