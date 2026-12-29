@@ -1,0 +1,555 @@
+diff tor-hsclient
+--- a/src/connect.rs
++++ b/src/connect.rs
+@@ -3,11 +3,12 @@
+ use std::collections::HashMap;
+ use std::fmt::Debug;
+ use std::marker::PhantomData;
+-use std::sync::Arc;
++use std::pin::pin;
++use std::sync::{Arc, Mutex};
+ 
+ use async_trait::async_trait;
+ use educe::Educe;
+-use futures::{AsyncRead, AsyncWrite};
++use futures::{AsyncRead, AsyncWrite, FutureExt as _};
+ use itertools::Itertools;
+ use rand::RngExt;
+ use tor_bytes::Writeable;
+@@ -116,7 +117,80 @@
+ type RelayIdForRequeryPeriod = RelayIdFor<RequeryPeriodMap>;
+ 
+ /// Part of `Data` that relates to the HS descriptor
+-type DataHsDesc = Option<HsDescForTp>;
++///
++/// GasApp: `Arc` — один дескриптор на все изоляции ([`SharedDescs`]).
++type DataHsDesc = Option<Arc<HsDescForTp>>;
++
++/// GasApp: дескрипторы сервисов, общие для всех изоляций клиента.
++///
++/// Arti хранит состояние сервиса отдельно на каждую изоляцию, и дескриптор
++/// качается заново для каждой цепочки: лишняя цепочка до HsDir и два-четыре
++/// круга перед каждой встречей, а при неудаче — повторы. Дескриптор же
++/// публичен и у всех клиентов одинаков, поэтому C Tor держит его один на
++/// клиента, какой бы ни была изоляция. Здесь — так же.
++///
++/// Не общими остаются: цепочки, точка встречи, выбор точки знакомства и опыт
++/// с ней (`Data::ipts`) — по ним изоляции можно было бы связать. Сервисы с
++/// ключами доступа клиента (restricted discovery) сюда не попадают.
++#[derive(Default, Debug)]
++pub(crate) struct SharedDescs(Mutex<HashMap<HsId, Arc<HsDescForTp>>>);
++
++impl SharedDescs {
++    /// Действующий дескриптор сервиса этого периода, если он новее `than`.
++    fn newer(
++        &self,
++        hsid: &HsId,
++        period: TimePeriod,
++        than: Option<&HsDescForTp>,
++        now: SystemTime,
++    ) -> Option<Arc<HsDescForTp>> {
++        let known = self.0.lock().ok()?;
++        let found = known
++            .get(hsid)
++            .filter(|found| found.time_period == period)?;
++        let order = |desc: &HsDescForTp| {
++            let valid = desc.desc.as_ref().if_valid_at(&now).ok()?;
++            Some((desc.time_period, valid.revision()))
++        };
++        let candidate = order(found)?;
++        match than.and_then(order) {
++            Some(own) if own >= candidate => None,
++            _ => Some(Arc::clone(found)),
++        }
++    }
++
++    /// Запомнить полученный дескриптор: последний полученный — самый свежий.
++    fn publish(&self, hsid: HsId, desc: &Arc<HsDescForTp>) {
++        if let Ok(mut known) = self.0.lock() {
++            known.insert(hsid, Arc::clone(desc));
++        }
++    }
++}
++
++/// GasApp: имя дескриптора сервиса в [`crate::DescStore`].
++fn store_key(hsid: &HsId) -> String {
++    hsid.as_ref()
++        .iter()
++        .take(8)
++        .fold(String::new(), |mut name, byte| {
++            use std::fmt::Write as _;
++            let _ = write!(name, "{byte:02x}");
++            name
++        })
++}
++
++/// GasApp: цепочка строится дольше — рядом начинается вторая, и берётся та,
++/// что готова первой ([`Context::sooner`]).
++///
++/// Обычная цепочка готова за 0,3–0,6 с, а каждая пятая-десятая попадает на
++/// перегруженный узел и строится в разы дольше. Прежде такую ждали до порога
++/// `cbtquantile` и бросали, начиная заново: и порог, и новая постройка
++/// складывались.
++const SECOND_CIRCUIT_AFTER: Duration = Duration::from_millis(700);
++
++/// GasApp: как часто, ожидая HsDir, смотреть, не добыла ли дескриптор
++/// соседняя изоляция: сразу после запуска его качают несколько разом.
++const SHARED_DESC_POLL: Duration = Duration::from_millis(50);
+ 
+ /// Part of `Data` that relates to our information about introduction points
+ type DataIpts = HashMap<RelayIdForExperience, IptExperience>;
+@@ -176,7 +250,9 @@
+     data: &mut Data,
+     secret_keys: HsClientSecretKeys,
+ ) -> Result<ClientOnionServiceDataTunnel, ConnError> {
+-    Context::new(
++    let public =
++        secret_keys.keys.ks_hsc_desc_enc.is_none() && secret_keys.keys.ks_hsc_intro_auth.is_none();
++    let mut context = Context::new(
+         &connector.runtime,
+         &*connector.circpool,
+         netdir,
+@@ -184,9 +260,11 @@
+         hsid,
+         secret_keys,
+         (),
+-    )?
+-    .connect(data)
+-    .await
++    )?;
++    if public {
++        context.descs = Some((&*connector.descs, hsid));
++    }
++    context.connect(data).await
+ }
+ 
+ /// Common context for a single request to connect to a hidden service
+@@ -221,6 +299,8 @@
+     subcredential: Subcredential,
+     /// Mock data
+     mocks: M,
++    /// GasApp: общие дескрипторы; `None` — сервис с ключами доступа клиента.
++    descs: Option<(&'c SharedDescs, HsId)>,
+ }
+ 
+ /// Details of an established rendezvous point
+@@ -437,9 +517,88 @@
+             runtime,
+             secret_keys,
+             mocks,
++            descs: None,
+         })
+     }
+ 
++    /// GasApp: цепочка от `launch` — или вторая такая же, если первая не
++    /// готова за [`SECOND_CIRCUIT_AFTER`]. Опоздавшая закрывается неиспользованной.
++    ///
++    /// Узлы обеих выбирает Arti, как всегда; охранный узел у них один.
++    async fn sooner<T, E, F: Future<Output = Result<T, E>>>(
++        &self,
++        launch: impl Fn() -> F,
++    ) -> Result<T, E> {
++        let mut first = pin!(launch().fuse());
++        {
++            let mut pause = pin!(self.runtime.sleep(SECOND_CIRCUIT_AFTER).fuse());
++            futures::select_biased! {
++                ready = first => return ready,
++                () = pause => {}
++            }
++        }
++        let mut second = pin!(launch().fuse());
++        futures::select_biased! {
++            ready = first => match ready {
++                Ok(ready) => Ok(ready),
++                Err(_) => second.await,
++            },
++            ready = second => match ready {
++                Ok(ready) => Ok(ready),
++                Err(_) => first.await,
++            },
++        }
++    }
++
++    /// GasApp: взять общий дескриптор, если он новее своего. Возвращает, взят ли.
++    fn adopt_shared_desc(&self, data: &mut DataHsDesc) -> bool {
++        let Some((descs, hsid)) = &self.descs else {
++            return false;
++        };
++        let period = self.netdir.hs_time_period();
++        match descs.newer(hsid, period, data.as_deref(), self.runtime.wallclock()) {
++            Some(found) => {
++                *data = Some(found);
++                true
++            }
++            None => false,
++        }
++    }
++
++    /// GasApp: дескриптор, сохранённый прошлым запуском ([`crate::DescStore`]).
++    ///
++    /// Проверяется так же, как скачанный: подпись сервиса, период, срок. Не
++    /// подошёл — как не было: дальше обычная загрузка.
++    fn recall_desc(&self, data: &mut DataHsDesc) {
++        let Some((descs, hsid)) = &self.descs else {
++            return;
++        };
++        if data.is_some() {
++            return;
++        }
++        let Some(text) = crate::desc_store().and_then(|store| store.load(&store_key(hsid))) else {
++            return;
++        };
++        let Ok(desc) =
++            HsDesc::parse_decrypt_validate(&text, &self.hs_blind_id, &self.subcredential, None)
++        else {
++            return;
++        };
++        let params = self.netdir.params();
++        if desc.check_valid_at(&self.runtime.wallclock()).is_err()
++            || ensure_descriptor_compatible_with_params(desc.dangerously_peek(), params).is_err()
++        {
++            return;
++        }
++        debug!("hs conn to {}: using the saved descriptor", &self.hsid);
++        let desc = Arc::new(HsDescForTp {
++            time_period: self.netdir.hs_time_period(),
++            desc,
++        });
++        descs.publish(*hsid, &desc);
++        *data = Some(desc);
++    }
++
+     /// Actually make a HS connection, updating our recorded state as necessary
+     ///
+     /// Called by the `connect` function in this module.
+@@ -463,13 +622,15 @@
+ 
+         let mocks = self.mocks.clone();
+ 
++        self.adopt_shared_desc(&mut data.desc);
++        self.recall_desc(&mut data.desc);
+         let desc = self
+             .descriptor_ensure(&mut data.desc, &mut data.hsdirs, None)
+             .await?;
+ 
+         mocks.test_got_desc(desc);
+ 
+-        let tunnel = match self.intro_rend_connect(desc, &mut data.ipts).await {
++        let tunnel = match self.intro_rend_connect(desc, &mut data.ipts, true).await {
+             Ok(tunnel) => tunnel,
+             Err(e) => {
+                 let is_intro_nack = |e| {
+@@ -484,10 +645,14 @@
+                     // If any of the errors are an INTRODUCE_NACK,
+                     // then it's worth retrying one more time
+                     // with a fresh descriptor.
+-                    errors
+-                        .clone()
+-                        .into_iter()
+-                        .any(is_intro_nack)
++                    //
++                    // GasApp: и если ни одной точки знакомства уже нет в сети.
++                    let gone = !errors.is_empty()
++                        && errors
++                            .clone()
++                            .into_iter()
++                            .all(|e| matches!(e, FAE::UnusableIntro { .. }));
++                    (gone || errors.clone().into_iter().any(is_intro_nack))
+                         .then_some(RefetchDescriptor)
+                 } else {
+                     None
+@@ -498,12 +663,18 @@
+                         "Introduction to {} NACKed, refetching descriptor and retrying",
+                         &self.hsid,
+                     );
++                    // GasApp: соседняя изоляция могла уже получить новый.
++                    let retry = if self.adopt_shared_desc(&mut data.desc) {
++                        None
++                    } else {
++                        retry
++                    };
+                     // Refetch the descriptor and try one more time
+                     let desc = self
+                         .descriptor_ensure(&mut data.desc, &mut data.hsdirs, retry)
+                         .await?;
+                     mocks.test_got_desc(desc);
+-                    self.intro_rend_connect(desc, &mut data.ipts).await?
++                    self.intro_rend_connect(desc, &mut data.ipts, false).await?
+                 } else {
+                     return Err(e);
+                 }
+@@ -670,7 +841,23 @@
+             // fecth from this HsDir again
+             recent_hsdirs.insert(hsdir, now + self.config.retry.hs_dir_requery_interval());
+ 
+-            match self.descriptor_fetch_attempt(relay, params).await {
++            // GasApp: пока HsDir отвечает, дескриптор могла добыть соседняя
++            // изоляция — тогда дальше с ним.
++            let attempt = {
++                let mut attempt = pin!(self.descriptor_fetch_attempt(relay, params).fuse());
++                loop {
++                    let mut pause = pin!(self.runtime.sleep(SHARED_DESC_POLL).fuse());
++                    futures::select_biased! {
++                        outcome = attempt => break outcome,
++                        () = pause => {
++                            if self.adopt_shared_desc(data) {
++                                return Ok(unwrap_valid_desc(data));
++                            }
++                        }
++                    }
++                }
++            };
++            match attempt {
+                 Ok(desc) => break desc,
+                 Err(error) => {
+                     if error.should_report_as_suspicious() {
+@@ -733,10 +920,13 @@
+         //
+         // It is safe to dangerously_assume_timely,
+         // as descriptor_fetch_attempt has already checked the timeliness of the descriptor.
+-        let desc = HsDescForTp {
++        let desc = Arc::new(HsDescForTp {
+             time_period: working_tp,
+             desc,
+-        };
++        });
++        if let Some((descs, hsid)) = &self.descs {
++            descs.publish(*hsid, &desc);
++        }
+         let ret = data.insert(desc);
+         Ok(ret.desc.as_ref().dangerously_assume_timely())
+     }
+@@ -777,8 +967,10 @@
+         );
+ 
+         let circuit = self
+-            .circpool
+-            .m_get_or_launch_dir(&self.netdir, OwnedCircTarget::from_circ_target(hsdir))
++            .sooner(|| {
++                self.circpool
++                    .m_get_or_launch_dir(&self.netdir, OwnedCircTarget::from_circ_target(hsdir))
++            })
+             .await?;
+         let n_hops = circuit.m_num_hops()?;
+         let timeout_roundtrip =
+@@ -835,16 +1027,26 @@
+         // Validate cc_sendme_inc, if present, is within ±1 of params.cc_sendme_inc.
+         ensure_descriptor_compatible_with_params(desc.dangerously_peek(), params)?;
+ 
++        // GasApp: проверенный — на следующий запуск.
++        if let (Some((_, hsid)), Some(store)) = (&self.descs, crate::desc_store()) {
++            store.save(&store_key(hsid), &desc_text);
++        }
++
+         Ok(desc)
+     }
+ 
+     /// Given the descriptor, try to connect to service
+     ///
+     /// Does all necessary retries, timeouts, etc.
++    ///
++    /// GasApp: `may_refetch` — вызывающий может скачать дескриптор заново:
++    /// «такой точки знакомства нет» значит, что он устарел, и перебирать по
++    /// нему остальные точки незачем.
+     async fn intro_rend_connect(
+         &self,
+         desc: &HsDesc,
+         data: &mut DataIpts,
++        may_refetch: bool,
+     ) -> Result<DataTunnel!(R, M), CE> {
+         // Maximum number of rendezvous/introduction attempts we'll make
+         let max_total_attempts = self
+@@ -967,20 +1169,49 @@
+                 // Our HS experts don't consider it important to increase the parallelism:
+                 //   https://gitlab.torproject.org/tpo/core/arti/-/issues/913#note_2914444
+                 //   https://gitlab.torproject.org/tpo/core/arti/-/issues/913#note_2914445
+-                if saved_rendezvous.is_none() {
++                //
++                // GasApp: а телефону после смены сети важно: запас цепочек пуст
++                // весь, и цепочка до точки знакомства ждала сначала постройки
++                // цепочки встречи, потом круга по ней. Теперь они строятся
++                // вместе; порядок обмена прежний — INTRODUCE1 уходит только
++                // после RENDEZVOUS_ESTABLISHED.
++                let need_rendezvous = saved_rendezvous.is_none();
++                if need_rendezvous {
+                     debug!("hs conn to {}: setting up rendezvous point", &self.hsid);
+-                    // Establish a rendezvous circuit.
+                     let Some(_): Option<usize> = rend_attempts.next() else {
+                         return Ok(None);
+                     };
+-
+-                    saved_rendezvous = Some(self.establish_rendezvous().await?);
+                 }
+ 
+                 let Some(ipt) = intro_attempts.next() else {
+                     return Ok(None);
+                 };
+                 let intro_index = ipt.intro_index;
++                debug!(
++                    "hs conn to {}: IPT {}: obtaining intro circuit",
++                    &self.hsid, intro_index,
++                );
++                let (rendezvous, intro_circ) = futures::join!(
++                    async {
++                        if need_rendezvous {
++                            self.establish_rendezvous().await.map(Some)
++                        } else {
++                            Ok(None)
++                        }
++                    },
++                    self.sooner(|| {
++                        self.circpool.m_get_or_launch_intro(
++                            &self.netdir,
++                            ipt.intro_target.clone(), // &OwnedCircTarget isn't CircTarget apparently
++                        )
++                    })
++                );
++                if let Some(rendezvous) = rendezvous? {
++                    saved_rendezvous = Some(rendezvous);
++                }
++                ipt_use_started = Some(self.runtime.now());
++                let intro_circ = intro_circ
++                    .map_err(|error| FAE::IntroductionCircuitObtain { error, intro_index })?;
+                 let is_single_onion_service = desc.is_single_onion_service();
+ 
+                 let proof_of_work = match pow_client.solve().await {
+@@ -1014,7 +1245,7 @@
+                 );
+ 
+                 let (rendezvous, introduced) =
+-                    self.exchange_introduce(desc, ipt, &mut saved_rendezvous, proof_of_work)
++                    self.exchange_introduce(desc, ipt, intro_circ, &mut saved_rendezvous, proof_of_work)
+                     .await
+                     // TODO: Maybe try, once, to extend-and-reuse the intro circuit.
+                     //
+@@ -1087,7 +1318,16 @@
+                     if let Some(intro_index) = error.intro_index() {
+                         store_experience(intro_index, Err(error.retry_time()));
+                     }
++                    let outdated = may_refetch
++                        && matches!(
++                            &error,
++                            FAE::IntroductionFailed { status, .. }
++                                if *status == IntroduceAckStatus::NOT_RECOGNIZED
++                        );
+                     errors.push_timed(error, self.runtime.now(), Some(self.runtime.wallclock()));
++                    if outdated {
++                        return Err(CE::Failed(errors));
++                    }
+ 
+                     // If we are using proof-of-work DoS mitigation, try harder next time
+                     pow_client.increase_effort();
+@@ -1106,8 +1346,7 @@
+     #[instrument(level = "trace", skip_all)]
+     async fn establish_rendezvous(&'c self) -> Result<Rendezvous<'c, R, M>, FAE> {
+         let (rend_tunnel, rend_relay) = self
+-            .circpool
+-            .m_get_or_launch_client_rend(&self.netdir)
++            .sooner(|| self.circpool.m_get_or_launch_client_rend(&self.netdir))
+             .await
+             .map_err(|error| FAE::RendezvousCircuitObtain { error })?;
+ 
+@@ -1228,25 +1467,12 @@
+         &'c self,
+         hsdesc: &HsDesc,
+         ipt: &UsableIntroPt<'_>,
++        intro_circ: <M::HsCircPool as MockableCircPool<R>>::IntroTunnel,
+         rendezvous: &mut Option<Rendezvous<'c, R, M>>,
+         proof_of_work: Option<ProofOfWork>,
+     ) -> Result<(Rendezvous<'c, R, M>, Introduced<R, M>), FAE> {
+         let intro_index = ipt.intro_index;
+ 
+-        debug!(
+-            "hs conn to {}: IPT {}: obtaining intro circuit",
+-            &self.hsid, intro_index,
+-        );
+-
+-        let intro_circ = self
+-            .circpool
+-            .m_get_or_launch_intro(
+-                &self.netdir,
+-                ipt.intro_target.clone(), // &OwnedCircTarget isn't CircTarget apparently
+-            )
+-            .await
+-            .map_err(|error| FAE::IntroductionCircuitObtain { error, intro_index })?;
+-
+         let rendezvous = rendezvous.take().ok_or_else(|| internal!("no rend"))?;
+ 
+         let rend_pt = rend_pt_identity_for_error(&rendezvous.rend_relay);
+@@ -2203,7 +2429,10 @@
+         /// (it will essentially try two rounds of `intro_rend_connect()`,
+         /// once with the cached descriptor, and once with the potentially
+         /// new descriptor).
+-        const IPT_RETRY_COUNT: usize = 12;
++        ///
++        /// GasApp: первый заход кончается первым же отказом — дальше уже по
++        /// новому дескриптору (было 12: по шесть на заход).
++        const IPT_RETRY_COUNT: usize = 7;
+ 
+         // The first introduction will succeed
+         let intro_acks = chain!(
+diff tor-hsclient
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -84,6 +84,33 @@
+ use err::{IntroPtIndex, rend_pt_identity_for_error};
+ use state::{Config, MockableConnectorData, Services};
+ 
++/// GasApp: где держать дескрипторы сервисов между запусками.
++///
++/// Дескриптор публичен, подписан сервисом и действует около двух суток, а
++/// скачивание — секунда на каждом холодном старте. Прочитанный проверяется
++/// как скачанный; испорченный или чужой просто не подойдёт.
++pub trait DescStore: Send + Sync + 'static {
++    /// Сохранённый текст; `None` — нет.
++    fn load(&self, name: &str) -> Option<String>;
++    /// Сохранить. Сбой не страшен.
++    fn save(&self, name: &str, text: &str);
++}
++
++/// GasApp: текущее хранилище дескрипторов.
++static DESC_STORE: std::sync::RwLock<Option<Arc<dyn DescStore>>> = std::sync::RwLock::new(None);
++
++/// GasApp: задать хранилище дескрипторов — до первого соединения.
++pub fn set_desc_store(store: Arc<dyn DescStore>) {
++    if let Ok(mut slot) = DESC_STORE.write() {
++        *slot = Some(store);
++    }
++}
++
++/// GasApp: хранилище, если задано.
++pub(crate) fn desc_store() -> Option<Arc<dyn DescStore>> {
++    DESC_STORE.read().ok()?.clone()
++}
++
+ /// An object that negotiates connections with onion services
+ ///
+ /// This can be used by multiple requests on behalf of different clients,
+@@ -105,6 +132,8 @@
+     circpool: Arc<HsCircPool<R>>,
+     /// Information we are remembering about different onion services.
+     services: Arc<Mutex<state::Services<D>>>,
++    /// GasApp: дескрипторы, общие для всех изоляций.
++    descs: Arc<connect::SharedDescs>,
+     /// For mocking in tests of `state.rs`
+     mock_for_state: D::MockGlobalState,
+ }
+@@ -135,6 +164,7 @@
+             runtime,
+             circpool,
+             services: Arc::new(Mutex::new(Services::new(config))),
++            descs: Arc::default(),
+             mock_for_state: (),
+         };
+         connector.spawn_housekeeping_task(housekeeping_prompt)?;
+diff tor-hsclient
+--- a/src/state.rs
++++ b/src/state.rs
+@@ -890,6 +890,7 @@
+             runtime,
+             circpool,
+             services: Default::default(),
++            descs: Default::default(),
+             mock_for_state,
+         };
+         let keys = HsClientSecretKeysBuilder::default().build().unwrap();

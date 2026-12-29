@@ -35,6 +35,7 @@
 //! свой клиент в этом крейте); свежие мосты — от Tor Project ([`moat`]).
 
 mod bridge;
+mod descriptors;
 mod direct;
 mod front;
 mod hedge;
@@ -44,6 +45,7 @@ mod shared;
 mod sites;
 pub mod socks;
 pub mod webtunnel;
+mod wire;
 
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
@@ -61,6 +63,7 @@ use futures::StreamExt as _;
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use tokio::sync::watch;
+use tor_rtcompat::RuntimeSubstExt as _;
 
 pub use direct::DirectFront;
 pub use front::{FrontSettings, FRONT_HOST, FRONT_PORT};
@@ -101,6 +104,17 @@ static OPEN_OBSERVER: std::sync::OnceLock<fn(OpenSource, Duration)> = std::sync:
 pub fn observe_opens(observer: fn(OpenSource, Duration)) {
     let _ = OPEN_OBSERVER.set(observer);
 }
+
+/// Рантайм клиента Tor: обычный, но соединения до узлов — свои (`wire.rs`).
+type Rt = tor_rtcompat::CompoundRuntime<
+    tor_rtcompat::PreferredRuntime,
+    tor_rtcompat::PreferredRuntime,
+    tor_rtcompat::PreferredRuntime,
+    wire::Wire,
+    tor_rtcompat::PreferredRuntime,
+    tor_rtcompat::PreferredRuntime,
+    tor_rtcompat::PreferredRuntime,
+>;
 
 /// Первая пауза между попытками бутстрапа; дальше удваивается.
 const RETRY_FIRST: Duration = Duration::from_secs(5);
@@ -213,10 +227,16 @@ const GROUP_MAX_AGE: Duration = Duration::from_mins(1);
 const TOR_STALL_AFTER: Duration = Duration::from_secs(10);
 
 /// ⚡ Копия запроса через Tor запасной цепочкой (`hedge`) — не раньше
-/// этого: по живой цепочке ответ обычно приходит за секунду-полторы.
+/// этого: по живой цепочке ответ приходит за 0,3–0,6 с (замер 2026-12-29).
 /// Дальше срок следует за недавними кругами (два обычных), но не дольше
 /// [`TOR_HEDGE_CEILING`].
-const TOR_HEDGE_FLOOR: Duration = Duration::from_secs(2);
+const TOR_HEDGE_FLOOR: Duration = Duration::from_millis(1_200);
+
+/// Раньше этого рядом с открывающимся потоком не строится ещё один путь с
+/// нуля: после смены сети своя цепочка готова через две-три секунды, и
+/// вторая лишь спорила бы с ней за канал. Готовая из запаса берётся раньше
+/// (`bridge::worth_a_spare`).
+const TOR_CONNECT_HEDGE_FLOOR: Duration = Duration::from_secs(4);
 
 /// Дольше этого копию не откладывать даже на медленной сети: заметно
 /// раньше «зависло» ([`TOR_STALL_AFTER`]).
@@ -325,7 +345,7 @@ pub struct EmbeddedTor {
     /// Логин и пароль SOCKS5 моста.
     socks_credentials: (String, String),
     /// Клиент Tor — для входа сайтов ([`EmbeddedTor::open_web_port`]).
-    client: Arc<TorClient<tor_rtcompat::PreferredRuntime>>,
+    client: Arc<TorClient<Rt>>,
     /// Прогретые изоляции анонимного порта ([`EmbeddedTor::prepare_send`]).
     warm: Arc<WarmPool>,
     /// Пути, которые смена сети и зависший поток выбрасывают ([`Paths`]).
@@ -350,8 +370,8 @@ pub struct EmbeddedTor {
 /// Входы моста — и всё, чтобы открыть их заново на тех же номерах
 /// ([`EmbeddedTor::reopen_ports`]).
 struct Ports {
-    shared: Arc<Arti<tor_rtcompat::PreferredRuntime>>,
-    isolated: Arc<Arti<tor_rtcompat::PreferredRuntime>>,
+    shared: Arc<Arti<Rt>>,
+    isolated: Arc<Arti<Rt>>,
     destinations: Arc<Allowlist>,
     credentials: Arc<socks::Credentials>,
     /// Задачи, которые слушают порты.
@@ -488,13 +508,14 @@ impl EmbeddedTor {
 
         let config = client_config(&settings)?;
 
-        let client = runtime.block_on(async {
-            TorClient::builder()
-                .config(config)
-                .bootstrap_behavior(BootstrapBehavior::OnDemand)
-                .create_unbootstrapped()
-                .map_err(|_| TorError::Config)
-        })?;
+        // Адрес точек знакомства сервера — с прошлого запуска
+        // (`descriptors.rs`): холодный старт не качает его заново.
+        tor_hsclient::set_desc_store(Arc::new(descriptors::Descriptors::new(
+            settings.cache_dir.clone(),
+        )));
+
+        let wire = wire::Wire::default();
+        let client = runtime.block_on(async { tor_client(config, &wire) })?;
 
         let tunnel_used = tunnel.is_some();
         if let Some(tunnel) = tunnel {
@@ -533,9 +554,10 @@ impl EmbeddedTor {
             &client,
             destinations.onion_targets(),
             front.clone(),
+            &wire,
         );
 
-        let paths = Paths::new(Arc::clone(&warm));
+        let paths = Paths::new(Arc::clone(&warm), wire);
 
         // ⚡ Общая цепочка подписанных запросов — с потоком, открытым
         // заранее (`shared.rs`): приём после входа в приложение не ждёт
@@ -620,9 +642,14 @@ impl EmbeddedTor {
     /// Общая цепочка подписанных запросов — новая, и поток ею открывается
     /// сразу (`shared.rs`): приём после скачка не ждёт постройки.
     ///
+    /// ⚡ И соединения до узлов Tor — новые (`wire.rs`): прежние шли по
+    /// прежней сети, и цепочки, строящиеся поверх мёртвого, ждали бы таймаута.
+    ///
     /// Не ждёт: зовётся из потока платформы.
     pub fn network_changed(&self) {
-        self.paths.reset();
+        if let Some(runtime) = self.runtime.as_ref() {
+            new_network(runtime.handle(), &self.client, &self.paths);
+        }
         self.site_warm.reset();
     }
 
@@ -824,6 +851,50 @@ impl EmbeddedTor {
     }
 }
 
+/// Сеть сменилась или умерла: соединения до узлов обрываются, пути поверх них
+/// — на выброс, и всё нужное сразу строится заново. Не ждёт.
+fn new_network<R: tor_rtcompat::Runtime>(
+    runtime: &tokio::runtime::Handle,
+    client: &Arc<TorClient<R>>,
+    paths: &Paths,
+) {
+    paths.wire.cut();
+    new_paths(runtime, client, paths);
+}
+
+/// Пути заново после обрыва соединений до узлов ([`new_network`]).
+fn new_paths<R: tor_rtcompat::Runtime>(
+    runtime: &tokio::runtime::Handle,
+    client: &Arc<TorClient<R>>,
+    paths: &Paths,
+) {
+    // 🔐 Обрыв — не вина охранного узла: без этого Arti счёл бы его
+    // недоступным и полминуты ходил бы через другой.
+    let client = Arc::clone(client);
+    runtime.spawn(async move {
+        tokio::time::sleep(GUARDS_RETRIABLE_AFTER).await;
+        client.mark_guards_retriable();
+    });
+    paths.reset();
+}
+
+/// Когда вернуть охранным узлам доверие после обрыва: Arti успевает записать
+/// им отказ за миллисекунды, а новые цепочки начнутся чуть позже
+/// ([`wire::Wire::settle`]).
+const GUARDS_RETRIABLE_AFTER: Duration = Duration::from_millis(15);
+
+/// Клиент Tor — ещё без бутстрапа. ⚡ Соединения до узлов открывает `wire`:
+/// без алгоритма Нейгла, и смена сети их обрывает (`wire.rs`). Звать внутри
+/// рантайма.
+fn tor_client(config: TorClientConfig, wire: &wire::Wire) -> Result<Arc<TorClient<Rt>>, TorError> {
+    let current = tor_rtcompat::PreferredRuntime::current().map_err(|_| TorError::Runtime)?;
+    TorClient::with_runtime(current.with_tcp_provider(wire.clone()))
+        .config(config)
+        .bootstrap_behavior(BootstrapBehavior::OnDemand)
+        .create_unbootstrapped()
+        .map_err(|_| TorError::Config)
+}
+
 /// Рантайм встроенного Tor: два рабочих потока — мост, Arti и прогрев.
 fn tor_runtime() -> Result<tokio::runtime::Runtime, TorError> {
     tokio::runtime::Builder::new_multi_thread()
@@ -862,49 +933,85 @@ pub(crate) fn random_token() -> String {
         })
 }
 
-/// Квантиль времени постройки цепочки, дольше которого она бросается
-/// (`cbtquantile`; в сети Tor — 80). См. [`client_config`].
-const CIRCUIT_BUILD_QUANTILE: i32 = 70;
-
-/// Со скольких построенных цепочек Arti считает порог (`cbtmincircs`;
-/// в сети Tor — 100).
+/// Со скольких построенных цепочек Arti считает порог, дольше которого
+/// постройка бросается (`cbtmincircs`; в сети Tor — 100). См.
+/// [`client_config`].
 const CIRCUIT_BUILD_MIN_SAMPLES: i32 = 30;
+
+/// Раньше этого постройка не бросается, каким бы быстрым ни был порог
+/// (`cbtmintimeout`, мс; в сети Tor — 10).
+const CIRCUIT_BUILD_FLOOR_MILLIS: i32 = 2_500;
+
+/// Порог, пока замеров мало (`cbtinitialtimeout`, мс; в сети Tor — минута).
+/// Без мостов: через них цепочка и правда строится десятки секунд.
+const CIRCUIT_BUILD_INITIAL_MILLIS: i32 = 15_000;
+
+/// Больше стольких обрывов по порогу из последних [`CIRCUIT_BUILD_RECENT`] —
+/// сеть стала другой, и порог учится заново (`cbtmaxtimeouts` и
+/// `cbtrecentcount`; в сети Tor — 18 из 20).
+const CIRCUIT_BUILD_MAX_TIMEOUTS: i32 = 6;
+
+/// Сколько последних построек помнить для [`CIRCUIT_BUILD_MAX_TIMEOUTS`].
+const CIRCUIT_BUILD_RECENT: i32 = 10;
 
 /// Собирает настройки Arti.
 fn client_config(settings: &TorSettings) -> Result<TorClientConfig, TorError> {
     let mut builder =
         TorClientConfigBuilder::from_directories(&settings.state_dir, &settings.cache_dir);
 
-    // Цепочки к порту сервера строятся заранее, ещё до первого запроса:
-    // иначе первый запрос ждёт постройки цепочки (секунды через Tor).
-    let predicted = builder.preemptive_circuits().initial_predicted_ports();
-    for port in settings.destinations.ports() {
-        if !predicted.contains(&port) {
-            predicted.push(port);
+    if settings.destinations.onion_targets().is_empty() {
+        // Цепочки к порту сервера строятся заранее, ещё до первого запроса:
+        // иначе первый запрос ждёт постройки цепочки (секунды через Tor).
+        let predicted = builder.preemptive_circuits().initial_predicted_ports();
+        for port in settings.destinations.ports() {
+            if !predicted.contains(&port) {
+                predicted.push(port);
+            }
         }
+    } else {
+        // ⚡🔋 Сервер — на onion-адресе: цепочки к выходным узлам, которые Arti
+        // строит заранее (по две на порты 80 и 443), не понадобятся, а на
+        // старте и после смены сети они спорят с нужными за канал. Сайт
+        // мини-приложения без onion-адреса построит свою, когда откроют.
+        builder
+            .preemptive_circuits()
+            .set_initial_predicted_ports(Vec::new());
+        builder.preemptive_circuits().min_exit_circs_for_port(0);
+        builder.preemptive_circuits().disable_at_threshold(0);
     }
 
-    // Скорость круга: Arti замеряет, сколько строятся его цепочки, и
-    // бросает те, что строятся дольше квантиля. По умолчанию (сеть Tor)
-    // — 80%: в ход идут и самые медленные из оставшихся. 70% — только
-    // быстрые 70%: время постройки цепочки — те же круги через те же
-    // узлы, и медленная постройка значит медленный каждый запрос.
+    // Порог постройки: Arti замеряет, сколько строятся его цепочки, и
+    // бросает те, что строятся дольше обычного, начиная заново.
     //
-    // 🔐 Узлы по-прежнему выбираются случайно, тем же весом сети Tor:
-    // отбрасывается не узел и не место, а цепочка, построенная медленно
-    // здесь и сейчас. Порог считается от своих же замеров, и в сети, где
-    // Tor идёт мостами (медленнее), он сдвигается сам. Плата — ещё одна
-    // постройка из десяти.
+    // 🔴 Прежде порог здесь ещё и занижался (`cbtquantile` 70: бросать
+    // самые медленные 30 %) — ради быстрых цепочек. Выученный на хорошей
+    // сети, он опускался до полусекунды, и на холодном старте, пока цепочки
+    // строятся вместе с соединением, рубил их одну за другой: по две-три
+    // секунды впустую (замер 2026-12-29). А на мобильной сети после Wi-Fi
+    // порог Wi-Fi обрывал подряд почти всё, пока их не набиралось
+    // восемнадцать. Для встречи с сервером нужны три цепочки, и вероятность
+    // собрать их без обрыва была одна треть.
     //
-    // Учиться — с 30 цепочек, а не со 100: телефон строит их немного,
-    // и до сотни порог держался бы начальной минутой. Замеры Arti
-    // хранит в каталоге состояния, и между запусками они не теряются.
-    builder
-        .override_net_params()
-        .insert("cbtquantile".to_owned(), CIRCUIT_BUILD_QUANTILE);
-    builder
-        .override_net_params()
-        .insert("cbtmincircs".to_owned(), CIRCUIT_BUILD_MIN_SAMPLES);
+    // Теперь порог — только против мёртвых: не раньше 2,5 с. А медленную
+    // обгоняет вторая, начатая рядом (`vendor/tor-hsclient`,
+    // `SECOND_CIRCUIT_AFTER`), и из готовых запас берёт быстрые по замеру
+    // круга ([`WarmPool::measured`]). Сменилась сеть — порог учится заново
+    // после шести обрывов из десяти.
+    //
+    // Учиться — с 30 цепочек, а не со 100: телефон строит их немного. Замеры
+    // Arti хранит в каталоге состояния, между запусками они не теряются.
+    //
+    // 🔐 Узлы по-прежнему выбираются случайно, тем же весом сети Tor.
+    let mut override_param = |name: &str, value: i32| {
+        builder.override_net_params().insert(name.to_owned(), value);
+    };
+    override_param("cbtmincircs", CIRCUIT_BUILD_MIN_SAMPLES);
+    override_param("cbtmintimeout", CIRCUIT_BUILD_FLOOR_MILLIS);
+    override_param("cbtmaxtimeouts", CIRCUIT_BUILD_MAX_TIMEOUTS);
+    override_param("cbtrecentcount", CIRCUIT_BUILD_RECENT);
+    if settings.bridges.is_empty() {
+        override_param("cbtinitialtimeout", CIRCUIT_BUILD_INITIAL_MILLIS);
+    }
 
     if let Some(prefix) = &settings.trusted_prefix {
         builder
@@ -1141,16 +1248,20 @@ struct Paths {
     stalls: bridge::StallClock,
     /// Темп копий запросов запасной цепочкой (`hedge`).
     hedging: hedge::Hedging,
+    /// Соединения до узлов Tor, поверх которых идёт всё остальное.
+    wire: wire::Wire,
 }
 
 impl Paths {
-    fn new(warm: Arc<WarmPool>) -> Arc<Self> {
+    fn new(warm: Arc<WarmPool>, wire: wire::Wire) -> Arc<Self> {
         Arc::new(Self {
+            wire,
             groups: Groups::default(),
             shared: shared::Shared::default(),
             warm,
             stalls: bridge::StallClock::new(TOR_STALL_AFTER),
-            hedging: hedge::Hedging::new(TOR_HEDGE_FLOOR, TOR_HEDGE_CEILING),
+            hedging: hedge::Hedging::new(TOR_HEDGE_FLOOR, TOR_HEDGE_CEILING)
+                .with_connect_floor(TOR_CONNECT_HEDGE_FLOOR),
         })
     }
 
@@ -1674,32 +1785,11 @@ async fn keep_hot<R: tor_rtcompat::Runtime>(
                     // 🔐 Случайная задержка: открытия разных изоляций не
                     // складываются для сервера в одну пачку.
                     tokio::time::sleep(jitter_millis(0, 400)).await;
-                    let mut prefs = StreamPrefs::new();
-                    prefs.set_isolation(token);
-                    prefs.connect_to_onion_services(BoolOrAuto::Explicit(true));
                     let started = Instant::now();
-                    let stream = tokio::time::timeout(
-                        HOT_CONNECT_TIMEOUT,
-                        client.connect_with_prefs(target, &prefs),
-                    )
-                    .await
-                    .ok()
-                    .and_then(Result::ok);
-                    let rtt = started.elapsed();
                     // С TLS моста — и рукопожатие заранее: запросу остаётся
-                    // один круг. 🔐 Без возобновления сессий (`front.rs`).
-                    let stream = match (stream, &front) {
-                        (Some(stream), Some(front)) => tokio::time::timeout(
-                            HOT_CONNECT_TIMEOUT,
-                            front_handshake(front, stream),
-                        )
-                        .await
-                        .ok()
-                        .and_then(Result::ok),
-                        (stream, None) => stream.map(|stream| Upstream::Plain(Box::new(stream))),
-                        (None, Some(_)) => None,
-                    };
-                    pool.heated(id, stream, rtt);
+                    // один круг.
+                    let stream = open_hot(&client, &target, token, front.as_ref()).await;
+                    pool.heated(id, stream, started.elapsed());
                 });
             }
         }
@@ -1727,66 +1817,87 @@ async fn keep_shared<R: tor_rtcompat::Runtime>(
     let chain = &paths.shared;
     chain.expect_many();
     let mut pause = RETRY_FIRST;
+    // Открытия в пути — все одним поколением цепочки.
+    let mut opens = futures::stream::FuturesUnordered::new();
+    let mut flying = 0_u64;
+    // После сбоя: раньше этого новых не начинать.
+    let mut calm_until: Option<Instant> = None;
     loop {
-        match chain.step(Instant::now()) {
-            shared::Step::Idle => chain.woken().await,
-            shared::Step::Wait(after) => {
-                tokio::select! {
-                    () = chain.woken() => {}
-                    () = tokio::time::sleep(after) => {}
-                }
-            }
-            shared::Step::Open(token, epoch) => {
-                let open = open_hot(&client, &target, token, front.as_ref());
-                tokio::pin!(open);
-                // Цепочка сменилась или приложение свернули, пока поток
-                // открывался, — открытие бросается, и следующий шаг открывает
-                // поток новой цепочкой сразу (`Shared::wanted`).
-                let opened = loop {
-                    tokio::select! {
-                        opened = &mut open => break Some(opened),
-                        () = chain.woken() => {
-                            if !chain.wanted(epoch) {
-                                break None;
-                            }
-                        }
-                    }
-                };
-                match opened {
-                    None => {}
-                    Some(Some(stream)) => {
-                        let tls = stream.is_tls();
-                        // Плюс случайные до 2 секунд, как у запаса: открытия
-                        // не идут ровным пульсом.
-                        let ttl = HOT_MAX_AGE.saturating_add(jitter_millis(0, 2_000));
-                        chain.opened(epoch, stream, target.clone(), tls, ttl);
-                        pause = RETRY_FIRST;
-                    }
-                    Some(None) => {
-                        // Не страшно: запрос откроет поток сам.
-                        tokio::select! {
-                            () = chain.woken() => {}
-                            () = tokio::time::sleep(pause) => {}
-                        }
-                        pause = pause.saturating_mul(2).min(RETRY_MAX);
-                    }
-                }
-            }
+        // Цепочка сменилась или приложение свернули, пока потоки
+        // открывались, — открытия бросаются, и новые идут новой цепочкой
+        // сразу (`Shared::wanted`).
+        if !opens.is_empty() && !chain.wanted(flying) {
+            opens.clear();
+            calm_until = None;
         }
+        let now = Instant::now();
+        let after = match calm_until.filter(|until| now < *until) {
+            Some(until) => Some(until.saturating_duration_since(now)),
+            None => match chain.step(now) {
+                shared::Step::Idle => None,
+                shared::Step::Wait(after) => Some(after),
+                shared::Step::Open(token, epoch) => {
+                    flying = epoch;
+                    let (client, target, front) = (&client, &target, front.as_ref());
+                    let wire = &paths.wire;
+                    opens.push(async move {
+                        wire.settle().await;
+                        (epoch, open_hot(client, target, token, front).await)
+                    });
+                    continue;
+                }
+            },
+        };
+        tokio::select! {
+            Some((epoch, opened)) = opens.next() => {
+                if let Some(stream) = opened {
+                    let tls = stream.is_tls();
+                    // Плюс случайные до 2 секунд, как у запаса: открытия
+                    // не идут ровным пульсом.
+                    let ttl = HOT_MAX_AGE.saturating_add(jitter_millis(0, 2_000));
+                    chain.opened(epoch, stream, target.clone(), tls, ttl);
+                    pause = RETRY_FIRST;
+                } else {
+                    // Не страшно: запрос откроет поток сам.
+                    chain.failed(epoch);
+                    calm_until = Instant::now().checked_add(pause);
+                    pause = pause.saturating_mul(2).min(RETRY_MAX);
+                }
+            }
+            () = chain.woken() => {
+                if !chain.wanted(flying) {
+                    calm_until = None;
+                }
+            }
+            () = pending_or_sleep(after) => {}
+        }
+    }
+}
+
+/// Спать `after`; `None` — пока не разбудит другое.
+async fn pending_or_sleep(after: Option<Duration>) {
+    match after {
+        Some(after) => tokio::time::sleep(after).await,
+        None => std::future::pending().await,
     }
 }
 
 /// Поток изоляцией `token`, открытый заранее, — с TLS моста, если он
 /// есть; `None` — не открылся за [`HOT_CONNECT_TIMEOUT`] (на каждый шаг).
+///
+/// ⚡ С TLS моста поток открывается вместе с рукопожатием, за один круг:
+/// первое сообщение TLS уходит, не дожидаясь подтверждения потока
+/// (`StreamPrefs::optimistic`). Открылся ли он, скажет само рукопожатие.
 async fn open_hot<R: tor_rtcompat::Runtime>(
     client: &TorClient<R>,
     target: &(String, u16),
     token: IsolationToken,
     front: Option<&front::TlsFront>,
 ) -> Option<Upstream> {
-    let mut prefs = StreamPrefs::new();
-    prefs.set_isolation(token);
-    prefs.connect_to_onion_services(BoolOrAuto::Explicit(true));
+    let mut prefs = warm_prefs(token);
+    if front.is_some() {
+        prefs.optimistic();
+    }
     let stream = tokio::time::timeout(
         HOT_CONNECT_TIMEOUT,
         client.connect_with_prefs(target.clone(), &prefs),
@@ -1832,6 +1943,7 @@ fn spawn_warm_pool<R: tor_rtcompat::Runtime>(
     client: &Arc<TorClient<R>>,
     onion_targets: Vec<(String, u16)>,
     front: Option<front::TlsFront>,
+    wire: &wire::Wire,
 ) -> Arc<WarmPool> {
     let warm = Arc::new(WarmPool::default());
     if !onion_targets.is_empty() {
@@ -1839,6 +1951,7 @@ fn spawn_warm_pool<R: tor_rtcompat::Runtime>(
             Arc::clone(client),
             Arc::clone(&warm),
             onion_targets.clone(),
+            wire.clone(),
         ));
         runtime.spawn(keep_hot(
             Arc::clone(client),
@@ -1856,6 +1969,7 @@ async fn keep_warm<R: tor_rtcompat::Runtime>(
     client: Arc<TorClient<R>>,
     pool: Arc<WarmPool>,
     targets: Vec<(String, u16)>,
+    wire: wire::Wire,
 ) {
     while client.bootstrap().await.is_err() {
         tokio::time::sleep(RETRY_FIRST).await;
@@ -1873,7 +1987,7 @@ async fn keep_warm<R: tor_rtcompat::Runtime>(
             match plan.step(Instant::now(), epoch, &fresh, size, &mut warm_jitter) {
                 RefillStep::Build(index) => {
                     if let Some(target) = targets.get(index) {
-                        building.push(build_warm(&client, index, target.clone(), epoch));
+                        building.push(build_warm(&client, &wire, index, target.clone(), epoch));
                     }
                 }
                 RefillStep::Until(at) => {
@@ -2063,14 +2177,19 @@ fn warm_prefs(token: IsolationToken) -> StreamPrefs {
 /// [`WarmPool::add`]).
 async fn build_warm<R: tor_rtcompat::Runtime>(
     client: &Arc<TorClient<R>>,
+    wire: &wire::Wire,
     index: usize,
     target: (String, u16),
     epoch: u64,
 ) -> (usize, u64, Option<IsolationToken>) {
+    wire.settle().await;
     let token = IsolationToken::new();
+    // Нужна цепочка, а не поток: его подтверждения не ждать.
+    let mut prefs = warm_prefs(token);
+    prefs.optimistic();
     let built = tokio::time::timeout(
         WARM_BUILD_TIMEOUT,
-        client.connect_with_prefs(target, &warm_prefs(token)),
+        client.connect_with_prefs(target, &prefs),
     )
     .await;
     let token = match built {
@@ -2229,7 +2348,9 @@ impl<R: tor_rtcompat::Runtime> Connector for Arti<R> {
 
         let started = Instant::now();
         let open = arti_open(client, target, prefs, hot, tls, front, forget);
+        let wire = self.paths.wire.clone();
         async move {
+            wire.settle().await;
             let opened = open.await;
             if let (Ok(_), Some(observer)) = (&opened, OPEN_OBSERVER.get()) {
                 observer(source, started.elapsed());
@@ -2296,6 +2417,31 @@ impl<R: tor_rtcompat::Runtime> Connector for Arti<R> {
         arti_open(client, target, prefs, hot, tls, front, None)
     }
 
+    /// Готова ли в запасе цепочка: взять её дешевле, чем ждать, пока
+    /// достроится своя.
+    fn spare_ready(&self, target: &Target) -> bool {
+        self.paths.warm.fresh(&(target.host.clone(), target.port)) > 0
+    }
+
+    fn line_silent(&self, since: Instant) -> bool {
+        self.paths.wire.silent_since(since)
+    }
+
+    /// ⚡ Мертво само соединение до узла Tor (сигнал пропал, а телефон о
+    /// смене сети не сказал): как при смене сети, всё заново — и сразу, а не
+    /// после двух зависаний подряд.
+    fn line_lost(&self, since: Instant) {
+        // Соседние запросы той же линии замечают тишину вместе с этим:
+        // обрывает первый, новой линии остальные не трогают.
+        if self.paths.wire.cut_once(since) {
+            new_paths(
+                &tokio::runtime::Handle::current(),
+                &self.client,
+                &self.paths,
+            );
+        }
+    }
+
     /// Запасной путь ответил (или открылся) первым — цепочка, которой шёл
     /// запрос, медленная или мёртвая. Новые соединения разговора (или
     /// подписанные) идут цепочкой запасного пути — она доказано жива;
@@ -2331,7 +2477,7 @@ fn arti_prefs(host: &str) -> StreamPrefs {
 
 /// Поток Arti до назначения — уже открытый (`hot`) либо новый, с TLS моста,
 /// если он нужен. `forget` — группа, чью цепочку забыть, если поток не
-/// открылся.
+/// открылся: повтор пойдёт другой, а не той же мёртвой.
 async fn arti_open<R: tor_rtcompat::Runtime>(
     client: Arc<TorClient<R>>,
     target: (String, u16),
@@ -2344,16 +2490,30 @@ async fn arti_open<R: tor_rtcompat::Runtime>(
     if let Some(stream) = hot {
         return Ok(stream);
     }
+    let opened = open_stream(&client, target, prefs, tls, front).await;
+    if let (Err(_), Some((paths, group))) = (&opened, &forget) {
+        paths.groups.forget(*group);
+    }
+    opened
+}
+
+/// Новый поток Arti до назначения. ⚡ С TLS моста — одним кругом вместе с
+/// рукопожатием ([`open_hot`]).
+async fn open_stream<R: tor_rtcompat::Runtime>(
+    client: &TorClient<R>,
+    target: (String, u16),
+    mut prefs: StreamPrefs,
+    tls: bool,
+    front: Option<front::TlsFront>,
+) -> io::Result<Upstream> {
+    if tls {
+        prefs.optimistic();
+    }
     let stream = client
         .connect_with_prefs(target, &prefs)
         .await
         .map_err(|error| {
             tracing::debug!(kind = ?error.kind(), "tor connect failed");
-            // Цепочка разговора не дала потока — повтор пойдёт
-            // другой, а не той же мёртвой.
-            if let Some((paths, group)) = &forget {
-                paths.groups.forget(*group);
-            }
             io::Error::new(
                 io::ErrorKind::ConnectionRefused,
                 "tor: destination unreachable",
@@ -2785,7 +2945,7 @@ mod tests {
     /// разговоров — заново, общая — та же; полный сброс меняет и её.
     #[test]
     fn a_reset_can_keep_the_shared_chain() {
-        let paths = Paths::new(Arc::new(WarmPool::default()));
+        let paths = Paths::new(Arc::new(WarmPool::default()), wire::Wire::default());
         let shared = paths.shared.token();
         paths.groups.remember(7, IsolationToken::new());
         paths.warm.put(target(), IsolationToken::new());

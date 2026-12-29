@@ -1,0 +1,44 @@
+diff arti-client
+--- a/src/client.rs
++++ b/src/client.rs
+@@ -1650,12 +1650,14 @@
+                     .await
+                     .map_err(|cause| ErrorDetail::ObtainHsCircuit { cause, hsid })?;
+                 // On connections to onion services, we have to suppress
+-                // everything except the port from the BEGIN message.  We also
+-                // disable optimistic data.
+-                stream_parameters
+-                    .suppress_hostname()
+-                    .suppress_begin_flags()
+-                    .optimistic(false);
++                // everything except the port from the BEGIN message.
++                //
++                // GasApp: данные вместе с открытием потока — как просит
++                // вызывающий (`StreamPrefs::optimistic`). Arti здесь их
++                // запрещал; C Tor на цепочке встречи шлёт
++                // (`CIRCUIT_PURPOSE_C_REND_JOINED`), и сервис их ждёт. Это
++                // целый круг через Tor.
++                stream_parameters.suppress_hostname().suppress_begin_flags();
+ 
+                 begin_stream!(tunnel, &hostname, port, Some(stream_parameters))
+             }
+@@ -1768,6 +1770,19 @@
+             .clone())
+     }
+ 
++    /// GasApp: сеть устройства сменилась — прежние неудачи с охранными
++    /// узлами не в счёт.
++    ///
++    /// Соединение, умершее вместе с сетью, Arti записывает узлу как отказ и
++    /// полминуты обходит его стороной. То же делает C Tor
++    /// (`entry_guards_mark_all_maybe_reachable`), и сам Arti — при смене
++    /// настроек.
++    pub fn mark_guards_retriable(&self) {
++        if let Ok(running) = self.client.running_inner("retry the guards") {
++            running.guardmgr.mark_all_guards_retriable();
++        }
++    }
++
+     /// Return a reference to this client's circuit manager.
+     ///
+     /// This function is unstable. It is only enabled if the crate was

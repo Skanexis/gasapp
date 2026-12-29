@@ -92,10 +92,43 @@ pub(crate) trait Connector: Send + Sync + 'static {
         self.connect(target)
     }
 
+    /// Готов ли запасной путь уже сейчас: взять его дешевле, чем ждать, пока
+    /// достроится свой.
+    fn spare_ready(&self, _target: &Target) -> bool {
+        false
+    }
+
     /// Копия ответила раньше основного пути: он медленный либо мёртвый —
     /// новые соединения не должны идти им.
     fn spare_won(&self, _target: &Target) {}
+
+    /// Сколько после запроса ждать хоть байта от линии ([`LINE_SILENT_AFTER`]).
+    fn line_patience(&self) -> Duration {
+        LINE_SILENT_AFTER
+    }
+
+    /// Не пришло ли с момента `since` ни байта вообще — ни по этому пути, ни
+    /// по соседним: мертва сама линия, а не путь.
+    fn line_silent(&self, _since: Instant) -> bool {
+        false
+    }
+
+    /// Линия мертва ([`Connector::line_silent`]): всё, что шло по ней, — на
+    /// выброс.
+    fn line_lost(&self, _since: Instant) {}
 }
+
+/// Сколько после запроса ждать хоть байта от линии, прежде чем счесть
+/// мёртвой её саму ([`Connector::line_silent`]). ⚡ Вдвое раньше, чем
+/// «зависло» у одного пути: медленная цепочка молчит, а живая линия — нет.
+const LINE_SILENT_AFTER: Duration = Duration::from_secs(5);
+
+/// Открытие тянется дольше — и запасной путь уже готов
+/// ([`Connector::spare_ready`]): берётся он.
+const READY_SPARE_AFTER: Duration = Duration::from_millis(1_500);
+
+/// Как часто смотреть, не готов ли запасной путь.
+const READY_SPARE_CHECK: Duration = Duration::from_millis(100);
 
 /// ⚡ Срок молчания до «зависло» — с ростом, если зависания идут подряд.
 ///
@@ -250,9 +283,16 @@ async fn handle<C: Connector>(
 
     if let Some(after) = connector.stall_after(&target) {
         let relay = Relay::new(connector, &target, upstream, after);
-        if relay_watched(&mut socket, relay).await == Relayed::Stalled {
-            tracing::debug!("tor bridge: stream stalled, path dropped");
-            connector.stalled(&target);
+        match relay_watched(&mut socket, relay).await {
+            Relayed::Closed => {}
+            Relayed::Stalled => {
+                tracing::debug!("tor bridge: stream stalled, path dropped");
+                connector.stalled(&target);
+            }
+            Relayed::LineDead(since) => {
+                tracing::debug!("tor bridge: the line is silent, dropped");
+                connector.line_lost(since);
+            }
         }
     } else {
         let mut upstream = upstream;
@@ -263,7 +303,8 @@ async fn handle<C: Connector>(
 /// Открывает поток до назначения. ⚡ Открытие медлит дольше обычного
 /// (вдвое против срока копии запроса, [`Hedging::after`]) либо сразу
 /// отказало — параллельно открывается запасной путь
-/// ([`Connector::connect_spare`]), и берётся первый открывшийся.
+/// ([`Connector::connect_spare`]), и берётся первый открывшийся. Есть уже
+/// готовый запасной — раньше ([`worth_a_spare`]).
 ///
 /// Гонять открытие безопасно всегда: данных ещё не ушло ни одним путём.
 /// Через Tor поток по мёртвой цепочке (скачок сотовой сети) открывался
@@ -279,7 +320,7 @@ async fn open_upstream<C: Connector>(connector: &C, target: &Target) -> io::Resu
             Ok(stream) => return Ok(stream),
             Err(error) => Some(error),
         },
-        () = tokio::time::sleep(hedging.after().saturating_mul(2)) => None,
+        () = worth_a_spare(connector, target, hedging.connect_after()) => None,
     };
 
     tracing::debug!("tor bridge: slow or failed connect, opening a spare path");
@@ -305,9 +346,21 @@ async fn open_upstream<C: Connector>(connector: &C, target: &Target) -> io::Resu
     opened
 }
 
+/// Ждёт, пока не станет выгоднее открыть запасной путь: через `slow` — любой,
+/// а готовый — уже через [`READY_SPARE_AFTER`].
+async fn worth_a_spare<C: Connector>(connector: &C, target: &Target, slow: Duration) {
+    let began = Instant::now();
+    tokio::time::sleep(READY_SPARE_AFTER.min(slow)).await;
+    while began.elapsed() < slow && !connector.spare_ready(target) {
+        tokio::time::sleep(READY_SPARE_CHECK).await;
+    }
+}
+
 /// Чем кончилась пересылка с наблюдением.
 #[derive(Debug, PartialEq, Eq)]
 enum Relayed {
+    /// Запрос ушёл, а линия не дала ни байта ([`LINE_SILENT_AFTER`]).
+    LineDead(Instant),
     /// Закрыла одна из сторон.
     Closed,
     /// Запрос ушёл, а ответа нет — путь мёртв.
@@ -428,6 +481,9 @@ fn without_group(head: &[u8]) -> Option<Vec<u8>> {
 ///   идёт платформе; дальше соединение идёт этим путём, второй
 ///   закрывается. Основной путь оборвался до ответа — копия уходит сразу:
 ///   платформа обрыва не видит.
+/// * ⚡ Молчит не путь, а вся линия ([`Connector::line_silent`]) — ждать
+///   нечего ни от копии, ни до «зависло»: соединение закрывается, и повтор
+///   платформы идёт по новой.
 async fn relay_watched<C: Connector>(client: &mut TcpStream, mut relay: Relay<'_, C>) -> Relayed {
     let (mut from_client, mut to_client) = client.split();
     let mut client_buffer = vec![0_u8; RELAY_BUFFER];
@@ -438,6 +494,7 @@ async fn relay_watched<C: Connector>(client: &mut TcpStream, mut relay: Relay<'_
     loop {
         let stall = sleep_until(relay.stall_deadline());
         let hedge = sleep_until(relay.hedge_deadline());
+        let line = sleep_until(relay.line_deadline());
 
         let outcome = tokio::select! {
             read = from_client.read(&mut client_buffer), if client_open => match read {
@@ -460,6 +517,7 @@ async fn relay_watched<C: Connector>(client: &mut TcpStream, mut relay: Relay<'_
                 None
             }
             () = stall => Some(Relayed::Stalled),
+            () = line => relay.line_dead().map(Relayed::LineDead),
         };
         if let Some(outcome) = outcome {
             return outcome;
@@ -523,6 +581,9 @@ struct Relay<'a, C: Connector> {
     request: Option<Captured>,
     /// Копия текущего запроса уже уходила.
     hedged: bool,
+    /// Когда проверить, жива ли сама линия ([`LINE_SILENT_AFTER`]); `None` —
+    /// проверена, либо запросу положено молчать (долгий опрос).
+    line_at: Option<tokio::time::Instant>,
     /// Запасной поток открывается.
     spare_opening: Option<SpareOpening<'a, C::Stream>>,
     /// Запасной поток с копией — ждёт ответа.
@@ -547,9 +608,25 @@ impl<'a, C: Connector> Relay<'a, C> {
             started: None,
             request: None,
             hedged: false,
+            line_at: None,
             spare_opening: None,
             spare: None,
         }
+    }
+
+    /// Когда проверить, жива ли сама линия.
+    fn line_deadline(&self) -> Option<tokio::time::Instant> {
+        self.line_at
+            .filter(|_| self.watching && self.asked.is_some())
+    }
+
+    /// Мертва ли линия: с запроса — ни байта ни от кого. Возвращает, с какого
+    /// времени.
+    fn line_dead(&mut self) -> Option<Instant> {
+        self.line_at = None;
+        self.asked
+            .map(tokio::time::Instant::into_std)
+            .filter(|asked| self.connector.line_silent(*asked))
     }
 
     fn stall_deadline(&self) -> Option<tokio::time::Instant> {
@@ -619,7 +696,16 @@ impl<'a, C: Connector> Relay<'a, C> {
             Ok(Err(_)) | Err(_) => return Some(Relayed::Closed),
         }
         self.sent = self.sent.saturating_add(chunk.len());
-        self.asked = Some(tokio::time::Instant::now());
+        let now = tokio::time::Instant::now();
+        self.asked = Some(now);
+        // Долгому опросу положено молчать, и тогда молчит, может быть, и линия.
+        self.line_at = self.started.and_then(|_| {
+            now.checked_add(
+                self.connector
+                    .line_patience()
+                    .saturating_add(drain(self.sent)),
+            )
+        });
         None
     }
 
@@ -1451,6 +1537,116 @@ mod tests {
             answer(&mut socket, Duration::from_secs(2)).await.as_deref(),
             Some(ANSWER)
         );
+    }
+
+    /// ⚡ Готовый запасной путь берётся раньше, чем строился бы новый; пока он
+    /// не готов, своё открытие ждёт полный срок.
+    #[tokio::test]
+    async fn a_ready_spare_is_taken_sooner() {
+        /// Запасной путь готов — или нет.
+        struct Ready(Spared, bool);
+        impl Connector for Ready {
+            type Stream = TcpStream;
+            fn connect(
+                &self,
+                target: &Target,
+            ) -> impl Future<Output = io::Result<TcpStream>> + Send {
+                self.0.connect(target)
+            }
+            fn spare_ready(&self, _target: &Target) -> bool {
+                self.1
+            }
+        }
+        let target = Target {
+            host: "gasapp.example.org".to_owned(),
+            port: 443,
+            tls: true,
+            group: 0,
+        };
+        let slow = Duration::from_secs(4);
+        for (ready, within) in [(true, READY_SPARE_AFTER), (false, slow)] {
+            let connector = Ready(spared(0, 0, Duration::from_secs(1)), ready);
+            let began = Instant::now();
+            worth_a_spare(&connector, &target, slow).await;
+            let waited = began.elapsed();
+            assert!(waited >= within, "готов: {ready}, ждали {waited:?}");
+            assert!(
+                waited < within + Duration::from_secs(1),
+                "готов: {ready}, ждали {waited:?}"
+            );
+        }
+    }
+
+    /// Линия до узла Tor: молчит она или нет, решает тест.
+    struct Lined {
+        silent: bool,
+        upstream: u16,
+        lost: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Connector for Lined {
+        type Stream = TcpStream;
+
+        fn connect(&self, _target: &Target) -> impl Future<Output = io::Result<TcpStream>> + Send {
+            TcpStream::connect((Ipv4Addr::LOCALHOST, self.upstream))
+        }
+
+        fn stall_after(&self, _target: &Target) -> Option<Duration> {
+            Some(Duration::from_secs(30))
+        }
+
+        fn line_patience(&self) -> Duration {
+            Duration::from_millis(200)
+        }
+
+        fn line_silent(&self, _since: Instant) -> bool {
+            self.silent
+        }
+
+        fn line_lost(&self, _since: Instant) {
+            self.lost.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    async fn lined_bridge(silent_line: bool) -> (u16, Arc<Lined>) {
+        let connector = Arc::new(Lined {
+            silent: silent_line,
+            upstream: silent().await,
+            lost: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .expect("мост");
+        let port = listener.local_addr().expect("адрес").port();
+        tokio::spawn(serve(
+            listener,
+            Arc::clone(&connector),
+            Arc::new(Allowlist::new([("gasapp.example.org", 443)])),
+            None,
+        ));
+        (port, connector)
+    }
+
+    /// ⚡ От линии ни байта после запроса — соединение закрывается сразу, а не
+    /// через «зависло», и линия выбрасывается; живая линия медленному пути
+    /// ждать не мешает, а долгому опросу молчать положено.
+    #[tokio::test]
+    async fn a_dead_line_is_dropped_long_before_a_stall() {
+        let ask = |head: &'static [u8], silent_line: bool| async move {
+            let (port, connector) = lined_bridge(silent_line).await;
+            let (mut socket, _) = request(port, "gasapp.example.org").await;
+            socket.write_all(head).await.expect("запрос");
+            let closed = answer(&mut socket, Duration::from_millis(900)).await;
+            (
+                closed.is_some(),
+                connector.lost.load(std::sync::atomic::Ordering::SeqCst),
+            )
+        };
+        let plain = b"GET /v1/kt/heads HTTP/1.1\r\nHost: x\r\n\r\n";
+        let poll = b"GET /v1/messages/x?wait=20 HTTP/1.1\r\nHost: x\r\n\r\n";
+        assert_eq!(ask(plain, true).await.1, 1, "мёртвая линия не замечена");
+        assert_eq!(ask(plain, false).await, (false, 0), "живая — ждём");
+        assert_eq!(ask(poll, true).await, (false, 0), "опросу положено молчать");
     }
 
     /// Основной путь сразу отказал — запасной открывается тут же, и

@@ -54,6 +54,9 @@ pub(crate) struct Hedging {
     floor: Duration,
     /// Позже этого не ждать: дальше — «зависло».
     ceiling: Duration,
+    /// Раньше этого не открывать запасной поток, пока открывается свой
+    /// ([`Hedging::connect_after`]).
+    connect_floor: Duration,
     /// Время до первого байта ответа у недавних запросов.
     recent: Mutex<VecDeque<Duration>>,
     /// Последний ответ сервера говорил, что повтор конверта узнаётся.
@@ -65,6 +68,7 @@ impl Hedging {
         Self {
             floor,
             ceiling,
+            connect_floor: Duration::ZERO,
             recent: Mutex::new(VecDeque::new()),
             once: AtomicBool::new(false),
         }
@@ -86,6 +90,19 @@ impl Hedging {
             .map_or(self.floor, |median| median.saturating_mul(PACE_FACTOR))
             .max(self.floor)
             .min(self.ceiling)
+    }
+
+    /// Через сколько открытия потока открывать рядом запасной: вдвое дольше,
+    /// чем у копии запроса, но не раньше `connect_floor`.
+    pub(crate) fn connect_after(&self) -> Duration {
+        self.after().saturating_mul(2).max(self.connect_floor)
+    }
+
+    /// Не раньше `floor` открывать запасной поток, пока свой открывается:
+    /// построить путь дольше, чем получить по нему ответ.
+    pub(crate) const fn with_connect_floor(mut self, floor: Duration) -> Self {
+        self.connect_floor = floor;
+        self
     }
 
     /// Ответ пришёл основным путём через `took` после запроса.

@@ -25,6 +25,9 @@ workspace = true
 arti-client = { version = "=0.46.0", default-features = false, features = ["tokio", "rustls", "compression", "pt-client", "onion-service-client"] }
 # Тот же tor-rtcompat, что внутри arti-client: тип рантайма клиента.
 tor-rtcompat = { version = "=0.46.0", default-features = false, features = ["tokio", "rustls"] }
+# Правленая копия (vendor/README.md): общий дескриптор сервера на все
+# изоляции и его хранение между запусками (`descriptors.rs`).
+tor-hsclient = { version = "=0.46.0", default-features = false }
 # Криптопровайдер TLS до узлов Tor. Arti оставляет выбор приложению.
 #
 # ring, а не aws-lc-rs: собирается NDK-компилятором без cmake и NASM.
@@ -49,6 +52,8 @@ thiserror.workspace = true
 rand_core.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros"] }
 tracing.workspace = true
+# Свои сокеты до узлов Tor (`wire.rs`): трейт Arti объявлен через этот макрос.
+async-trait.workspace = true
 
 [dev-dependencies]
 tempfile = "3"

@@ -677,9 +677,14 @@ mod tests {
         assert_eq!(path_template("GET", "/v1/backups"), "GET /v1/backups");
     }
 
+    /// Смена экрана — общая на процесс и отбрасывает замеры соседей: тесты,
+    /// которым она важна, идут по одному.
+    static SCREEN_TESTS: Mutex<()> = Mutex::new(());
+
     /// Отказ сокета — словом вида и числом в пределах, без текста.
     #[test]
     fn a_socket_failure_is_a_kind_and_a_bounded_number() {
+        let _alone = SCREEN_TESTS.lock().unwrap_or_else(PoisonError::into_inner);
         perf_app_socket_failed(FfiSocketFailure::Url, -1004, 30);
         assert!(unsent_has("app socket failed url -1004"));
         perf_app_socket_failed(FfiSocketFailure::Http, 4_000_000_000, 30);
@@ -753,6 +758,7 @@ mod tests {
     /// скорость. Одной проверкой на отметку: она общая на процесс.
     #[test]
     fn a_sample_across_a_screen_change_is_dropped() {
+        let _alone = SCREEN_TESTS.lock().unwrap_or_else(PoisonError::into_inner);
         screen_changed();
         std::thread::sleep(Duration::from_millis(30));
         record("test slept", Duration::from_secs(400));

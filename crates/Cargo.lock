@@ -152,8 +152,6 @@ checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
 [[package]]
 name = "arti-client"
 version = "0.46.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aafcbc506657d886b27ef2d8e06a99edd9014b28130c798a3013935b46983097"
 dependencies = [
  "async-trait",
  "cfg-if",
@@ -1890,6 +1888,7 @@ name = "gasapp-tor"
 version = "0.1.0"
 dependencies = [
  "arti-client",
+ "async-trait",
  "base64 0.22.1",
  "futures",
  "rand_core 0.6.4",
@@ -1901,6 +1900,7 @@ dependencies = [
  "thiserror 2.0.20",
  "tokio",
  "tokio-rustls",
+ "tor-hsclient",
  "tor-rtcompat",
  "tracing",
  "tracing-subscriber",
@@ -5178,8 +5178,6 @@ dependencies = [
 [[package]]
 name = "tor-hsclient"
 version = "0.46.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3eba66be03b5eb899185e5b4416d8893fdb09a97b33db9e450042f06e2550f0e"
 dependencies = [
  "async-trait",
  "cfg-if",

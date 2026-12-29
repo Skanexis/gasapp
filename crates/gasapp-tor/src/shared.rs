@@ -30,7 +30,8 @@
 //! потоком готовый доставался первому, а остальные открывали свой с нуля: в
 //! замерах 2026-12-29 — 4 готовых на 22 построенных, по две секунды каждый.
 //! Поэтому на эти минуты открывается ещё [`BURST`]; забранные, они не
-//! возобновляются.
+//! возобновляются. Открываются все сразу: цепочка у них одна, и строится она
+//! один раз, а поток и TLS — каждому свой круг.
 //!
 //! # 🔐 Что это меняет
 //!
@@ -70,6 +71,8 @@ struct State<S> {
     hot: Vec<Opened<S>>,
     /// Сколько ещё держать сверх одного ([`BURST`]).
     extra: usize,
+    /// Сколько открывается сейчас — этой же цепочкой.
+    opening: usize,
     /// Приложение свёрнуто: потока не держать.
     background: bool,
     /// Поколение цепочки: поток, открытый прежней, не кладётся.
@@ -104,6 +107,7 @@ impl<S> Default for Shared<S> {
                 token: None,
                 hot: Vec::new(),
                 extra: 0,
+                opening: 0,
                 background: false,
                 epoch: 0,
             }),
@@ -137,6 +141,8 @@ impl<S: tokio::io::AsyncRead + Unpin> Shared<S> {
             state.token = token;
             state.epoch = state.epoch.wrapping_add(1);
             state.extra = BURST;
+            // Открытия прежней цепочкой — уже не наши.
+            state.opening = 0;
             std::mem::take(&mut state.hot)
         });
         drop(old);
@@ -205,11 +211,21 @@ impl<S: tokio::io::AsyncRead + Unpin> Shared<S> {
         if refused {
             return Step::Wait(SHARED_CHECK);
         }
-        if state.hot.len() > state.extra {
+        if state.hot.len().saturating_add(state.opening) > state.extra {
             return Step::Wait(soonest);
         }
+        state.opening = state.opening.saturating_add(1);
         let token = *state.token.get_or_insert_with(IsolationToken::new);
         Step::Open(token, state.epoch)
+    }
+
+    /// Поток, начатый в поколении `epoch`, не открылся.
+    pub(crate) fn failed(&self, epoch: u64) {
+        if let Ok(mut state) = self.state.lock() {
+            if state.epoch == epoch {
+                state.opening = state.opening.saturating_sub(1);
+            }
+        }
     }
 
     /// Поток открыт. Кладётся, только если приложение на экране и цепочка
@@ -224,6 +240,7 @@ impl<S: tokio::io::AsyncRead + Unpin> Shared<S> {
         };
         let rejected = match self.state.lock() {
             Ok(mut state) if state.epoch == epoch && !state.background => {
+                state.opening = state.opening.saturating_sub(1);
                 state.hot.push(opened);
                 None
             }
@@ -252,6 +269,7 @@ impl<S: tokio::io::AsyncRead + Unpin> Shared<S> {
             }
             state.background = background;
             if background {
+                state.opening = 0;
                 std::mem::take(&mut state.hot)
             } else {
                 Vec::new()
@@ -420,13 +438,45 @@ mod tests {
         shared.set_background(false);
         peers.extend((0..=BURST).map(|_| open(&shared)));
         let later = Instant::now() + TTL;
-        assert!(matches!(shared.step(later), Step::Open(..)));
-        peers.push(open(&shared));
+        let Step::Open(_, epoch) = shared.step(later) else {
+            panic!("устаревшие заменяются");
+        };
+        let (stream, peer) = tokio::io::duplex(64);
+        shared.opened(epoch, stream, target(), true, TTL);
+        peers.push(peer);
         assert!(matches!(shared.step(Instant::now()), Step::Wait(_)));
 
         // Повторная подсказка «на экране» — не возврат.
         shared.set_background(false);
         assert!(matches!(shared.step(Instant::now()), Step::Wait(_)));
+    }
+
+    /// ⚡ Все нужные потоки начинаются сразу, а не один после другого; сбой
+    /// одного освобождает его место.
+    #[test]
+    fn the_burst_is_opened_at_once() {
+        let shared = shared();
+        shared.expect_many();
+        let now = Instant::now();
+        let started: Vec<_> = (0..=BURST)
+            .map(|_| match shared.step(now) {
+                Step::Open(token, epoch) => (token, epoch),
+                other => panic!("ждали открытия, а не {other:?}"),
+            })
+            .collect();
+        assert!(started.iter().all(|(token, _)| *token == shared.token()));
+        assert!(matches!(shared.step(now), Step::Wait(_)), "лишний");
+
+        shared.failed(started[0].1);
+        assert!(matches!(shared.step(now), Step::Open(..)), "место свободно");
+
+        // Смена цепочки: прежние открытия не в счёт — ни сбой, ни успех.
+        shared.rotate();
+        shared.failed(started[1].1);
+        for _ in 0..=BURST {
+            assert!(matches!(shared.step(now), Step::Open(..)));
+        }
+        assert!(matches!(shared.step(now), Step::Wait(_)));
     }
 
     #[test]
