@@ -181,6 +181,11 @@ impl Transport for HttpTransport {
             })
         }
     }
+
+    /// Большой файл — несколькими соединениями сразу.
+    fn lanes(&self, count: usize, lane: &(dyn Fn(usize, &gasapp_net::client::Wire<'_>) + Sync)) {
+        gasapp_net::client::threaded_lanes(count, lane, &|request| self.execute(request), &|_| {});
+    }
 }
 
 /// Скачивание байтов: вложение переписки либо медиа канала.

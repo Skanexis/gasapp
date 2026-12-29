@@ -183,6 +183,37 @@ pub fn upload_challenge(payload: &[u8]) -> [u8; CHALLENGE_LEN] {
     hasher.finalize().into()
 }
 
+/// Место части в загрузке частями: всё, к чему привязана работа над ней.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PartPlace {
+    /// Секрет загрузки: 16 случайных байт.
+    pub upload: [u8; 16],
+    /// Номер части, с нуля.
+    pub index: u32,
+    /// Сколько частей всего.
+    pub count: u32,
+    /// Длина готового блоба.
+    pub total: u64,
+}
+
+/// Челлендж загрузки части: её место и хеш содержимого.
+///
+/// 🔐 С местом, а не только с байтами: иначе одна решённая часть годилась
+/// бы под любым номером и занимала бы чужой диск даром.
+///
+/// ⚠️ Продублирован на другой стороне (разные лицензии); эталон — тест.
+#[must_use]
+pub fn upload_part_challenge(place: &PartPlace, payload: &[u8]) -> [u8; CHALLENGE_LEN] {
+    let mut hasher = Sha256::new();
+    hasher.update(b"GASAPP_POW_UPLOAD_PART_v1");
+    hasher.update(place.upload);
+    hasher.update(place.index.to_be_bytes());
+    hasher.update(place.count.to_be_bytes());
+    hasher.update(place.total.to_be_bytes());
+    hasher.update(Sha256::digest(payload));
+    hasher.finalize().into()
+}
+
 /// Сложность загрузки: 16 бит плюс бит на каждое удвоение мегабайт.
 ///
 /// Место на диске — то, что анонимная загрузка позволяет тратить,
@@ -374,6 +405,16 @@ mod tests {
         assert_eq!(
             upload_challenge(&[1, 2, 3]).get(..8).expect("восемь байт"),
             [0x88, 0x78, 0x57, 0xc0, 0xd5, 0xf1, 0x65, 0x64]
+        );
+        let place = PartPlace {
+            upload: [7; 16],
+            index: 1,
+            count: 3,
+            total: 10,
+        };
+        assert_eq!(
+            upload_part_challenge(&place, &[1, 2, 3]).get(..8),
+            Some(&[0xe8, 0xc9, 0xc5, 0xe1, 0x40, 0x3b, 0xfa, 0xdf][..])
         );
     }
 

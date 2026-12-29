@@ -215,6 +215,25 @@ impl Transport for ForeignTransport {
         }
         run()
     }
+
+    /// Дорожки большого файла — одновременно; нулевая в вызвавшем потоке, и
+    /// платформа узнаёт по нему, чья это загрузка (см. [`Self::execute_all`]).
+    fn lanes(&self, count: usize, lane: &(dyn Fn(usize, &gasapp_net::client::Wire<'_>) + Sync)) {
+        let run = || {
+            gasapp_net::client::threaded_lanes(
+                count,
+                lane,
+                &|request| self.execute_now(request),
+                // Платформа свой запрос не обрывает — обрывает мост, через
+                // который он идёт.
+                &gasapp_tor::drop_group,
+            );
+        };
+        if gasapp_core::client::network_may_yield() {
+            return self.lock.yield_during(run);
+        }
+        run();
+    }
 }
 
 impl ForeignTransport {

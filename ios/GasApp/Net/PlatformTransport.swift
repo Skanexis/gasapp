@@ -48,8 +48,8 @@ final class PlatformTransport: HttpTransport, @unchecked Sendable {
             throw FfiTransportError.Network
         }
         // Вложение, за которым следит экран: кольцо загрузки и отмена.
-        let sink = TransferSink.of(method: method, path: path)
-        if sink?.isCancelled == true { throw FfiTransportError.Network }
+        let transfer = Transfer(method: method, path: path, headers: headers)
+        if transfer?.sink?.isCancelled == true { throw FfiTransportError.Network }
 
         var request = URLRequest(url: url)
         request.httpMethod = method
@@ -71,10 +71,11 @@ final class PlatformTransport: HttpTransport, @unchecked Sendable {
             // Вложение уходит сырыми байтами: hex удвоил бы объём.
             request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
             request.httpBody = binaryBody
-            // Последний мегабайт ещё едет от моста к серверу, когда iOS уже
-            // всё отдала и ждёт ответа: по медленной сети это дольше
-            // обычного срока, и видео обрывалось бы на самом конце.
-            if binaryBody.count > 1 << 20 {
+            // Конец тела ещё едет от моста к серверу, когда iOS уже всё
+            // отдала и ждёт ответа: по медленной сети это дольше обычного
+            // срока, и видео обрывалось бы на самом конце. Части делят один
+            // канал на четверых, поэтому срок — и для них.
+            if binaryBody.count > 1 << 18 {
                 config.timeoutIntervalForRequest = max(config.timeoutIntervalForRequest, 120)
             }
         }
@@ -83,7 +84,7 @@ final class PlatformTransport: HttpTransport, @unchecked Sendable {
         let limit = binary ? Self.maxBinaryResponse : Self.maxTextResponse
 
         let host = baseURL.host ?? ""
-        let delegate = TransportDelegate(pins: pins, host: host, limit: limit, sink: sink)
+        let delegate = TransportDelegate(pins: pins, host: host, limit: limit, transfer: transfer)
 
         #if canImport(Security)
         var lone: UInt64?
@@ -91,10 +92,11 @@ final class PlatformTransport: HttpTransport, @unchecked Sendable {
             // ⚡ Запрос группы — по её соединению: первый в разговоре строит
             // цепочку, остальные идут по готовой. Пин проверяется делегатом
             // сессии, данные и пределы — делегатом задачи.
-            Self.startTask(request, delegate: delegate) {
+            let started = Self.startTask(request, delegate: delegate, sink: transfer?.sink) {
                 Self.groupSessionLocked(route: route, group: group, config: config,
                                         host: host, pins: pins)
             }
+            guard started else { throw FfiTransportError.Network }
         } else if anonymous {
             // 🔐 Анонимный запрос без группы — своя сессия и своё соединение
             // (своя цепочка Tor): с соседними его не связать.
@@ -103,7 +105,7 @@ final class PlatformTransport: HttpTransport, @unchecked Sendable {
             let task = session.dataTask(with: request)
             // Числится, пока идёт: обрывается вместе с остальными (`cancelAll`).
             lone = Self.hold(task)
-            guard sink?.begin(task) ?? true else {
+            guard transfer?.sink?.begin(task) ?? true else {
                 // Отменили в этот самый миг: незапущенную задачу ждать нечего.
                 if let lone { Self.release(lone) }
                 task.cancel()
@@ -165,14 +167,24 @@ final class PlatformTransport: HttpTransport, @unchecked Sendable {
     /// создание задачи друг друга исключают; закрытая после запуска
     /// задача просто отменяется — делегат задачи уже назначен, и ядро
     /// получает «нет сети» и повторяет, а не ждёт вечно.
+    ///
+    /// `false` — вложение отменили в этот самый миг: задача не запущена, и
+    /// ждать её нечего.
+    @discardableResult
     private static func startTask(
-        _ request: URLRequest, delegate: TransportDelegate, session: () -> URLSession
-    ) {
+        _ request: URLRequest, delegate: TransportDelegate, sink: TransferSink? = nil,
+        session: () -> URLSession
+    ) -> Bool {
         sessionLock.lock()
         defer { sessionLock.unlock() }
         let task = session().dataTask(with: request)
+        guard sink?.begin(task) ?? true else {
+            task.cancel()
+            return false
+        }
         task.delegate = delegate
         task.resume()
+        return true
     }
     nonisolated(unsafe) private static var shared: (route: NetworkRoute, session: URLSession)?
 

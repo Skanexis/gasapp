@@ -229,7 +229,31 @@ pub trait Transport {
             .map(|request| self.execute(request))
             .collect()
     }
+
+    /// Ведёт `count` дорожек запросов: каждая зовёт `lane` со своим номером
+    /// и выполняет запросы подряд, пока та не вернётся.
+    ///
+    /// В отличие от [`Self::execute_all`] запросы не известны заранее:
+    /// дорожка решает, что делать дальше, по ответу на прежний, — так
+    /// большой файл разбирают по частям ([`transfer`]). Платформенный
+    /// транспорт ведёт дорожки одновременно ([`threaded_lanes`]). По
+    /// умолчанию дорожка одна, и она же делает всё.
+    fn lanes(&self, count: usize, lane: &(dyn Fn(usize, &Wire<'_>) + Sync)) {
+        let _ = count;
+        lane(
+            0,
+            &Wire {
+                execute: &|request| self.execute(request),
+                abandon: &|_| {},
+            },
+        );
+    }
 }
+
+mod transfer;
+pub use transfer::{
+    threaded_lanes, Execute, Wire, PARTS_FROM, UPLOAD_ID_HEADER, UPLOAD_PART_HEADER,
+};
 
 /// Заголовок с решением proof-of-work анонимной загрузки.
 pub const UPLOAD_POW_HEADER: &str = "x-gasapp-upload-pow";
@@ -243,6 +267,10 @@ pub struct ApiClient<T: Transport> {
     /// Сервер ответил, что серий не принимает (прежняя версия): когда.
     /// До [`SERIES_RETRY_AFTER`] после этого конверты идут по одному.
     series_refused_at: std::sync::Mutex<Option<std::time::Instant>>,
+    /// То же о загрузке вложений частями ([`transfer`]).
+    parts_refused_at: std::sync::Mutex<Option<std::time::Instant>>,
+    /// Сколько дорожек занято большими файлами.
+    lanes_in_use: transfer::LanesInUse,
 }
 
 /// Заголовок с версией протокола клиента (`x-gasapp-protocol`).
@@ -261,18 +289,28 @@ pub fn update_required() -> bool {
     UPDATE_REQUIRED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Ставит запросу версию протокола клиента.
+fn announce(request: &mut HttpRequest) {
+    request
+        .headers
+        .push((PROTOCOL_HEADER.to_owned(), CLIENT_PROTOCOL.to_string()));
+}
+
+/// Запоминает требование обновиться (`426`).
+fn note_upgrade(response: &HttpResponse) {
+    if response.status == 426 {
+        UPDATE_REQUIRED.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 impl<T: Transport> ApiClient<T> {
     /// Отправляет запрос с версией протокола клиента и запоминает
     /// требование обновиться (`426`).
     fn dispatch(&self, mut request: HttpRequest) -> Result<HttpResponse> {
-        request
-            .headers
-            .push((PROTOCOL_HEADER.to_owned(), CLIENT_PROTOCOL.to_string()));
+        announce(&mut request);
         stamp_group(&mut request);
         let response = self.transport.execute(&request)?;
-        if response.status == 426 {
-            UPDATE_REQUIRED.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
+        note_upgrade(&response);
         Ok(response)
     }
 
@@ -280,26 +318,23 @@ impl<T: Transport> ApiClient<T> {
     /// ([`Transport::execute_all`]).
     fn dispatch_all(&self, mut requests: Vec<HttpRequest>) -> Vec<Result<HttpResponse>> {
         for request in &mut requests {
-            request
-                .headers
-                .push((PROTOCOL_HEADER.to_owned(), CLIENT_PROTOCOL.to_string()));
+            announce(request);
             stamp_group(request);
         }
         let responses = self.transport.execute_all(&requests);
-        if responses
-            .iter()
-            .any(|response| matches!(response, Ok(HttpResponse { status: 426, .. })))
-        {
-            UPDATE_REQUIRED.store(true, std::sync::atomic::Ordering::Relaxed);
+        for response in responses.iter().flatten() {
+            note_upgrade(response);
         }
         responses
     }
 
     /// Создаёт клиент поверх транспорта.
-    pub const fn new(transport: T) -> Self {
+    pub fn new(transport: T) -> Self {
         Self {
             transport,
             series_refused_at: std::sync::Mutex::new(None),
+            parts_refused_at: std::sync::Mutex::new(None),
+            lanes_in_use: transfer::LanesInUse::default(),
         }
     }
 
@@ -2308,65 +2343,6 @@ impl<T: Transport> ApiClient<T> {
         Ok(response)
     }
 
-    /// Загружает зашифрованное вложение — **без подписи**.
-    ///
-    /// Возвращает адрес блоба: он уходит получателю внутри сообщения.
-    ///
-    /// # 🔐 Почему анонимно
-    ///
-    /// Прежде загрузка была подписана устройством, и сервер помнил,
-    /// кто и в какой час прислал каждый файл. Теперь право на место
-    /// доказывается proof-of-work над самим блобом
-    /// (`pow::upload_challenge`), и загрузчик серверу неизвестен.
-    ///
-    /// # Errors
-    ///
-    /// [`GasAppError::Network`] при сбое соединения;
-    /// [`GasAppError::Malformed`] — сервер вернул не адрес.
-    pub fn upload_attachment(&self, payload: Vec<u8>, pow_nonce: u64) -> Result<String> {
-        let response = self.dispatch(HttpRequest {
-            method: Method::Post,
-            path: "/v1/attachments/blob".to_owned(),
-            body: None,
-            binary_body: Some(payload),
-            headers: vec![(UPLOAD_POW_HEADER.to_owned(), pow_nonce.to_string())],
-            anonymous: true,
-            group: 0,
-        })?;
-
-        check_status(&response)?;
-
-        parse(&response)
-    }
-
-    /// Загружает несколько зашифрованных вложений разом: блоб и решение
-    /// его proof-of-work. Ответ на каждый — на его месте.
-    ///
-    /// 🔐 Анонимно и каждый своей цепочкой, как [`Self::upload_attachment`].
-    pub fn upload_attachments(&self, uploads: Vec<(Vec<u8>, u64)>) -> Vec<Result<String>> {
-        let requests = uploads
-            .into_iter()
-            .map(|(payload, pow_nonce)| HttpRequest {
-                method: Method::Post,
-                path: "/v1/attachments/blob".to_owned(),
-                body: None,
-                binary_body: Some(payload),
-                headers: vec![(UPLOAD_POW_HEADER.to_owned(), pow_nonce.to_string())],
-                anonymous: true,
-                group: 0,
-            })
-            .collect();
-
-        self.dispatch_all(requests)
-            .into_iter()
-            .map(|response| {
-                let response = response?;
-                check_status(&response)?;
-                parse(&response)
-            })
-            .collect()
-    }
-
     /// Звенья резервной копии в ячейке на сервере, по порядку; ячейки
     /// нет — пустой список.
     ///
@@ -2523,99 +2499,6 @@ impl<T: Transport> ApiClient<T> {
         Ok(response.binary_body)
     }
 
-    /// Скачивает вложение известной длины: большое — частями (`Range`),
-    /// одновременно, каждая часть своей цепочкой Tor.
-    ///
-    /// Через Tor одна цепочка упирается в свой самый медленный узел;
-    /// четыре части по четырём цепочкам идут каждая со своей скоростью,
-    /// и стомегабайтный файл приходит в разы быстрее. Сервер без `Range`
-    /// отвечает блобом целиком (`200`) — он и принимается. Часть, не
-    /// дошедшая из-за сети, повторяется один раз.
-    ///
-    /// 🔐 Части — анонимные запросы, как и целый блоб: без подписи и
-    /// каждая на своей цепочке. Подменённую или переставленную часть
-    /// выдаст проверка тегов (`open_file`): номер чанка — в его nonce.
-    ///
-    /// # Errors
-    ///
-    /// [`GasAppError::Network`] — вложения нет, оно истекло, либо часть
-    /// не дошла и со второго раза; [`GasAppError::Malformed`] — сервер
-    /// отдал часть не той длины.
-    pub fn download_attachment_sized(
-        &self,
-        attachment_id: &str,
-        expected_len: usize,
-    ) -> Result<Vec<u8>> {
-        let parts = download_parts(expected_len);
-        if parts.len() < 2 {
-            return self.download_attachment(attachment_id);
-        }
-        let attachment_id = canonical_attachment_id(attachment_id)?;
-        let path = format!("/v1/attachments/blob/{attachment_id}");
-
-        let mut received: Vec<Option<Vec<u8>>> = vec![None; parts.len()];
-        for _attempt in 0..2 {
-            let missing: Vec<usize> = (0..parts.len())
-                .filter(|&index| received.get(index).is_some_and(Option::is_none))
-                .collect();
-            if missing.is_empty() {
-                break;
-            }
-            // Волнами по PARALLEL_PARTS: больше одновременных цепочек
-            // не ускоряет — упирается в канал телефона, — а запас
-            // прогретых цепочек тратит.
-            for wave in missing.chunks(PARALLEL_PARTS) {
-                let requests = wave
-                    .iter()
-                    .filter_map(|&index| parts.get(index))
-                    .map(|&(start, length)| HttpRequest {
-                        method: Method::Get,
-                        path: path.clone(),
-                        body: None,
-                        binary_body: None,
-                        headers: vec![(
-                            "range".to_owned(),
-                            format!(
-                                "bytes={start}-{}",
-                                start.saturating_add(length).saturating_sub(1)
-                            ),
-                        )],
-                        anonymous: true,
-                        group: 0,
-                    })
-                    .collect();
-                for (&index, response) in wave.iter().zip(self.dispatch_all(requests)) {
-                    let length = parts.get(index).map_or(0, |&(_, length)| length);
-                    match response {
-                        Ok(response) if response.status == 206 => {
-                            if response.binary_body.len() != length {
-                                return Err(GasAppError::Malformed);
-                            }
-                            if let Some(slot) = received.get_mut(index) {
-                                *slot = Some(response.binary_body);
-                            }
-                        }
-                        // Сервер без `Range` — блоб целиком: он и есть ответ.
-                        Ok(response) if response.status == 200 => return Ok(response.binary_body),
-                        Ok(response) => {
-                            check_status(&response)?;
-                            return Err(GasAppError::Malformed);
-                        }
-                        // Не дошла — повторится во втором проходе.
-                        Err(GasAppError::Network) => {}
-                        Err(other) => return Err(other),
-                    }
-                }
-            }
-        }
-
-        let mut blob = Vec::with_capacity(expected_len);
-        for part in received {
-            blob.extend_from_slice(&part.ok_or(GasAppError::Network)?);
-        }
-        Ok(blob)
-    }
-
     /// Вершины журнала ключей начиная с эпохи `from` (без неё — окно
     /// истории). Анонимно: сервер не должен знать, кто сверяет журнал.
     ///
@@ -2767,46 +2650,6 @@ fn status_error(status: u16) -> GasAppError {
     .unwrap_or(GasAppError::Malformed)
 }
 
-/// С какой длины вложение качается частями ([`ApiClient::download_attachment_sized`]):
-/// меньше — один запрос быстрее, чем постройка лишних цепочек.
-pub const PARALLEL_DOWNLOAD_FROM: usize = 2 << 20;
-
-/// Сколько частей качается одновременно.
-const PARALLEL_PARTS: usize = 4;
-
-/// Часть не меньше мегабайта: меньше — круги до сервера съедают выигрыш.
-const MIN_PART: usize = 1 << 20;
-
-/// Часть не больше предела сервера (`MAX_RANGE_BYTES`).
-const MAX_PART: usize = 16 << 20;
-
-/// Части блоба длины `len`: начало и длина, подряд и без пропусков.
-/// Пусто или одна — качать целиком. Число частей кратно
-/// [`PARALLEL_PARTS`], если их больше: волны выходят полными.
-fn download_parts(len: usize) -> Vec<(usize, usize)> {
-    if len < PARALLEL_DOWNLOAD_FROM {
-        return Vec::new();
-    }
-    let by_size = len
-        .checked_div(MIN_PART)
-        .unwrap_or(0)
-        .clamp(2, PARALLEL_PARTS);
-    let by_limit = len.div_ceil(MAX_PART);
-    let count = if by_limit > by_size {
-        by_limit
-            .div_ceil(PARALLEL_PARTS)
-            .saturating_mul(PARALLEL_PARTS)
-    } else {
-        by_size
-    };
-    let size = len.div_ceil(count);
-    (0..count)
-        .map(|index| index.saturating_mul(size))
-        .take_while(|&start| start < len)
-        .map(|start| (start, size.min(len.saturating_sub(start))))
-        .collect()
-}
-
 /// Сериализует запрос.
 fn to_json<T: serde::Serialize>(value: &T) -> Result<String> {
     serde_json::to_string(value).map_err(|_| GasAppError::Malformed)
@@ -2926,31 +2769,6 @@ mod tests {
             api.transport.last_request().path,
             "/v1/attachments/blob/3f2504e0-4f89-11d3-9a0c-0305e82c3301"
         );
-    }
-
-    /// Части покрывают блоб подряд, без пропусков, не больше предела
-    /// сервера; волны полные; маленькое качается целиком.
-    #[test]
-    fn download_parts_cover_the_blob() {
-        assert!(download_parts(PARALLEL_DOWNLOAD_FROM.saturating_sub(1)).is_empty());
-        for len in [
-            PARALLEL_DOWNLOAD_FROM,
-            3_145_745,
-            10 << 20,
-            64 << 20,
-            105_906_181,
-        ] {
-            let parts = download_parts(len);
-            assert!(parts.len() >= 2, "{len}: {parts:?}");
-            assert!(parts.len() <= PARALLEL_PARTS || parts.len().is_multiple_of(PARALLEL_PARTS));
-            let mut next = 0;
-            for &(start, length) in &parts {
-                assert_eq!(start, next, "{len}: {parts:?}");
-                assert!(length > 0 && length <= MAX_PART, "{len}: {parts:?}");
-                next = start.saturating_add(length);
-            }
-            assert_eq!(next, len);
-        }
     }
 
     /// Сервер для серий: принимает их (или, прежний, отвечает 404) и
@@ -3123,89 +2941,6 @@ mod tests {
             api.transport.singles(),
             vec!["a0", "a1"],
             "после отказа — ни одного"
-        );
-    }
-
-    /// Блоб из `Range`-ответов: каждая часть — своим запросом, один
-    /// сбой сети повторяется, сервер без `Range` отдаёт блоб целиком.
-    #[test]
-    fn sized_download_assembles_ranges() {
-        struct Ranges {
-            blob: Vec<u8>,
-            honour_range: bool,
-            fail_first: std::cell::Cell<bool>,
-            seen: RefCell<Vec<String>>,
-        }
-        impl Transport for Ranges {
-            fn execute(&self, request: &HttpRequest) -> Result<HttpResponse> {
-                assert!(request.anonymous, "часть — анонимный запрос");
-                let range = request
-                    .headers
-                    .iter()
-                    .find(|(name, _)| name == "range")
-                    .map(|(_, value)| value.clone())
-                    .expect("заголовок Range");
-                self.seen.borrow_mut().push(range.clone());
-                if self.fail_first.replace(false) {
-                    return Err(GasAppError::Network);
-                }
-                if !self.honour_range {
-                    return Ok(HttpResponse {
-                        status: 200,
-                        body: String::new(),
-                        binary_body: self.blob.clone(),
-                    });
-                }
-                let (start, end) = range
-                    .strip_prefix("bytes=")
-                    .and_then(|bounds| bounds.split_once('-'))
-                    .map(|(a, b)| {
-                        (
-                            a.parse::<usize>().expect("начало"),
-                            b.parse::<usize>().expect("конец"),
-                        )
-                    })
-                    .expect("bytes=a-b");
-                Ok(HttpResponse {
-                    status: 206,
-                    body: String::new(),
-                    binary_body: self.blob.get(start..=end).expect("в пределах").to_vec(),
-                })
-            }
-        }
-        let id = "3f2504e0-4f89-11d3-9a0c-0305e82c3301";
-        let blob: Vec<u8> = (0..5_242_883_usize)
-            .map(|i| u8::try_from(i.rem_euclid(251)).unwrap_or(0))
-            .collect();
-
-        let api = ApiClient::new(Ranges {
-            blob: blob.clone(),
-            honour_range: true,
-            fail_first: std::cell::Cell::new(true),
-            seen: RefCell::new(Vec::new()),
-        });
-        assert_eq!(
-            api.download_attachment_sized(id, blob.len())
-                .expect("собран"),
-            blob
-        );
-        let parts = download_parts(blob.len()).len();
-        assert_eq!(
-            api.transport.seen.borrow().len(),
-            parts.saturating_add(1),
-            "сбой повторён один раз"
-        );
-
-        let api = ApiClient::new(Ranges {
-            blob: blob.clone(),
-            honour_range: false,
-            fail_first: std::cell::Cell::new(false),
-            seen: RefCell::new(Vec::new()),
-        });
-        assert_eq!(
-            api.download_attachment_sized(id, blob.len())
-                .expect("целиком"),
-            blob
         );
     }
 

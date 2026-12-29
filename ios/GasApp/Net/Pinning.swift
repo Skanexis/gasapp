@@ -87,18 +87,18 @@ final class TransportDelegate: NSObject, URLSessionDataDelegate, @unchecked Send
     private let pins: PinSet
     private let host: String
     private let limit: Int
-    private let sink: TransferSink?
+    private let transfer: Transfer?
     private let done = DispatchSemaphore(value: 0)
 
     private(set) var data = Data()
     private(set) var response: URLResponse?
     private(set) var failed = false
 
-    init(pins: PinSet, host: String, limit: Int, sink: TransferSink? = nil) {
+    init(pins: PinSet, host: String, limit: Int, transfer: Transfer? = nil) {
         self.pins = pins
         self.host = host
         self.limit = limit
-        self.sink = sink
+        self.transfer = transfer
     }
 
     /// Ждёт конца запроса.
@@ -124,20 +124,27 @@ final class TransportDelegate: NSObject, URLSessionDataDelegate, @unchecked Send
             failed = true
             dataTask.cancel()
         }
-        sink?.got(chunk.count)
+        transfer?.sink?.got(chunk.count)
     }
 
     func urlSession(
         _ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
         totalBytesSent: Int64, totalBytesExpectedToSend: Int64
     ) {
-        sink?.sent(totalBytesSent, of: totalBytesExpectedToSend)
+        transfer?.sink?.sent(totalBytesSent, by: task,
+                             of: transfer?.whole ?? totalBytesExpectedToSend)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         if error != nil { failed = true }
-        sink?.end(task)
+        transfer?.sink?.end(task, arrived: error == nil && Self.accepted(task.response))
         done.signal()
+    }
+
+    /// Сервер часть принял: отказ («занят», «не знаю») — ещё не доставка.
+    private static func accepted(_ response: URLResponse?) -> Bool {
+        guard let http = response as? HTTPURLResponse else { return false }
+        return (200..<300).contains(http.statusCode)
     }
 
     /// 🔐 Переадресации запрещены: они увели бы запрос на другой хост,

@@ -522,6 +522,7 @@ pub(crate) fn path_template(method: &str, path: &str) -> String {
         "status",
         "attachments",
         "blob",
+        "part",
         "bots",
         "own",
         "channels",

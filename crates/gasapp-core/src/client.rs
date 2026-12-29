@@ -3704,7 +3704,7 @@ impl<T: Transport> Client<T> {
         } = sealed;
 
         // 🔐 Загрузка анонимна: право на место — работа над этим блобом,
-        // а не подпись устройства (см. `ApiClient::upload_attachment`).
+        // а не подпись устройства (см. `ApiClient::upload_attachments`).
         // Устройство и время больше не нужны; параметры оставлены ради
         // интерфейса FFI.
         let _ = (device_id, now);
@@ -3712,16 +3712,22 @@ impl<T: Transport> Client<T> {
         // Превью — отдельным блобом со своим ключом (`gasapp_media::preview`),
         // вместе с файлом: лишнего круга через Tor оно не стоит. Файл —
         // последним: он идёт в вызвавшем потоке, и платформа считает по
-        // этому потоку, сколько уже ушло (`ForeignTransport::execute_all`).
+        // этому потоку, сколько уже ушло. Большой файл уходит частями по
+        // нескольким цепочкам (`gasapp_net::client::transfer`).
         let sealed_preview = match &file.preview {
             Some(image) => Some(seal_preview_image(image, rng)?),
             None => None,
         };
         let mut uploads = Vec::with_capacity(2);
+        let mut enqueue = |payload: Vec<u8>| {
+            let mut id = [0u8; 16];
+            rng.fill_bytes(&mut id);
+            uploads.push((payload, id));
+        };
         if let Some(preview) = &sealed_preview {
-            uploads.push(worked_upload(preview.ciphertext.clone())?);
+            enqueue(preview.ciphertext.clone());
         }
-        uploads.push(worked_upload(payload)?);
+        enqueue(payload);
 
         let mut answers = self.api.upload_attachments(uploads);
         let location = answers.pop().ok_or(GasAppError::Network)??;
@@ -5884,17 +5890,6 @@ fn seal_preview_image<R: RngCore + CryptoRng>(image: &[u8], rng: &mut R) -> Resu
     let mut padded = scrubbed.bytes;
     padded.resize(MAX_PREVIEW_BYTES, 0);
     seal_preview(&padded, rng)
-}
-
-/// Блоб с решённой за него работой — готов к анонимной загрузке.
-fn worked_upload(payload: Vec<u8>) -> Result<(Vec<u8>, u64)> {
-    let nonce = gasapp_net::pow::solve(
-        &gasapp_net::pow::upload_challenge(&payload),
-        gasapp_net::pow::upload_difficulty(payload.len()),
-    )
-    .ok_or(GasAppError::Crypto)?;
-
-    Ok((payload, nonce))
 }
 
 /// Расшифровывает шифроблоб по описанию вложения.

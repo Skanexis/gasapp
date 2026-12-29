@@ -275,23 +275,34 @@ async fn handle<C: Connector>(
         return;
     };
 
-    let Ok(Ok(upstream)) = timeout(CONNECT_TIMEOUT, open_upstream(connector, &target)).await else {
-        let _ = socks::reply(&mut socket, Reply::HostUnreachable).await;
+    // Ответа группы больше не ждут (`dropped`) — соединение закрывается,
+    // открылось оно уже или ещё нет.
+    tokio::select! {
+        () = carry(&mut socket, connector, &target) => {}
+        () = crate::dropped::until_dropped(target.group) => {}
+    }
+}
+
+/// Открывает поток до назначения и пересылает, пока одна из сторон не
+/// закроется.
+async fn carry<C: Connector>(socket: &mut TcpStream, connector: &C, target: &Target) {
+    let Ok(Ok(upstream)) = timeout(CONNECT_TIMEOUT, open_upstream(connector, target)).await else {
+        let _ = socks::reply(socket, Reply::HostUnreachable).await;
 
         return;
     };
 
-    if socks::reply(&mut socket, Reply::Succeeded).await.is_err() {
+    if socks::reply(socket, Reply::Succeeded).await.is_err() {
         return;
     }
 
-    if let Some(after) = connector.stall_after(&target) {
-        let relay = Relay::new(connector, &target, upstream, after);
-        match relay_watched(&mut socket, relay).await {
+    if let Some(after) = connector.stall_after(target) {
+        let relay = Relay::new(connector, target, upstream, after);
+        match relay_watched(socket, relay).await {
             Relayed::Closed => {}
             Relayed::Stalled => {
                 tracing::debug!("tor bridge: stream stalled, path dropped");
-                connector.stalled(&target);
+                connector.stalled(target);
             }
             Relayed::LineDead(since) => {
                 tracing::debug!("tor bridge: the line is silent, dropped");
@@ -300,7 +311,7 @@ async fn handle<C: Connector>(
         }
     } else {
         let mut upstream = upstream;
-        let _ = tokio::io::copy_bidirectional(&mut socket, &mut upstream).await;
+        let _ = tokio::io::copy_bidirectional(socket, &mut upstream).await;
     }
 }
 

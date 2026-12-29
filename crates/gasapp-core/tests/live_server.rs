@@ -133,12 +133,23 @@ impl Transport for LocalHttp {
 
         parse_response(&raw)
     }
+
+    /// Большой файл — несколькими соединениями сразу, как у приложения.
+    fn lanes(&self, count: usize, lane: &(dyn Fn(usize, &gasapp_net::client::Wire<'_>) + Sync)) {
+        gasapp_net::client::threaded_lanes(count, lane, &|request| self.execute(request), &|_| {});
+    }
 }
 
 /// Разбирает ответ HTTP.
 fn parse_response(raw: &[u8]) -> Result<HttpResponse> {
     let text = String::from_utf8_lossy(raw);
     let (head, body) = text.split_once("\r\n\r\n").ok_or(GasAppError::Network)?;
+    // Вложение — сырые байты: заголовки перед ними ASCII, и их длина в
+    // строке та же, что в ответе.
+    let binary_body = raw
+        .get(head.len().saturating_add(4)..)
+        .unwrap_or_default()
+        .to_vec();
 
     let status = head
         .lines()
@@ -157,9 +168,7 @@ fn parse_response(raw: &[u8]) -> Result<HttpResponse> {
     Ok(HttpResponse {
         status,
         body,
-        // Поддельный сервер отдаёт только JSON: вложения проверяются
-        // тестами настоящего сервера, где есть база.
-        binary_body: Vec::new(),
+        binary_body,
     })
 }
 
@@ -515,6 +524,32 @@ fn the_one_time_pool_is_filled_on_a_real_server() {
 /// GASAPP_SERVER=http://127.0.0.1:8080 GASAPP_PEER=bob_e2e \
 ///     cargo test -p gasapp-core --test live_server talk_to -- --ignored --nocapture
 /// ```
+/// Файл уходит частями и приходит частями — против настоящего сервера.
+///
+/// Работа над частью, её место в заголовке и сборка написаны дважды, у
+/// клиента и у сервера (разные лицензии): сойтись они могут только здесь.
+#[test]
+#[ignore = "нужен запущенный сервер: GASAPP_SERVER=http://127.0.0.1:8443"]
+fn a_large_file_travels_in_parts() {
+    let (host, port) = server().expect("переменная GASAPP_SERVER не задана");
+    let api = gasapp_net::client::ApiClient::new(LocalHttp { host, port });
+    let id = *uuid::Uuid::new_v4().as_bytes();
+    let file: Vec<u8> = (0..7_340_033_u32)
+        .map(|i| i.to_le_bytes()[0] ^ id[0] ^ i.to_le_bytes()[1])
+        .collect();
+
+    let sent = api.upload_attachments(vec![(file.clone(), id), (id.to_vec(), id)]);
+    let [Ok(large), Ok(small)] = &sent[..] else {
+        panic!("загрузка не удалась: {sent:?}");
+    };
+
+    let got = api
+        .download_attachment_sized(large, file.len())
+        .expect("большой файл скачан");
+    assert!(got == file, "файл изменился в пути");
+    assert_eq!(api.download_attachment(small).expect("малый"), id);
+}
+
 #[test]
 #[ignore = "ручная проверка с устройством: GASAPP_SERVER и GASAPP_PEER"]
 fn talk_to_an_existing_user() {

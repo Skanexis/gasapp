@@ -37,6 +37,7 @@
 mod bridge;
 mod descriptors;
 mod direct;
+mod dropped;
 mod front;
 mod hedge;
 mod meek;
@@ -66,6 +67,7 @@ use tokio::sync::watch;
 use tor_rtcompat::RuntimeSubstExt as _;
 
 pub use direct::DirectFront;
+pub use dropped::drop_group;
 pub use front::{FrontSettings, FRONT_HOST, FRONT_PORT};
 pub use socks::{Allowlist, OnionError};
 
@@ -1315,7 +1317,15 @@ impl Paths {
 
 /// Цепочки групп изоляции ([`GROUP_MAX_AGE`]).
 #[derive(Default)]
-struct Groups(Mutex<HashMap<u32, (IsolationToken, Instant)>>);
+struct Groups(
+    Mutex<HashMap<u32, (IsolationToken, Instant)>>,
+    /// Группы, чья цепочка недавно зависла, и когда.
+    Mutex<HashMap<u32, Instant>>,
+);
+
+/// Столько после зависания группы следующее в ней же — о той же цепочке:
+/// соединения одной группы замолкают вместе.
+const SAME_STALL: Duration = Duration::from_secs(20);
 
 impl Groups {
     /// Цепочка группы, пока ей меньше [`GROUP_MAX_AGE`]. Старше — забыть:
@@ -1337,6 +1347,19 @@ impl Groups {
             groups.retain(|_, (_, at)| at.elapsed() < GROUP_MAX_AGE);
             groups.insert(group, (token, Instant::now()));
         }
+    }
+
+    /// Зависла ли цепочка группы только что — и отметить, что зависла.
+    fn knows_stalled(&self, group: u32) -> bool {
+        let Ok(mut stalled) = self.1.lock() else {
+            return false;
+        };
+        stalled.retain(|_, at| at.elapsed() < SAME_STALL);
+        if stalled.contains_key(&group) {
+            return true;
+        }
+        stalled.insert(group, Instant::now());
+        false
     }
 
     /// Забыть цепочку группы: поток по ней не открылся — следующий запрос
@@ -2409,6 +2432,12 @@ impl<R: tor_rtcompat::Runtime> Connector for Arti<R> {
     /// и запас, — и следующие сообщения ждали постройки цепочки с нуля
     /// (секунды), хотя медленной была одна.
     fn stalled(&self, target: &Target) {
+        // ⚡ По одной цепочке идут и два соединения сразу (части большого
+        // файла). Второе говорит о той же цепочке: считать его «вторым
+        // зависанием подряд» значило бы выбросить и все остальные.
+        if self.isolated && target.group != 0 && self.paths.groups.knows_stalled(target.group) {
+            return;
+        }
         if self.paths.stalls.note() {
             self.paths.reset();
         } else if !self.isolated {
@@ -2977,6 +3006,16 @@ mod tests {
 
         groups.clear();
         assert_eq!(groups.len(), 0, "сеть сменилась — всё заново");
+    }
+
+    /// Два соединения одной группы, замолчавшие вместе, — одно зависание:
+    /// остальные цепочки оно не выбрасывает.
+    #[test]
+    fn two_streams_of_one_group_stall_once() {
+        let groups = Groups::default();
+        assert!(!groups.knows_stalled(7), "первое — новость");
+        assert!(groups.knows_stalled(7), "второе — о той же цепочке");
+        assert!(!groups.knows_stalled(8), "другая цепочка — сама по себе");
     }
 
     /// Цепочку, построенную пушем, вход не выбрасывает: запас и цепочки
