@@ -1939,8 +1939,9 @@ async fn register_push_token(
 /// Похож ли токен на токен провайдера.
 ///
 /// * `fcm` — непустой, до `MAX_PUSH_TOKEN_CHARS`, печатный ASCII;
-/// * `apns`, `apns-sandbox` (отладочная сборка iOS) и они же с `-quiet`
-///   (уведомления выключены: будить без показа) — hex из 32 байт
+/// * `apns`, `apns-sandbox` (отладочная сборка iOS), они же с `-quiet`
+///   (уведомления выключены: будить без показа) и с `-hidden` (то же, но
+///   через расширение уведомлений: смахнутое приложение) — hex из 32 байт
 ///   и больше. 🔐 Строже, чем FCM: токен Apple встаёт в путь запроса
 ///   (`/3/device/<токен>`), и без проверки устройство подставило бы
 ///   туда путь или параметр.
@@ -1952,7 +1953,12 @@ pub fn push_token_valid(provider: &str, token: &str) -> bool {
                 && token.len() <= MAX_PUSH_TOKEN_CHARS
                 && token.bytes().all(|byte| byte.is_ascii_graphic())
         }
-        "apns" | "apns-sandbox" | "apns-quiet" | "apns-sandbox-quiet" => {
+        "apns"
+        | "apns-sandbox"
+        | "apns-quiet"
+        | "apns-sandbox-quiet"
+        | "apns-hidden"
+        | "apns-sandbox-hidden" => {
             (64..=200).contains(&token.len())
                 && token.len().is_multiple_of(2)
                 && token.bytes().all(|byte| byte.is_ascii_hexdigit())

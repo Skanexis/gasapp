@@ -1051,13 +1051,15 @@ async fn a_waiting_status_answers_when_the_phone_takes_the_envelope() {
 }
 
 /// Уведомления выключены — токен всё равно назван, но тихим: сервер и
-/// база его принимают (миграция 0038), а мусор — нет.
+/// база его принимают (миграции 0038 и 0039), а мусор — нет.
 #[tokio::test]
 async fn a_quiet_push_token_is_accepted() {
     let state = require_state!();
     let (device, private) = register_signing_device(&state, &unique_name("hush"), 0x6f).await;
     for (provider, expected) in [
         ("apns-quiet", StatusCode::NO_CONTENT),
+        ("apns-hidden", StatusCode::NO_CONTENT),
+        ("apns-sandbox-hidden", StatusCode::NO_CONTENT),
         ("apns-sandbox-quiet", StatusCode::NO_CONTENT),
         ("apns-loud", StatusCode::BAD_REQUEST),
     ] {

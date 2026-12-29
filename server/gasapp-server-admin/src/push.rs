@@ -381,13 +381,37 @@ impl Apns {
     /// к серверу (`ios/GasApp/App/PushWake.swift`), и после нажатия
     /// сообщения приходят без новой встречи с onion-сервисом. Данных во
     /// флаге нет; сборки без фонового режима его не замечают.
+    ///
+    /// ⚡ `mutable-content` — разрешение запустить расширение уведомлений
+    /// (`ios/GasAppNotify`): приложение, смахнутое из списка, iOS не будит, а
+    /// расширение запускает, и сообщение оказывается на телефоне. Сборки без
+    /// расширения флага не замечают.
     #[must_use]
     pub fn payload() -> serde_json::Value {
         serde_json::json!({
             "aps": {
                 "alert": { "loc-key": APNS_LOC_KEY },
                 "content-available": 1,
+                "mutable-content": 1,
                 "sound": "default",
+                "thread-id": "gasapp"
+            }
+        })
+    }
+
+    /// Нагрузка для телефона, где уведомления выключены в самом приложении, а
+    /// расширение вправе убрать пуш до показа (`apns-hidden`, миграция 0039).
+    ///
+    /// Не убрало — не успело или упало — iOS покажет его: поэтому без звука
+    /// и пассивно, экран не загорится.
+    #[must_use]
+    pub fn hidden_payload() -> serde_json::Value {
+        serde_json::json!({
+            "aps": {
+                "alert": { "loc-key": APNS_LOC_KEY },
+                "content-available": 1,
+                "interruption-level": "passive",
+                "mutable-content": 1,
                 "thread-id": "gasapp"
             }
         })
@@ -431,6 +455,17 @@ impl Apns {
     async fn send_quiet(&self, token: &str, sandbox: bool) -> Result<Outcome, SendError> {
         self.send_payload(token, sandbox, &Self::quiet_payload(), None)
             .await
+    }
+
+    /// Скрытый пуш: разбудить расширение, а показ оно уберёт.
+    async fn send_hidden(&self, token: &str, sandbox: bool) -> Result<Outcome, SendError> {
+        self.send_payload(
+            token,
+            sandbox,
+            &Self::hidden_payload(),
+            Self::MESSAGE_COLLAPSE,
+        )
+        .await
     }
 
     /// Метка замены пуша о сообщении: нет — каждый показывается сам.
@@ -794,6 +829,8 @@ impl Pusher {
             ("apns-sandbox", Some(apns), _) => apns.send(&token.token, true).await,
             ("apns-quiet", Some(apns), _) => apns.send_quiet(&token.token, false).await,
             ("apns-sandbox-quiet", Some(apns), _) => apns.send_quiet(&token.token, true).await,
+            ("apns-hidden", Some(apns), _) => apns.send_hidden(&token.token, false).await,
+            ("apns-sandbox-hidden", Some(apns), _) => apns.send_hidden(&token.token, true).await,
             ("fcm", _, Some(fcm)) => fcm.send(&token.token).await,
             // Провайдер не настроен на этой установке — молча: токен
             // не мёртв, просто будить нечем.
@@ -984,7 +1021,11 @@ mod tests {
     fn payloads_are_constant_and_empty_of_content() {
         assert_eq!(
             Apns::payload().to_string(),
-            r#"{"aps":{"alert":{"loc-key":"PUSH_NEW_MESSAGE"},"content-available":1,"sound":"default","thread-id":"gasapp"}}"#
+            r#"{"aps":{"alert":{"loc-key":"PUSH_NEW_MESSAGE"},"content-available":1,"mutable-content":1,"sound":"default","thread-id":"gasapp"}}"#
+        );
+        assert_eq!(
+            Apns::hidden_payload().to_string(),
+            r#"{"aps":{"alert":{"loc-key":"PUSH_NEW_MESSAGE"},"content-available":1,"interruption-level":"passive","mutable-content":1,"thread-id":"gasapp"}}"#
         );
         let message = Fcm::message("tok");
         assert_eq!(message["message"]["token"], "tok");
@@ -1027,6 +1068,12 @@ mod tests {
             .unwrap();
         assert_eq!(shown.headers()["apns-push-type"], "alert");
         assert_eq!(shown.headers()["apns-priority"], "10");
+        // Расширение iOS запускает только ради `alert`: с `background`
+        // скрытый пуш до него бы не дошёл.
+        let hidden = apns
+            .request("host", "aa", "jwt", &Apns::hidden_payload(), None)
+            .unwrap();
+        assert_eq!(hidden.headers()["apns-push-type"], "alert");
     }
 
     #[test]
